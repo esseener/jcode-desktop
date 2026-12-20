@@ -1,5 +1,5 @@
-//! [INPUT]: 依赖 workspace 的 Theme / SidebarView / 工作目录与子进程工具，依赖 qr_code 的编码与渲染器；只读隔离状态目录的 account.json 与 runtime.json。
-//! [OUTPUT]: 提供 Workspace.weixin 状态、扫码登录/验证码/启动停止/退出解绑动作，以及 Settings「微信连接」极简卡片渲染。
+//! [INPUT]: 依赖 workspace 的 Theme / SidebarView / 工作目录与子进程工具，依赖 qr_code 的编码与渲染器；只读隔离状态目录的 account.json、runtime.json 与 config.json。
+//! [OUTPUT]: 提供 Workspace.weixin 状态、扫码登录/验证码/启动停止/退出解绑/选目录/打开会话动作，以及 Settings「微信连接」极简卡片渲染。
 //! [POS]: workspace 的 Settings 子视图模块；未点击按钮时不启动任何线程、进程或后台轮询，仅在设置渲染与动作完成时惰性刷新状态文件。
 //! [PROTOCOL]: Update this header on change, then check CLAUDE.md
 
@@ -42,12 +42,64 @@ struct RuntimeSnapshot {
     updated_at_ms: u64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct ConfigSnapshot {
+    #[serde(default)]
+    working_dir: Option<String>,
+    #[serde(default)]
+    active_session_id: Option<String>,
+}
+
 #[derive(Clone, Default)]
 struct Snapshot {
     account: Option<AccountSnapshot>,
     runtime: Option<RuntimeSnapshot>,
+    config: Option<ConfigSnapshot>,
     stop_override: bool,
     logout_pending: bool,
+}
+
+impl Snapshot {
+    /// Saved WeChat working folder: live `runtime.json` first, then the
+    /// persisted `config.json` value (shown even while the bridge is stopped).
+    fn saved_working_dir(&self) -> Option<String> {
+        non_empty_trimmed(
+            self.runtime
+                .as_ref()
+                .and_then(|runtime| runtime.working_dir.as_deref()),
+        )
+        .or_else(|| {
+            non_empty_trimmed(
+                self.config
+                    .as_ref()
+                    .and_then(|config| config.working_dir.as_deref()),
+            )
+        })
+    }
+
+    /// Active WeChat session: `runtime.json` first, then `config.json`.
+    fn saved_active_session_id(&self) -> Option<String> {
+        non_empty_trimmed(
+            self.runtime
+                .as_ref()
+                .and_then(|runtime| runtime.active_session_id.as_deref()),
+        )
+        .or_else(|| {
+            non_empty_trimmed(
+                self.config
+                    .as_ref()
+                    .and_then(|config| config.active_session_id.as_deref()),
+            )
+        })
+    }
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,6 +179,7 @@ impl State {
         self.last_refresh.set(Some(now));
         let dir = state_dir();
         let file_account = read_json::<AccountSnapshot>(&dir.join("account.json"));
+        let file_config = read_json::<ConfigSnapshot>(&dir.join("config.json"));
         let mut file_runtime = read_json::<RuntimeSnapshot>(&dir.join("runtime.json"));
         if force || previous.is_none() {
             if let Some(runtime) = file_runtime.as_mut()
@@ -148,6 +201,7 @@ impl State {
             file_account
         };
         snapshot.runtime = file_runtime;
+        snapshot.config = file_config;
         if snapshot.stop_override {
             let status = snapshot
                 .runtime
@@ -230,6 +284,29 @@ impl State {
             runtime.status = "stopped".into();
             runtime.pid = None;
             runtime.last_error = None;
+        }
+    }
+
+    /// Offline (test/screenshot) folder pick: update the in-memory snapshot
+    /// only, mirroring `set-dir` (new folder clears the active session),
+    /// with zero disk or process side effects.
+    fn apply_working_dir_local(&self, folder: &str) {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return;
+        }
+        let mut snapshot = self.snapshot.borrow_mut();
+        let changed = snapshot.saved_working_dir().as_deref() != Some(folder);
+        let config = snapshot.config.get_or_insert_with(ConfigSnapshot::default);
+        config.working_dir = Some(folder.to_string());
+        if changed {
+            config.active_session_id = None;
+        }
+        if let Some(runtime) = snapshot.runtime.as_mut() {
+            runtime.working_dir = Some(folder.to_string());
+            if changed {
+                runtime.active_session_id = None;
+            }
         }
     }
 
@@ -403,8 +480,9 @@ impl Workspace {
     }
 
     pub(super) fn start_weixin_bridge(&mut self, cx: &mut Context<Self>) {
-        let working_dir = self
-            .active_session_working_dir(cx)
+        let saved = self.weixin.snapshot.borrow().saved_working_dir();
+        let working_dir = saved
+            .or_else(|| self.active_session_working_dir(cx))
             .or_else(|| self.default_working_dir())
             .unwrap_or_default();
         self.start_weixin_bridge_with(&working_dir, cx);
@@ -417,6 +495,108 @@ impl Workspace {
         self.weixin.mark_stopping();
         self.schedule_weixin_refresh(cx, 700);
         cx.notify();
+    }
+
+    pub(super) fn pick_weixin_working_dir(&mut self, cx: &mut Context<Self>) {
+        let prompt = weixin_text(
+            jcode_desktop_i18n::is_zh(),
+            "选择微信工作文件夹",
+            "Choose WeChat working folder",
+        );
+        // `Phase::Connected` also covers the brief starting window.
+        let was_connected = matches!(self.weixin.phase(), Phase::Connected);
+        let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |workspace, cx| {
+            let paths = match selection.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => return,
+                Err(_) | Ok(Err(_)) => return,
+            };
+            let Some(path) = paths.into_iter().find(|path| path.is_dir()) else {
+                return;
+            };
+            let folder = path.to_string_lossy().into_owned();
+            if folder.trim().is_empty() {
+                return;
+            }
+            if !live() {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.weixin.apply_working_dir_local(&folder);
+                    cx.notify();
+                });
+                return;
+            }
+            let folder_for_bridge = folder.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { run_weixin_set_dir(&folder_for_bridge) })
+                .await;
+            let _ = workspace.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.weixin.error = None;
+                    this.weixin.refresh_now();
+                    if was_connected {
+                        // Stop a Desktop-owned child first so the restart
+                        // below respawns `serve` in the new folder; an
+                        // externally started bridge is taken over by the
+                        // new `serve` itself.
+                        if this.weixin.serve_child.is_some() {
+                            this.weixin.stop_serve_process();
+                        }
+                        this.start_weixin_bridge_with(&folder, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                Err(message) => {
+                    this.weixin.error = Some(message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_weixin_session(
+        &mut self,
+        session_id: String,
+        working_dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self
+            .sessions
+            .iter()
+            .find(|session| session.session_id == session_id)
+            .cloned()
+            .unwrap_or_else(|| jcode_sdk::SessionInfo {
+                user_connected: false,
+                session_id,
+                working_dir,
+                title: Some(weixin_owned(
+                    jcode_desktop_i18n::is_zh(),
+                    "微信会话",
+                    "WeChat chat",
+                )),
+                status: "idle".into(),
+                transcript_bytes: None,
+                saved: false,
+                updated_at_ms: None,
+                last_active_at_ms: None,
+                archived: false,
+                archived_at_ms: None,
+                save_label: None,
+                parent_session_id: None,
+                agent_label: None,
+                swarm_status: None,
+                edit_stats: None,
+            });
+        self.activate_session(session, window, cx);
     }
 
     pub(super) fn logout_weixin(&mut self, cx: &mut Context<Self>) {
@@ -938,10 +1118,8 @@ impl Workspace {
                 ),
                 None => weixin_text(zh, "已绑定微信", "WeChat linked").to_string(),
             };
-            let working_dir = runtime
-                .and_then(|runtime| runtime.working_dir.as_deref())
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
+            let working_dir = snapshot.saved_working_dir();
+            let active_session_id = snapshot.saved_active_session_id();
             let mut info = div()
                 .flex()
                 .flex_col()
@@ -959,9 +1137,10 @@ impl Workspace {
                             "Whitelisted to the bound account only; zero overhead while off",
                         )),
                 );
-            if let Some(dir) = working_dir {
+            if let Some(dir) = working_dir.as_deref() {
                 info = info.child(
                     div()
+                        .debug_selector(|| "settings-weixin-working-dir".into())
                         .text_size(px(10.0))
                         .text_color(theme.TEXT_DIM)
                         .truncate()
@@ -970,6 +1149,29 @@ impl Workspace {
                             weixin_text(zh, "当前目录", "Working folder"),
                             dir
                         )),
+                );
+            }
+            let session_line = match active_session_id.as_deref() {
+                Some(session_id) => Some(format!(
+                    "{}：{}",
+                    weixin_text(zh, "当前会话", "Active session"),
+                    session_id
+                )),
+                None if phase == Phase::Connected => Some(format!(
+                    "{}：{}",
+                    weixin_text(zh, "当前会话", "Active session"),
+                    weixin_text(zh, "待发首条消息创建", "Created on first message")
+                )),
+                None => None,
+            };
+            if let Some(line) = session_line {
+                info = info.child(
+                    div()
+                        .debug_selector(|| "settings-weixin-active-session".into())
+                        .text_size(px(10.0))
+                        .text_color(theme.TEXT_DIM)
+                        .truncate()
+                        .child(line),
                 );
             }
             let mut actions = div().flex().flex_row().flex_wrap().items_center().gap_1();
@@ -1025,6 +1227,38 @@ impl Workspace {
                         ),
                     );
                 }
+            }
+            actions = actions.child(
+                action_pill(
+                    "settings-weixin-pick-dir",
+                    weixin_text(zh, "选目录", "Choose folder"),
+                    false,
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.pick_weixin_working_dir(cx)),
+                ),
+            );
+            if let Some(session_id) = active_session_id.clone() {
+                let working_dir_for_open = working_dir.clone();
+                actions = actions.child(
+                    action_pill(
+                        "settings-weixin-open-session",
+                        weixin_text(zh, "打开会话", "Open chat"),
+                        false,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_weixin_session(
+                                session_id.clone(),
+                                working_dir_for_open.clone(),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                );
             }
             actions = actions.child(
                 action_pill(
@@ -1228,6 +1462,53 @@ fn bridge_now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Real side effects (folder picker bridge call, processes) only outside
+/// tests and offline screenshots.
+fn live() -> bool {
+    !cfg!(test) && !crate::harness::screenshot_mode()
+}
+
+/// Runs `jcode-weixin-bridge set-dir <dir>` synchronously; callers run this
+/// on a background executor. On failure the bridge's own message is surfaced.
+fn run_weixin_set_dir(dir: &str) -> Result<(), String> {
+    let Some(bridge) = resolve_bridge_binary() else {
+        return Err(missing_bridge_message());
+    };
+    let mut command = Command::new(&bridge);
+    command
+        .arg("set-dir")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::platform::no_console_window(&mut command);
+    match command.output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detail = if detail.is_empty() {
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            } else {
+                detail
+            };
+            Err(if detail.is_empty() {
+                weixin_owned(
+                    jcode_desktop_i18n::is_zh(),
+                    "切换微信工作文件夹失败，请重试",
+                    "Could not change the WeChat working folder. Please try again.",
+                )
+            } else {
+                detail
+            })
+        }
+        Err(error) => Err(if jcode_desktop_i18n::is_zh() {
+            format!("切换微信工作文件夹失败：{error}")
+        } else {
+            format!("Could not change the WeChat working folder: {error}")
+        }),
+    }
 }
 
 fn missing_bridge_message() -> String {

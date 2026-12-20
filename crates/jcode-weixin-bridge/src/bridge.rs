@@ -1,5 +1,5 @@
 //! [INPUT]: 依赖 crate::ilink 的协议客户端、crate::media 的媒体编解码、crate::state 的持久化与 jcode-sdk。
-//! [OUTPUT]: 提供 `login`/`serve`/`status`/`logout` 四个入口，以及白名单判定、命令解析、去重环与文本分块等纯函数。
+//! [OUTPUT]: 提供 `login`/`serve`/`status`/`logout`/`set-dir` 五个入口，以及白名单判定、命令解析、去重环与文本分块等纯函数。
 //! [POS]: 编排层；main 只做参数解析与本模块分发，serve 串起微信长轮询、Jcode 会话与媒体收发。
 //! [PROTOCOL]: Update this header on change, then check CLAUDE.md
 
@@ -170,12 +170,21 @@ fn login_inner(working_dir: Option<String>) -> Result<()> {
                     if !account.user_id.is_empty() {
                         config.allow_from = vec![account.user_id.clone()];
                     }
-                    if let Some(dir_arg) = working_dir
+                    // 已保存且有效的 working_dir 优先：重新登录不覆盖用户选定的目录。
+                    let saved_working_dir_valid = config
+                        .working_dir
                         .as_deref()
                         .map(str::trim)
                         .filter(|dir| !dir.is_empty())
-                    {
-                        config.working_dir = Some(dir_arg.to_string());
+                        .is_some_and(|dir| Path::new(dir).is_dir());
+                    if !saved_working_dir_valid {
+                        if let Some(dir_arg) = working_dir
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|dir| !dir.is_empty())
+                        {
+                            config.working_dir = Some(dir_arg.to_string());
+                        }
                     }
                     // 新登录重新绑定账号，清理旧会话与旧游标。
                     config.active_session_id = None;
@@ -222,6 +231,7 @@ pub fn run_serve(working_dir: Option<String>) -> Result<()> {
             bail!("尚未登录微信桥接，请先运行 `jcode-weixin-bridge login` 扫码登录");
         }
     };
+    state::stop_existing_bridge(&dir, std::process::id());
     state::clear_stop_flag(&dir)?;
 
     let mut config = state::load_config(&dir);
@@ -239,26 +249,64 @@ pub fn run_serve(working_dir: Option<String>) -> Result<()> {
     }
 }
 
+/// 工作目录优先级：已保存且有效的 `config.working_dir`（用户通过 `/cd` 或
+/// Settings 选定）> 命令行 `--working-dir` > 当前目录。桌面端启动时传入的
+/// 兜底 `--working-dir` 不得覆盖用户已保存的微信项目目录。
 fn resolve_working_dir(cli: Option<String>, config: &mut Config) -> Result<PathBuf> {
+    if let Some(saved) = config
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    {
+        let candidate = PathBuf::from(&saved);
+        if candidate.is_dir() {
+            config.working_dir = Some(saved);
+            return Ok(candidate);
+        }
+    }
     if let Some(value) = cli
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
     {
-        config.working_dir = Some(value);
+        let candidate = PathBuf::from(&value);
+        if candidate.is_dir() {
+            config.working_dir = Some(value);
+            return Ok(candidate);
+        }
     }
-    let candidate = match config
-        .working_dir
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(path) => PathBuf::from(path),
-        None => std::env::current_dir().context("无法获取当前工作目录")?,
-    };
+    let candidate = std::env::current_dir().context("无法获取当前工作目录")?;
     if !candidate.is_dir() {
         bail!("工作目录不存在或不是目录：{}", candidate.display());
     }
     config.working_dir = Some(candidate.to_string_lossy().to_string());
     Ok(candidate)
+}
+
+/// 连接失败是否属于可重试的瞬时故障（管道忙、连接被拒、断开等）。
+fn is_transient_connect_error(error: &jcode_sdk::Error) -> bool {
+    if matches!(
+        error.kind,
+        jcode_sdk::ErrorKind::ConnectFailed
+            | jcode_sdk::ErrorKind::Disconnected
+            | jcode_sdk::ErrorKind::Transport
+            | jcode_sdk::ErrorKind::Timeout
+    ) {
+        return true;
+    }
+    let text = format!("{error}").to_ascii_lowercase();
+    [
+        "pipe busy",
+        "os error 231",
+        "connectionrefused",
+        "connection refused",
+        "disconnected",
+        "connect_failed",
+        "broken pipe",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 struct JcodeConn {
@@ -281,14 +329,35 @@ impl JcodeConn {
             }
         }
         self.client = None;
-        let options = ConnectOptions {
-            client_name: BOT_AGENT.to_string(),
-            ..Default::default()
-        };
-        let client =
-            JcodeClient::connect(options).map_err(|error| anyhow!("连接 Jcode 失败：{error}"))?;
-        self.client = Some(client.clone());
-        Ok(client)
+        const BACKOFFS: [Duration; 2] = [Duration::from_millis(150), Duration::from_millis(350)];
+        let mut last_error: Option<jcode_sdk::Error> = None;
+        let mut last_was_transient = false;
+        for attempt in 0..3 {
+            let options = ConnectOptions {
+                client_name: BOT_AGENT.to_string(),
+                ..Default::default()
+            };
+            match JcodeClient::connect(options) {
+                Ok(client) => {
+                    self.client = Some(client.clone());
+                    return Ok(client);
+                }
+                Err(error) => {
+                    last_was_transient = is_transient_connect_error(&error);
+                    last_error = Some(error);
+                    if !last_was_transient || attempt == 2 {
+                        break;
+                    }
+                    thread::sleep(BACKOFFS[attempt]);
+                }
+            }
+        }
+        let error = last_error.expect("connect retry loop must record an error");
+        if last_was_transient {
+            Err(anyhow!("连接本地 Jcode 引擎失败（已自动重试）：{error}"))
+        } else {
+            Err(anyhow!("连接本地 Jcode 引擎失败：{error}"))
+        }
     }
 }
 
@@ -1007,6 +1076,71 @@ pub fn run_logout() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// set-dir
+// ---------------------------------------------------------------------------
+
+/// 设置并持久化桥接工作目录；目录变化时清除当前会话，下一条消息在新目录新建会话。
+pub fn run_set_dir(dir_arg: String) -> Result<()> {
+    let trimmed = dir_arg.trim();
+    if trimmed.is_empty() {
+        bail!("缺少目录参数");
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_dir() {
+        bail!("目录不存在或不是目录：{trimmed}");
+    }
+    let normalized = normalize_display_path(trimmed);
+    let dir = state::state_dir();
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("无法创建状态目录 {}", dir.display()))?;
+    apply_working_dir_change(&dir, &normalized)?;
+    println!(
+        "{}",
+        serde_json::to_string(&json!({ "ok": true, "working_dir": normalized }))?
+    );
+    Ok(())
+}
+
+/// 对外展示的干净路径：优先用规范化绝对路径，并去掉 Windows `\\?\` 前缀。
+fn normalize_display_path(trimmed: &str) -> String {
+    let raw = trimmed.trim();
+    let candidate = std::fs::canonicalize(raw)
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| raw.to_string());
+    strip_verbatim_prefix(&candidate)
+}
+
+fn strip_verbatim_prefix(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = value.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+/// 把目录写入 config.json（变化时清会话）与已有 runtime.json，返回是否变更。
+fn apply_working_dir_change(dir: &Path, normalized: &str) -> Result<bool> {
+    let mut config = state::load_config(dir);
+    let changed = config.working_dir.as_deref() != Some(normalized);
+    if changed {
+        config.working_dir = Some(normalized.to_string());
+        config.active_session_id = None;
+        state::save_config(dir, &config)?;
+    }
+    if let Some(mut runtime) = state::load_runtime(dir) {
+        let runtime_changed = runtime.working_dir.as_deref() != Some(normalized);
+        runtime.working_dir = Some(normalized.to_string());
+        if changed || runtime_changed {
+            runtime.active_session_id = None;
+        }
+        state::save_runtime(dir, &runtime)?;
+    }
+    Ok(changed)
+}
+
+// ---------------------------------------------------------------------------
 // pure helpers
 // ---------------------------------------------------------------------------
 
@@ -1287,5 +1421,124 @@ mod tests {
             resolve_work_path(base, &absolute.to_string_lossy()),
             absolute
         );
+    }
+
+    #[test]
+    fn resolve_working_dir_preserves_saved_valid_dir_over_cli() {
+        let saved_temp = tempfile::tempdir().unwrap();
+        let cli_temp = tempfile::tempdir().unwrap();
+        let saved = saved_temp.path().to_string_lossy().to_string();
+        let cli = cli_temp.path().to_string_lossy().to_string();
+        let mut config = Config {
+            working_dir: Some(saved.clone()),
+            ..Config::default()
+        };
+        let resolved = resolve_working_dir(Some(cli), &mut config).unwrap();
+        assert_eq!(resolved, saved_temp.path());
+        assert_eq!(config.working_dir.as_deref(), Some(saved.as_str()));
+    }
+
+    #[test]
+    fn resolve_working_dir_falls_back_to_cli_when_saved_missing_or_empty() {
+        let cli_temp = tempfile::tempdir().unwrap();
+        let cli = cli_temp.path().to_string_lossy().to_string();
+        for saved in [
+            None,
+            Some(String::new()),
+            Some("   ".to_string()),
+            Some(
+                cli_temp
+                    .path()
+                    .join("does-not-exist")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+        ] {
+            let mut config = Config {
+                working_dir: saved,
+                ..Config::default()
+            };
+            let resolved = resolve_working_dir(Some(cli.clone()), &mut config).unwrap();
+            assert_eq!(resolved, cli_temp.path());
+            assert_eq!(config.working_dir.as_deref(), Some(cli.as_str()));
+        }
+    }
+
+    #[test]
+    fn apply_working_dir_change_clears_session_when_dir_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut config = Config {
+            working_dir: Some("D:/old".to_string()),
+            active_session_id: Some("ses_1".to_string()),
+            ..Config::default()
+        };
+        state::save_config(dir, &config).unwrap();
+        let mut runtime = RuntimeState::new(STATUS_RUNNING);
+        runtime.working_dir = Some("D:/old".to_string());
+        runtime.active_session_id = Some("ses_1".to_string());
+        state::save_runtime(dir, &runtime).unwrap();
+
+        assert!(apply_working_dir_change(dir, "D:/new").unwrap());
+
+        config = state::load_config(dir);
+        assert_eq!(config.working_dir.as_deref(), Some("D:/new"));
+        assert_eq!(config.active_session_id, None);
+        let runtime = state::load_runtime(dir).unwrap();
+        assert_eq!(runtime.working_dir.as_deref(), Some("D:/new"));
+        assert_eq!(runtime.active_session_id, None);
+    }
+
+    #[test]
+    fn apply_working_dir_change_preserves_session_when_dir_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let config = Config {
+            working_dir: Some("D:/work".to_string()),
+            active_session_id: Some("ses_1".to_string()),
+            ..Config::default()
+        };
+        state::save_config(dir, &config).unwrap();
+        let mut runtime = RuntimeState::new(STATUS_RUNNING);
+        runtime.working_dir = Some("D:/work".to_string());
+        runtime.active_session_id = Some("ses_1".to_string());
+        state::save_runtime(dir, &runtime).unwrap();
+
+        assert!(!apply_working_dir_change(dir, "D:/work").unwrap());
+
+        assert_eq!(
+            state::load_config(dir).active_session_id.as_deref(),
+            Some("ses_1")
+        );
+        assert_eq!(
+            state::load_runtime(dir).unwrap().active_session_id.as_deref(),
+            Some("ses_1")
+        );
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_removes_windows_prefix() {
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\work"), r"C:\work");
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(strip_verbatim_prefix(r"C:\work"), r"C:\work");
+    }
+
+    #[test]
+    fn transient_connect_error_covers_pipe_busy_and_disconnect() {
+        let busy = jcode_sdk::Error::new(
+            jcode_sdk::ErrorKind::ConnectFailed,
+            "pipe busy (os error 231)",
+        );
+        assert!(is_transient_connect_error(&busy));
+        let refused = jcode_sdk::Error::new(
+            jcode_sdk::ErrorKind::Transport,
+            "ConnectionRefused",
+        );
+        assert!(is_transient_connect_error(&refused));
+        let protocol = jcode_sdk::Error::new(jcode_sdk::ErrorKind::Protocol, "malformed frame");
+        assert!(!is_transient_connect_error(&protocol));
     }
 }

@@ -1,5 +1,5 @@
 //! [INPUT]: 依赖 serde/serde_json 读写 JSON，依赖 anyhow 统一错误，依赖 std 文件系统与时间。
-//! [OUTPUT]: 提供隔离状态目录解析、Account/Config/RuntimeState 结构、原子读写、stop.flag 与进程存活检测。
+//! [OUTPUT]: 提供隔离状态目录解析、Account/Config/RuntimeState 结构、原子读写、stop.flag、进程存活检测与单实例接管。
 //! [POS]: 状态层；ilink/media 不依赖它，bridge 通过它持久化登录凭据、配置与运行状态。
 //! [PROTOCOL]: Update this header on change, then check CLAUDE.md
 
@@ -8,7 +8,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::Stdio;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const STATUS_STOPPED: &str = "stopped";
 pub const STATUS_STARTING: &str = "starting";
@@ -255,6 +257,69 @@ pub fn pid_alive(pid: u32) -> bool {
         .status()
         .map(|status| status.success())
         .unwrap_or(false)
+}
+
+/// 强制终止进程（Windows: `taskkill /T /F`；POSIX: `kill -TERM`），仅通过安全 Command API。
+#[cfg(windows)]
+fn terminate_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let pid_arg = pid.to_string();
+    let mut command = std::process::Command::new("taskkill");
+    command
+        .args(["/PID", pid_arg.as_str(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = command.status();
+}
+
+/// POSIX 平台先发送 SIGTERM 请求进程退出。
+#[cfg(not(windows))]
+fn terminate_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let pid_arg = pid.to_string();
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", pid_arg.as_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// 单实例接管：若 runtime.json 记录了另一个仍存活的桥接进程，先写 stop.flag
+/// 请其优雅退出，最多等待 1200ms；仍未退出则强制终止，确保同一时刻只有一个
+/// 实例轮询微信 iLink。
+pub fn stop_existing_bridge(dir: &Path, current_pid: u32) {
+    let Some(runtime) = load_runtime(dir) else {
+        return;
+    };
+    let Some(old_pid) = runtime.pid.filter(|pid| *pid != 0 && *pid != current_pid) else {
+        return;
+    };
+    if !pid_alive(old_pid) {
+        return;
+    }
+    if let Err(error) = request_stop(dir) {
+        eprintln!("警告：写入停机标记失败，将继续尝试终止旧桥接进程：{error:#}");
+    }
+    for _ in 0..12 {
+        thread::sleep(Duration::from_millis(100));
+        if !pid_alive(old_pid) {
+            return;
+        }
+    }
+    if pid_alive(old_pid) {
+        terminate_pid(old_pid);
+    }
 }
 
 #[cfg(test)]
