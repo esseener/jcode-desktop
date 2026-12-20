@@ -172,7 +172,14 @@ fn render_shortcut_keys(shortcut: &str, icons: bool) -> gpui::AnyElement {
                     .px_1()
                     .text_size(px(11.0))
                     .text_color(theme.TEXT_DIM)
-                    .child(if part == "/" { "or" } else { part }.to_owned())
+                    .child(
+                        if part == "/" {
+                            if jcode_desktop_i18n::is_zh() { "或" } else { "or" }
+                        } else {
+                            part
+                        }
+                        .to_owned(),
+                    )
                     .into_any_element()
             } else {
                 div()
@@ -306,7 +313,7 @@ impl Workspace {
         let label = if label == "Shortcut" {
             hint.label
         } else {
-            label
+            crate::tr(label)
         };
         let slide = if transition::policy(Transition::Coach).duration.is_zero() {
             0.0

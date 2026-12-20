@@ -41,15 +41,15 @@ impl Workspace {
                     cx.notify();
                 }),
             )
-            .child("learn")
+            .child(crate::tr("learn"))
             .into_any_element()
     }
 
     pub(super) fn render_tutorial_guides(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let heading = if self.onboarding_complete() {
-            "SHORTCUT REFERENCE"
+            crate::tr("SHORTCUT REFERENCE")
         } else {
-            "GETTING STARTED"
+            crate::tr("GETTING STARTED")
         };
         let modifier = if cfg!(target_os = "macos") {
             "⌘"
@@ -59,98 +59,98 @@ impl Workspace {
         let lessons: Vec<Lesson> = vec![
             (
                 "tutorial-nav-left",
-                "←  Focus left",
+                crate::tr("←  Focus left"),
                 "H",
                 "focus_left_right",
                 Some(|this, w, cx| this.focus_left(&FocusLeft, w, cx)),
             ),
             (
                 "tutorial-nav-down",
-                "↓  Strip below",
+                crate::tr("↓  Strip below"),
                 "J",
                 "focus_up_down",
                 Some(|this, w, cx| this.focus_down(&FocusDown, w, cx)),
             ),
             (
                 "tutorial-nav-up",
-                "↑  Strip above",
+                crate::tr("↑  Strip above"),
                 "K",
                 "focus_up_down",
                 Some(|this, w, cx| this.focus_up(&FocusUp, w, cx)),
             ),
             (
                 "tutorial-nav-right",
-                "→  Focus right",
+                crate::tr("→  Focus right"),
                 "L",
                 "focus_left_right",
                 Some(|this, w, cx| this.focus_right(&FocusRight, w, cx)),
             ),
             (
                 "tutorial-new",
-                "New session",
+                crate::tr("New session"),
                 "Enter",
                 "new_panel",
                 Some(|this, w, cx| this.new_panel(&NewPanel, w, cx)),
             ),
             (
                 "tutorial-close",
-                "Close panel",
+                crate::tr("Close panel"),
                 "Q",
                 "close_panel",
                 Some(|this, w, cx| this.close_panel(&ClosePanel, w, cx)),
             ),
             (
                 "tutorial-move-left",
-                "←  Move left",
+                crate::tr("←  Move left"),
                 "Shift H",
                 "move_panel",
                 Some(|this, w, cx| this.move_panel_left(&MovePanelLeft, w, cx)),
             ),
             (
                 "tutorial-move-down",
-                "↓  Move down",
+                crate::tr("↓  Move down"),
                 "Shift J",
                 "move_panel_strip",
                 Some(|this, w, cx| this.move_panel_down(&MovePanelDown, w, cx)),
             ),
             (
                 "tutorial-move-up",
-                "↑  Move up",
+                crate::tr("↑  Move up"),
                 "Shift K",
                 "move_panel_strip",
                 Some(|this, w, cx| this.move_panel_up(&MovePanelUp, w, cx)),
             ),
             (
                 "tutorial-move-right",
-                "→  Move right",
+                crate::tr("→  Move right"),
                 "Shift L",
                 "move_panel",
                 Some(|this, w, cx| this.move_panel_right(&MovePanelRight, w, cx)),
             ),
             (
                 "tutorial-width-presets",
-                "Panel width",
+                crate::tr("Panel width"),
                 "1 2 3 4",
                 "width_presets",
                 None,
             ),
             (
                 "tutorial-resize",
-                "Cycle width",
+                crate::tr("Cycle width"),
                 "R",
                 "cycle_width",
                 Some(|this, w, cx| this.cycle_width(&CycleWidth, w, cx)),
             ),
             (
                 "tutorial-maximize",
-                "Full width / restore",
+                crate::tr("Full width / restore"),
                 "F",
                 "maximize",
                 Some(|this, w, cx| this.maximize_width(&MaximizeWidth, w, cx)),
             ),
             (
                 "tutorial-overview",
-                "Overview",
+                crate::tr("Overview"),
                 "O",
                 "overview",
                 Some(|this, w, cx| this.toggle_overview(&ToggleOverview, w, cx)),
@@ -260,7 +260,7 @@ impl Workspace {
                         div()
                             .mt_3()
                             .text_size(px(19.0))
-                            .child("Workspace shortcuts"),
+                            .child(crate::tr("Workspace shortcuts")),
                     )
                     .child(
                         div()
@@ -268,7 +268,7 @@ impl Workspace {
                             .text_size(px(12.0))
                             .line_height(relative(1.5))
                             .text_color(Theme::global().TEXT_DIM)
-                            .child("Navigate, arrange panels, and adjust your view."),
+                            .child(crate::tr("Navigate, arrange panels, and adjust your view.")),
                     )
                     .child(
                         div()
@@ -276,9 +276,11 @@ impl Workspace {
                             .mb_2()
                             .text_size(px(10.0))
                             .text_color(Theme::global().TEXT_DIM)
-                            .child(format!(
-                                "Hold {modifier}, then press a key. Or click a row."
-                            )),
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("按住 {modifier} 再按键，或点击任意一行。")
+                            } else {
+                                format!("Hold {modifier}, then press a key. Or click a row.")
+                            }),
                     )
                     .children(rows),
             )

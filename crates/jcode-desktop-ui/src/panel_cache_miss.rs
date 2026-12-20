@@ -94,6 +94,71 @@ impl CacheMissNotice {
     pub(super) fn text(&self) -> String {
         format!("{}{}", self.label(), self.details())
     }
+
+    fn localized_label_zh(&self) -> String {
+        let kind = if self.is_refresh() {
+            "缓存刷新"
+        } else {
+            "缓存未命中"
+        };
+        if self.missed_tokens > 0 {
+            format!("{} {kind}", format_kv_tokens(self.missed_tokens))
+        } else {
+            kind.to_string()
+        }
+    }
+
+    fn localized_details_zh(&self) -> String {
+        let mut parts = Vec::new();
+        let reason = self.reason.trim().replace('_', " ");
+        if !reason.is_empty() {
+            parts.push(localized_reason_zh(&reason));
+        }
+        if self.message.contains("[prefix unchanged]") {
+            parts.push("前缀未变".to_string());
+        }
+        if self.expected_tokens > 0 {
+            if self.read_tokens == 0 && !parts.iter().any(|part| part == "零读取") {
+                parts.push("零读取".to_string());
+            }
+            let pct = ((self.read_tokens as f64 / self.expected_tokens as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0);
+            parts.push(format!("{pct:.0}% 命中"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", parts.join(" · "))
+        }
+    }
+}
+
+fn localized_reason_zh(reason: &str) -> String {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("zero") && lower.contains("read") {
+        "零读取".to_string()
+    } else if lower.contains("low") && lower.contains("read") {
+        "低命中".to_string()
+    } else if lower.contains("prefix") {
+        "前缀变化".to_string()
+    } else if lower.contains("provider") {
+        "供应商切换".to_string()
+    } else if lower.contains("model") {
+        "模型切换".to_string()
+    } else if lower.contains("expir") || lower.contains("ttl") || lower.contains("stale") {
+        "缓存过期".to_string()
+    } else if lower.contains("refresh") {
+        "缓存刷新".to_string()
+    } else if lower.contains("config") || lower.contains("reload") {
+        "配置重载".to_string()
+    } else if lower.contains("compact") {
+        "上下文压缩".to_string()
+    } else if lower.contains("harness") {
+        "运行时前缀变更".to_string()
+    } else {
+        reason.to_string()
+    }
 }
 
 fn format_kv_tokens(tokens: u64) -> String {
@@ -130,6 +195,12 @@ impl Panel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if !cfg!(test)
+            && !crate::harness::screenshot_mode()
+            && !jcode_base::config::config().features.kv_cache_miss_notices
+        {
+            return div().into_any_element();
+        }
         let theme = Theme::global();
         let label_color = if notice.is_refresh() {
             theme.TEXT_DIM
@@ -140,7 +211,17 @@ impl Panel {
         } else {
             theme.TEXT_DIM
         };
-        let details = notice.details();
+        let zh = jcode_desktop_i18n::is_zh() && !cfg!(test);
+        let label = if zh {
+            notice.localized_label_zh()
+        } else {
+            notice.label()
+        };
+        let details = if zh {
+            notice.localized_details_zh()
+        } else {
+            notice.details()
+        };
         div()
             .debug_selector(|| "kv-cache-miss-notice".into())
             .flex()
@@ -150,7 +231,7 @@ impl Panel {
             .py(px(1.))
             .text_size(px(11.))
             .text_color(theme.TEXT_DIM)
-            .child(div().flex_none().text_color(label_color).child(notice.label()))
+            .child(div().flex_none().text_color(label_color).child(label))
             .when(!details.is_empty(), |el| {
                 el.child(div().min_w_0().flex_1().truncate().child(
                     text_selection::plain(

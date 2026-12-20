@@ -152,41 +152,83 @@ impl ResponseStats {
         self.labels().is_empty()
     }
     fn labels(&self) -> Vec<String> {
+        let zh = jcode_desktop_i18n::is_zh();
         let mut labels = Vec::new();
         if let Some(duration) = self.duration_secs.and_then(duration_label) {
-            labels.push(format!("Worked {duration}"));
+            labels.push(if zh {
+                format!("耗时 {duration}")
+            } else {
+                format!("Worked {duration}")
+            });
         }
         if let Some(input) = self.input_tokens {
-            labels.push(format!("↑ {} in", tokens(input)));
+            labels.push(if zh {
+                format!("↑ {} 输入", tokens(input))
+            } else {
+                format!("↑ {} in", tokens(input))
+            });
         }
         if let Some(output) = self.output_tokens {
-            labels.push(format!("↓ {} out", tokens(output)));
+            labels.push(if zh {
+                format!("↓ {} 输出", tokens(output))
+            } else {
+                format!("↓ {} out", tokens(output))
+            });
         }
         if let Some(count) = self.tool_calls.filter(|count| *count > 0) {
-            labels.push(format!(
-                "{count} {}",
-                if count == 1 { "tool" } else { "tools" }
-            ));
+            labels.push(if zh {
+                format!("{count} 个工具")
+            } else {
+                format!(
+                    "{count} {}",
+                    if count == 1 { "tool" } else { "tools" }
+                )
+            });
         }
         labels
     }
 
     fn detail(&self) -> String {
-        let mut details = vec!["Provider-reported totals for this response across model requests. Input includes cache for OpenAI, but excludes cache reads/writes for Anthropic. Elapsed time includes tool work observed by Desktop.".to_string()];
+        let zh = jcode_desktop_i18n::is_zh();
+        let mut details = vec![if zh {
+            "此回复跨模型请求的服务商报告总计。OpenAI 的输入包含缓存，而 Anthropic 的输入不含缓存读取/写入。耗时包含 Desktop 观察到的工具执行时间。".to_string()
+        } else {
+            "Provider-reported totals for this response across model requests. Input includes cache for OpenAI, but excludes cache reads/writes for Anthropic. Elapsed time includes tool work observed by Desktop.".to_string()
+        }];
         if let Some(input) = self.input_tokens {
-            details.push(format!("Input: {input} tokens."));
+            details.push(if zh {
+                format!("输入：{input} 个 token。")
+            } else {
+                format!("Input: {input} tokens.")
+            });
         }
         if let Some(output) = self.output_tokens {
-            details.push(format!("Output: {output} tokens."));
+            details.push(if zh {
+                format!("输出：{output} 个 token。")
+            } else {
+                format!("Output: {output} tokens.")
+            });
         }
         if let Some(read) = self.cache_read_tokens {
-            details.push(format!("Cache read: {read} tokens."));
+            details.push(if zh {
+                format!("缓存读取：{read} 个 token。")
+            } else {
+                format!("Cache read: {read} tokens.")
+            });
         }
         if let Some(created) = self.cache_creation_tokens {
-            details.push(format!("Cache write: {created} tokens."));
+            details.push(if zh {
+                format!("缓存写入：{created} 个 token。")
+            } else {
+                format!("Cache write: {created} tokens.")
+            });
         }
         if self.input_tokens.is_none() {
-            details.push("Token usage was not reported.".into());
+            details.push(if zh {
+                "未报告 token 用量。".into()
+            } else {
+                "Token usage was not reported.".into()
+            });
         }
         details.join(" ")
     }

@@ -4,6 +4,7 @@ members = [
     "crates/jcode-desktop-accounts-ui",
     "crates/jcode-desktop-api",
     "crates/jcode-desktop-harness",
+    "crates/jcode-desktop-i18n",
     "crates/jcode-desktop-model",
     "crates/jcode-desktop-motion",
     "crates/jcode-desktop-sys",
@@ -11,6 +12,7 @@ members = [
     "crates/jcode-desktop-ui-core",
     "crates/jcode-desktop-updater",
     "crates/jcode-desktop-voice",
+    "crates/jcode-weixin-bridge",
 ]
 resolver = "2"
 
@@ -34,6 +36,7 @@ gpui_platform = { git = "https://github.com/1jehuang/gpui", rev = "2257af1a5628d
 jcode-desktop-accounts-ui = { path = "crates/jcode-desktop-accounts-ui" }
 jcode-desktop-api = { path = "crates/jcode-desktop-api" }
 jcode-desktop-harness = { path = "crates/jcode-desktop-harness" }
+jcode-desktop-i18n = { path = "crates/jcode-desktop-i18n" }
 jcode-desktop-model = { path = "crates/jcode-desktop-model" }
 jcode-desktop-motion = { path = "crates/jcode-desktop-motion" }
 jcode-desktop-sys = { path = "crates/jcode-desktop-sys" }
@@ -56,7 +59,9 @@ license.workspace = true
 jcode-desktop-sys.workspace = true
 anyhow = "1"
 jcode-desktop-harness.workspace = true
+jcode-desktop-i18n.workspace = true
 jcode-desktop-model.workspace = true
+jcode-desktop-ui-core.workspace = true
 log = "0.4"
 gpui.workspace = true
 # `font-kit` selects the real platform text system. Without it, gpui_macos
@@ -85,7 +90,7 @@ global-hotkey = "0.7"
 [target.'cfg(target_os = "windows")'.dependencies]
 async-channel = "2"
 global-hotkey = "0.7"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 handterm-common = { git = "https://github.com/1jehuang/handterm", rev = "ead926b6f13a1f30d58836c4fd8fb325660bae96" }
@@ -224,6 +229,11 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.arrayvec]
 opt-level = 2
+
+# Release builds drop symbol tables; the shipped Chinese edition stays small
+# and dev builds are unaffected.
+[profile.release]
+strip = "symbols"
 
 [lints]
 workspace = true

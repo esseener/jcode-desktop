@@ -14,6 +14,7 @@ path = "src/lib.rs"
 [dependencies]
 jcode-desktop-sys.workspace = true
 gpui.workspace = true
+jcode-desktop-i18n.workspace = true
 jcode-desktop-ui-core.workspace = true
 anyhow = "1"
 

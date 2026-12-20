@@ -48,7 +48,11 @@ impl Render for LimitsTooltip {
                 div()
                     .max_w(px(320.))
                     .text_color(theme.TEXT_DIM)
-                    .child(format!("Usage limits unavailable because {reason}."))
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("用量限制不可用，原因：{reason}。")
+                    } else {
+                        format!("Usage limits unavailable because {reason}.")
+                    })
                     .into_any_element(),
             ],
             LimitsSummary::Limits(limits) => limits
@@ -87,7 +91,7 @@ fn limit_row(index: usize, limit: &UsageLimit, theme: &Theme) -> gpui::AnyElemen
         .then(|| limit.usage_percent.clamp(0., 100.));
     let value = used
         .map(|used| format!("{used:.0}%"))
-        .unwrap_or_else(|| "not reported".into());
+        .unwrap_or_else(|| crate::tr("not reported").into());
     div()
         .debug_selector(move || format!("panel-limit-{index}"))
         .flex()
@@ -127,7 +131,11 @@ fn limit_row(index: usize, limit: &UsageLimit, theme: &Theme) -> gpui::AnyElemen
             div()
                 .text_size(px(10.))
                 .text_color(theme.TEXT_FAINT)
-                .child(format!("Resets in {reset}"))
+                .child(if jcode_desktop_i18n::is_zh() {
+                    format!("{reset} 后重置")
+                } else {
+                    format!("Resets in {reset}")
+                })
         }))
         .into_any_element()
 }
@@ -359,8 +367,14 @@ impl Panel {
         // Unknown usage shows only the empty ring, never a placeholder dash.
         let label = percent.map(|percent| format!("{:.0}%", percent.min(100.)));
         let detail = context_usage_label(self.model.as_deref(), self.context_tokens)
-            .map(|label| format!("Context window: {label}. Model capacity is an estimate. Usage reflects the latest reported request."))
-            .unwrap_or_else(|| "Context usage is not reported yet.".into());
+            .map(|label| {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("上下文窗口：{label}。模型容量为估算值。用量反映最近一次报告的请求。")
+                } else {
+                    format!("Context window: {label}. Model capacity is an estimate. Usage reflects the latest reported request.")
+                }
+            })
+            .unwrap_or_else(|| crate::tr("Context usage is not reported yet.").into());
         Some(
             div()
                 .id("panel-context-meter")
@@ -397,15 +411,27 @@ impl Panel {
         // Subscription quota lives in the method pill's hover card. Only
         // per-token spend stays inline.
         if let Some((cost, turns)) = self.session_api_cost() {
-            let detail = format!(
-                "{}: estimated API spend for this session, priced from {turns} reported response{} at list rates. Not a bill.",
-                serving_account_label(
-                    self.provider.as_deref(),
-                    self.auth_method.as_deref(),
-                    self.account_label.as_deref()
-                ),
-                if turns == 1 { "" } else { "s" },
-            );
+            let detail = if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "{}：本次会话估算的 API 花费，按 {} 次已报告响应的标价计算。非账单。",
+                    serving_account_label(
+                        self.provider.as_deref(),
+                        self.auth_method.as_deref(),
+                        self.account_label.as_deref()
+                    ),
+                    turns,
+                )
+            } else {
+                format!(
+                    "{}: estimated API spend for this session, priced from {turns} reported response{} at list rates. Not a bill.",
+                    serving_account_label(
+                        self.provider.as_deref(),
+                        self.auth_method.as_deref(),
+                        self.account_label.as_deref()
+                    ),
+                    if turns == 1 { "" } else { "s" },
+                )
+            };
             row = row.child(
                 div()
                     .id("panel-api-cost")

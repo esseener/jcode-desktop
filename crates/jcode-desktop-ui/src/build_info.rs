@@ -27,8 +27,14 @@ pub(crate) fn age() -> String {
         .as_secs();
     BUILT_AT
         .parse::<u64>()
-        .map(|built| format!("Built {}", format_age(now.saturating_sub(built))))
-        .unwrap_or_else(|_| "Build time unavailable".into())
+        .map(|built| {
+            if jcode_desktop_i18n::is_zh() {
+                format!("{}构建", format_age(now.saturating_sub(built)))
+            } else {
+                format!("Built {}", format_age(now.saturating_sub(built)))
+            }
+        })
+        .unwrap_or_else(|_| crate::tr("Build time unavailable").into())
 }
 
 pub fn label() -> String {
@@ -84,10 +90,17 @@ fn footer_label(version: &str, development: bool, built_at: Option<u64>, now: u6
             label.push_str(" · Dev");
         }
         if let Some(built_at) = built_at {
-            label.push_str(&format!(
-                " · built {}",
-                format_age(now.saturating_sub(built_at))
-            ));
+            if jcode_desktop_i18n::is_zh() {
+                label.push_str(&format!(
+                    " · {}构建",
+                    format_age(now.saturating_sub(built_at))
+                ));
+            } else {
+                label.push_str(&format!(
+                    " · built {}",
+                    format_age(now.saturating_sub(built_at))
+                ));
+            }
         }
     }
     label
@@ -116,14 +129,26 @@ impl Render for BuildTooltip {
             .child(format!(
                 "Jcode Desktop · {}",
                 if development() {
-                    "Development build"
+                    crate::tr("Development build")
                 } else {
-                    "Release build"
+                    crate::tr("Release build")
                 }
             ))
-            .child(format!("Version: {VERSION}"))
-            .child(format!("Commit: {}", revision()))
-            .child(format!("Build ID: {BUILD_ID}"))
+            .child(if jcode_desktop_i18n::is_zh() {
+                format!("版本：{VERSION}")
+            } else {
+                format!("Version: {VERSION}")
+            })
+            .child(if jcode_desktop_i18n::is_zh() {
+                format!("提交：{}", revision())
+            } else {
+                format!("Commit: {}", revision())
+            })
+            .child(if jcode_desktop_i18n::is_zh() {
+                format!("构建 ID：{BUILD_ID}")
+            } else {
+                format!("Build ID: {BUILD_ID}")
+            })
     }
 }
 
@@ -131,9 +156,13 @@ fn format_age(seconds: u64) -> String {
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
     const DAY: u64 = 24 * HOUR;
+    let zh = jcode_desktop_i18n::is_zh();
 
     match seconds {
-        0..60 => "just now".to_owned(),
+        0..60 => crate::tr("just now").to_owned(),
+        60..3600 if zh => format!("{} 分钟前", seconds / MINUTE),
+        3600..86400 if zh => format!("{} 小时前", seconds / HOUR),
+        86400.. if zh => format!("{} 天前", seconds / DAY),
         60..3600 => format!("{}m ago", seconds / MINUTE),
         3600..86400 => format!("{}h ago", seconds / HOUR),
         _ => format!("{}d ago", seconds / DAY),

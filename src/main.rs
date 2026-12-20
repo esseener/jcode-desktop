@@ -12,6 +12,7 @@ mod host {
     pub mod reload_config;
     pub mod resources;
     pub mod startup_policy;
+    pub mod tray;
     pub mod window_controls;
 }
 mod diagnostics;
@@ -415,6 +416,11 @@ fn install_close_handler(
     current_window: Rc<RefCell<Option<gpui::AnyWindowHandle>>>,
 ) {
     window.on_window_should_close(cx, move |window, cx| {
+        if host::tray::close_quits_app(cx) {
+            *current_window.borrow_mut() = None;
+            cx.quit();
+            return true;
+        }
         if let Err(error) = manager.borrow_mut().suspend(window, cx) {
             eprintln!("failed to suspend desktop workspace: {error:#}");
             return false;
@@ -585,6 +591,40 @@ fn launch_quit_mode(mode: LaunchMode, screenshot: bool, lifecycle: bool) -> gpui
     }
 }
 
+/// Whether this launch owns the Windows tray icon and stays resident there
+/// after the main window closes. Only the primary workspace owns the tray.
+fn tray_residency_planned(
+    mode: LaunchMode,
+    screenshot: bool,
+    shared_single_panel: bool,
+    instance_name: Option<&str>,
+) -> bool {
+    cfg!(target_os = "windows")
+        && !screenshot
+        && !shared_single_panel
+        && mode == LaunchMode::Workspace
+        && instance_name.is_none()
+        && env::var_os("JCODE_DESKTOP_NO_TRAY").is_none()
+}
+
+/// Launch quit mode including tray residency. Without a tray the host keeps
+/// the original lifecycle policy, including offline screenshot fixtures.
+fn host_quit_mode(
+    mode: LaunchMode,
+    screenshot: bool,
+    lifecycle: bool,
+    tray_active: bool,
+) -> gpui::QuitMode {
+    if mode == LaunchMode::SinglePanel {
+        gpui::QuitMode::Default
+    } else if tray_active {
+        // Closing or hiding the main window leaves the process in the tray.
+        gpui::QuitMode::Explicit
+    } else {
+        quit_mode(screenshot, lifecycle)
+    }
+}
+
 /// Bound glibc's per-thread malloc arenas before any thread starts.
 ///
 /// glibc allows eight arenas per core. The host runs GPUI's 16-thread
@@ -715,10 +755,21 @@ fn main() {
     let instance_socket = Rc::new(instance_socket);
     let plugin_path = host::reload_config::plugin_path();
     checkpoint("instance-ready");
-    let app = application().with_quit_mode(launch_quit_mode(
+    let screenshot = env::var("JCODE_DESKTOP_SCREENSHOT").as_deref() == Ok("1");
+    let macos_lifecycle =
+        env::var("JCODE_DESKTOP_SCREENSHOT_MACOS_LIFECYCLE").as_deref() == Ok("1");
+    let tray_active = tray_residency_planned(
         launch_mode,
-        env::var("JCODE_DESKTOP_SCREENSHOT").as_deref() == Ok("1"),
-        env::var("JCODE_DESKTOP_SCREENSHOT_MACOS_LIFECYCLE").as_deref() == Ok("1"),
+        screenshot,
+        shared_single_panel,
+        instance_name.as_deref(),
+    );
+    let fallback_quit_mode = launch_quit_mode(launch_mode, screenshot, macos_lifecycle);
+    let app = application().with_quit_mode(host_quit_mode(
+        launch_mode,
+        screenshot,
+        macos_lifecycle,
+        tray_active,
     ));
     // Clicking the Dock icon after the red button closed the last window must
     // bring the workspace back, exactly like a second `jcode-desktop` launch
@@ -835,6 +886,61 @@ fn main() {
             }) {
                 eprintln!("could not register global desktop shortcuts: {error:#}");
             }
+        }
+        // The tray keeps the host resident after its main window is hidden.
+        // Native menu items and clicks flow back through the GPUI main thread.
+        let tray_guard = Rc::new(RefCell::new(None::<host::tray::TrayGuard>));
+        if tray_active {
+            match host::tray::install(cx, {
+                let manager = manager.clone();
+                let current_window = current_window.clone();
+                let tray_guard = tray_guard.clone();
+                move |event, cx| match event {
+                    host::tray::TrayEvent::Show => {
+                        if let Err(error) = dispatch_instance_command(
+                            InstanceCommand::Show,
+                            &manager,
+                            &current_window,
+                            cx,
+                        ) {
+                            eprintln!("failed to restore desktop window from tray: {error:#}");
+                        }
+                    }
+                    host::tray::TrayEvent::Hide => {
+                        if let Some(handle) = *current_window.borrow() {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                if let Err(error) = manager.borrow_mut().suspend(window, cx) {
+                                    eprintln!("failed to suspend desktop workspace: {error:#}");
+                                    return;
+                                }
+                                *current_window.borrow_mut() = None;
+                                window.remove_window();
+                            });
+                        }
+                    }
+                    host::tray::TrayEvent::Quit => {
+                        let _ = tray_guard.borrow_mut().take();
+                        cx.quit();
+                    }
+                }
+            }) {
+                Ok(Some(guard)) => *tray_guard.borrow_mut() = Some(guard),
+                Ok(None) => cx.set_quit_mode(fallback_quit_mode),
+                Err(error) => {
+                    eprintln!("could not install Windows tray icon: {error:#}");
+                    // Without a tray the window must not disappear into a
+                    // resident process that has no way to come back.
+                    cx.set_quit_mode(fallback_quit_mode);
+                }
+            }
+            cx.on_app_quit({
+                let tray_guard = tray_guard.clone();
+                move |_| {
+                    let _ = tray_guard.borrow_mut().take();
+                    std::future::ready(())
+                }
+            })
+            .detach();
         }
         // A shared single-panel host closes windows outright, like separate
         // processes did. Suspending would keep an invisible chat alive.

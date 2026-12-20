@@ -17,9 +17,10 @@ path = "src/lib.rs"
 # config reads ignore the user's file, animations use a fixed epoch, plus the
 # theme test lock and per-entity render counters. jcode-desktop-ui enables
 # this from its dev-dependencies only, so hot-reload builds never see it.
-test-support = []
+test-support = ["jcode-desktop-i18n/test-support"]
 
 [dependencies]
+jcode-desktop-i18n.workspace = true
 jcode-desktop-model.workspace = true
 gpui.workspace = true
 jcode-desktop-api.workspace = true

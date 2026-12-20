@@ -79,16 +79,22 @@ impl JcodeAccount {
     fn title(&self, show_email: bool) -> String {
         match (&self.email, self.signed_in) {
             (Some(email), true) if show_email => email.clone(),
-            (_, true) => "Jcode account".into(),
-            _ => "Sign in to Jcode".into(),
+            (_, true) => crate::tr("Jcode account").into(),
+            _ => crate::tr("Sign in to Jcode").into(),
         }
     }
 
     fn detail(&self) -> String {
         match (self.signed_in, self.plan) {
-            (true, Some(plan)) => format!("{plan} plan"),
-            (true, None) => "Signed in".into(),
-            (false, _) => "Not signed in".into(),
+            (true, Some(plan)) => {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("{plan} 套餐")
+                } else {
+                    format!("{plan} plan")
+                }
+            }
+            (true, None) => crate::tr("Signed in").into(),
+            (false, _) => crate::tr("Not signed in").into(),
         }
     }
 
@@ -104,8 +110,13 @@ impl JcodeAccount {
 
 impl Workspace {
     pub(super) fn render_sidebar_account(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = Theme::global();
         let account = JcodeAccount::current();
+        // Hide the signed-out Jcode.sh account pill: self-hosted and internal
+        // API-key setups must not be pushed toward the official subscription.
+        if !account.signed_in && !cfg!(test) && !account_menu::fixture_enabled() {
+            return div().into_any_element();
+        }
+        let theme = Theme::global();
         let signed_in = account.signed_in;
         let show_email = show_email();
         let ink = if signed_in {
@@ -139,13 +150,22 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .rounded_full()
+                    .border_1()
+                    .border_color(if menu_open {
+                        theme.PANEL_BORDER
+                    } else {
+                        theme.PANEL_BORDER.opacity(0.65)
+                    })
                     .cursor_pointer()
                     .bg(if menu_open {
-                        theme.HEADER_BG
+                        theme.TOOL_BG.opacity(0.45)
                     } else {
-                        theme.INLINE_CODE_BG
+                        theme.TOOL_BG.opacity(0.0)
                     })
-                    .hover(|el| el.bg(theme.HEADER_BG))
+                    .hover(|el| {
+                        el.bg(theme.TOOL_BG.opacity(0.45))
+                            .border_color(theme.PANEL_BORDER)
+                    })
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -242,13 +262,17 @@ impl Workspace {
                 cx.listener(|this, _, _, cx| {
                     let enabled = !show_email();
                     if let Err(error) = crate::config::persist_show_account_email(enabled) {
-                        this.status = format!("Could not save account email setting: {error}");
+                        this.status = if jcode_desktop_i18n::is_zh() {
+                            format!("无法保存账户邮箱设置：{error}")
+                        } else {
+                            format!("Could not save account email setting: {error}")
+                        };
                     }
                     show_email_flag().store(enabled, Ordering::Relaxed);
                     cx.notify();
                 }),
             )
-            .child("Show account email in sidebar")
+            .child(crate::tr("Show account email in sidebar"))
             .child(
                 div()
                     .text_color(if enabled {
@@ -256,7 +280,11 @@ impl Workspace {
                     } else {
                         theme.TEXT_DIM
                     })
-                    .child(if enabled { "On" } else { "Off" }),
+                    .child(if enabled {
+                        crate::tr("On")
+                    } else {
+                        crate::tr("Off")
+                    }),
             )
             .into_any_element()
     }

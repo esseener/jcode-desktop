@@ -140,7 +140,7 @@ impl Panel {
     ) -> Self {
         let mut panel = Self::new(
             format!("{GRAPH_PREFIX}{id}"),
-            Some("Swarm graph".into()),
+            Some(crate::tr("Swarm graph").into()),
             None,
             bridge,
             cx,
@@ -313,13 +313,21 @@ impl Graph {
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.TEXT)
-                            .child("Swarm graph"),
+                            .child(crate::tr("Swarm graph")),
                     )
-                    .child(format!(
-                        "{} sessions · {} running",
-                        nodes.len(),
-                        nodes.iter().filter(|n| n.session.running).count()
-                    ))
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!(
+                            "{} 个会话 · {} 个运行中",
+                            nodes.len(),
+                            nodes.iter().filter(|n| n.session.running).count()
+                        )
+                    } else {
+                        format!(
+                            "{} sessions · {} running",
+                            nodes.len(),
+                            nodes.iter().filter(|n| n.session.running).count()
+                        )
+                    })
                     .child(
                         div()
                             .id("graph-replay")
@@ -330,11 +338,15 @@ impl Graph {
                             .bg(t.ACCENT_DIM)
                             .text_color(if ready { t.TEXT } else { t.TEXT_DIM })
                             .child(if self.preparing {
-                                "Loading history…".to_string()
+                                crate::tr("Loading history…").to_string()
                             } else if let Some((elapsed, _)) = playing {
-                                format!("Stop · {:.1}s left", REPLAY_SECONDS - elapsed)
+                                if jcode_desktop_i18n::is_zh() {
+                                    format!("停止 · 剩余 {:.1} 秒", REPLAY_SECONDS - elapsed)
+                                } else {
+                                    format!("Stop · {:.1}s left", REPLAY_SECONDS - elapsed)
+                                }
                             } else {
-                                "Replay 5s".to_string()
+                                crate::tr("Replay 5s").to_string()
                             })
                             .when(ready, |button| {
                                 button
@@ -352,8 +364,12 @@ impl Graph {
                             })
                             .when(!ready, |button| {
                                 button.tooltip(|_, cx| {
-                                    cx.new(|_| MeterTooltip("Waiting for swarm activity".into()))
-                                        .into()
+                                    cx.new(|_| {
+                                        MeterTooltip(
+                                            crate::tr("Waiting for swarm activity").into(),
+                                        )
+                                    })
+                                    .into()
                                 })
                             }),
                     ),
@@ -365,13 +381,17 @@ impl Graph {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child("Context used   ·   Todos:")
-                    .child(div().text_color(gpui::rgb(0x40c899)).child("Done"))
-                    .child(div().text_color(gold()).child("In progress"))
-                    .child("Pending"),
+                    .child(crate::tr("Context used   ·   Todos:"))
+                    .child(div().text_color(gpui::rgb(0x40c899)).child(crate::tr("Done")))
+                    .child(div().text_color(gold()).child(crate::tr("In progress")))
+                    .child(crate::tr("Pending")),
             );
         if let Some((elapsed, replay)) = playing {
-            let caption = replay.caption(elapsed).unwrap_or("Swarm activity");
+            let caption = replay_caption(
+                replay
+                    .caption(elapsed)
+                    .unwrap_or_else(|| crate::tr("Swarm activity")),
+            );
             view = view.child(
                 div()
                     .mx_4()
@@ -383,7 +403,11 @@ impl Graph {
                         div()
                             .truncate()
                             .text_color(t.TEXT)
-                            .child(format!("Replay · {caption}")),
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("回放 · {caption}")
+                            } else {
+                                format!("Replay · {caption}")
+                            }),
                     )
                     .child(
                         div().h(px(3.)).rounded_full().bg(t.ACCENT_DIM).child(
@@ -397,15 +421,21 @@ impl Graph {
             );
         } else {
             for hint in &self.hints {
-                view = view.child(div().px_4().pb_1().text_color(gold()).child(hint.clone()));
+                view = view.child(
+                    div()
+                        .px_4()
+                        .pb_1()
+                        .text_color(gold())
+                        .child(localize_hint(hint)),
+                );
             }
         }
         if nodes.is_empty() {
             return view
                 .child(div().p_4().child(if state.loaded {
-                    "Session unavailable"
+                    crate::tr("Session unavailable")
                 } else {
-                    "Loading swarm…"
+                    crate::tr("Loading swarm…")
                 }))
                 .into_any_element();
         }
@@ -709,14 +739,76 @@ impl Graph {
                 .px_4()
                 .py_3()
                 .gap_3()
-                .child("Arrow: dependency · Dashed: reports to")
-                .child(div().text_color(cyan()).child("Message"))
-                .child(div().text_color(gold()).child("Report"))
-                .child("Larger dots carry more tokens · Hover for details"),
+                .child(crate::tr("Arrow: dependency · Dashed: reports to"))
+                .child(div().text_color(cyan()).child(crate::tr("Message")))
+                .child(div().text_color(gold()).child(crate::tr("Report")))
+                .child(crate::tr("Larger dots carry more tokens · Hover for details")),
         )
         .into_any_element()
     }
 }
+
+/// Render a harness replay caption in the interface language.
+fn replay_caption(caption: &str) -> String {
+    if !jcode_desktop_i18n::is_zh() {
+        return caption.to_string();
+    }
+    match caption {
+        "Coordinator started" => "协调者已启动".to_string(),
+        other => {
+            if let Some(label) = other.strip_prefix("Spawned ") {
+                format!("已派生子代理 {label}")
+            } else if let Some(worker) = other.strip_suffix(" reported back") {
+                format!("{worker} 已回报")
+            } else {
+                other.to_string()
+            }
+        }
+    }
+}
+
+/// Render a traffic diagnostic from the harness in the interface language.
+fn localize_hint(hint: &str) -> String {
+    if !jcode_desktop_i18n::is_zh() {
+        return hint.to_string();
+    }
+    if let Some(rest) = hint.strip_prefix("Uneven load: ")
+        && let Some((high, low)) = rest.split_once(" vs ")
+        && let Some(low) = low.strip_suffix(" open todos")
+    {
+        return format!("负载不均：{high} 对 {low} 个未完成待办");
+    }
+    if let Some(rest) = hint.strip_prefix("High traffic: ")
+        && let Some((messages, tail)) = rest.split_once(" msgs, todos done: ")
+        && let Some((completed, elapsed)) = tail.split_once(" in ")
+        && let Some(elapsed) = elapsed.strip_suffix('s')
+    {
+        return format!("通信繁忙：{messages} 条消息，{elapsed} 秒内完成 {completed} 个待办");
+    }
+    if let Some(count) = hint.strip_prefix("Workers with open todos and dependencies: ") {
+        return format!("有未完成待办且有依赖的子代理：{count}");
+    }
+    if let Some(count) = hint.strip_prefix("Active workers at ≥90% context: ") {
+        return format!("上下文占用 ≥90% 的活跃子代理：{count}");
+    }
+    hint.to_string()
+}
+
+/// Map a todo status token to its label in the interface language.
+fn todo_status_label(status: &str) -> String {
+    if jcode_desktop_i18n::is_zh() {
+        match status {
+            "completed" => "已完成".to_string(),
+            "in_progress" => "进行中".to_string(),
+            "pending" => "待处理".to_string(),
+            "cancelled" => "已取消".to_string(),
+            other => other.replace('_', " "),
+        }
+    } else {
+        status.replace('_', " ")
+    }
+}
+
 fn cyan() -> Rgba {
     gpui::rgb(0x36c7e6)
 }
@@ -750,8 +842,12 @@ fn worker(
         "{} · {}",
         n.session.title,
         context
-            .map(|_| format!("{label} context used"))
-            .unwrap_or_else(|| "Context unavailable".into())
+            .map(|_| if jcode_desktop_i18n::is_zh() {
+                format!("{label} 上下文已用")
+            } else {
+                format!("{label} context used")
+            })
+            .unwrap_or_else(|| crate::tr("Context unavailable").into())
     );
     let mut node = div()
         .opacity(opacity)
@@ -830,7 +926,7 @@ fn worker(
             "in_progress" => gold(),
             _ => t.TEXT_FAINT,
         };
-        let hint = format!("{} · {}", todo.status.replace('_', " "), todo.content);
+        let hint = format!("{} · {}", todo_status_label(&todo.status), todo.content);
         node = node.child(
             div()
                 .id(gpui::SharedString::from(format!("todo-{i}-{k}")))
@@ -847,7 +943,11 @@ fn worker(
                 .tooltip(move |_, cx| cx.new(|_| MeterTooltip(hint.clone())).into()),
         );
     }
-    let status = if n.session.running { "Running" } else { "Idle" };
+    let status = if n.session.running {
+        crate::tr("Running")
+    } else {
+        crate::tr("Idle")
+    };
     node.child(
         div()
             .absolute()
@@ -868,11 +968,19 @@ fn worker(
                     .font_weight(FontWeight::MEDIUM)
                     .child(n.session.title.clone()),
             )
-            .child(div().bg(t.PANEL_BG).px_1().child(format!(
-                "{status} · {}/{} done",
-                n.session.completed_todos(),
-                n.session.todos.len()
-            ))),
+            .child(div().bg(t.PANEL_BG).px_1().child(if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "{status} · 已完成 {}/{}",
+                    n.session.completed_todos(),
+                    n.session.todos.len()
+                )
+            } else {
+                format!(
+                    "{status} · {}/{} done",
+                    n.session.completed_todos(),
+                    n.session.todos.len()
+                )
+            })),
     )
 }
 

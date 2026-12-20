@@ -1,10 +1,58 @@
 //! Read-only public release metadata and platform release assets.
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
-use std::{io::Read, time::Duration};
+use std::{
+    borrow::Cow,
+    io::Read,
+    time::Duration,
+};
 
+/// Chinese edition release channel.
 pub const PUBLIC_RELEASES: &str =
-    "https://github.com/1jehuang/jcode-desktop-releases/releases/download";
+    "https://github.com/esseener/jcode-desktop/releases/download";
+
+/// Optional base URL override for staging or local release tests.
+pub const RELEASES_URL_ENV: &str = "JCODE_DESKTOP_RELEASES_URL";
+
+fn allowed_release_base(raw: &str) -> bool {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return false;
+    };
+    if rest.trim_matches('/').is_empty() || rest.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    if scheme.eq_ignore_ascii_case("http") {
+        let authority = rest.split('/').next().unwrap_or_default();
+        let host = authority.split(':').next().unwrap_or_default();
+        return host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost");
+    }
+    false
+}
+
+fn resolve_releases_base_url(configured: Option<&str>) -> Cow<'static, str> {
+    let Some(raw) = configured.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Cow::Borrowed(PUBLIC_RELEASES);
+    };
+    if !allowed_release_base(raw) {
+        return Cow::Borrowed(PUBLIC_RELEASES);
+    }
+    let base = raw.trim_end_matches('/');
+    if !allowed_release_base(base) {
+        return Cow::Borrowed(PUBLIC_RELEASES);
+    }
+    Cow::Owned(base.to_owned())
+}
+
+/// Release base URL used for both metadata checks and asset downloads.
+/// `JCODE_DESKTOP_RELEASES_URL` may override it with an HTTPS URL, or plain
+/// HTTP on loopback for local tests; empty or unsafe values fall back to the
+/// public channel.
+pub fn releases_base_url() -> Cow<'static, str> {
+    resolve_releases_base_url(std::env::var(RELEASES_URL_ENV).ok().as_deref())
+}
 
 pub fn parse_version(text: &str) -> Result<Version> {
     let text = text
@@ -46,7 +94,8 @@ pub(crate) fn client(user_agent: &str, timeout: Duration) -> Result<reqwest::blo
         .user_agent(user_agent)
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .https_only(true)
+        // Keep HTTPS mandatory unless a loopback test override is active.
+        .https_only(!releases_base_url().starts_with("http://"))
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()?)
 }
@@ -56,7 +105,7 @@ pub fn latest() -> Result<Version> {
     let client = client("Jcode-Desktop-Release-Check", Duration::from_secs(20))?;
     fetch(
         &client,
-        &format!("{PUBLIC_RELEASES}/desktop-latest/latest.json"),
+        &format!("{}/desktop-latest/latest.json", releases_base_url()),
     )
 }
 
@@ -246,6 +295,45 @@ mod tests {
             assert_eq!(name, asset);
             assert!(asset.starts_with(&root));
             assert_eq!(target.checksum_manifest, sums);
+        }
+    }
+
+    #[test]
+    fn release_source_defaults_to_esseener_and_honors_safe_overrides() {
+        assert_eq!(
+            PUBLIC_RELEASES,
+            "https://github.com/esseener/jcode-desktop/releases/download"
+        );
+        assert!(PUBLIC_RELEASES.contains("/esseener/jcode-desktop/"));
+        for configured in [None, Some(""), Some("   ")] {
+            assert_eq!(resolve_releases_base_url(configured), PUBLIC_RELEASES);
+        }
+        assert_eq!(
+            resolve_releases_base_url(Some("https://releases.example.com/jcode///")),
+            "https://releases.example.com/jcode"
+        );
+        assert_eq!(
+            resolve_releases_base_url(Some(" http://127.0.0.1:8787/releases/ ")),
+            "http://127.0.0.1:8787/releases"
+        );
+        assert_eq!(
+            resolve_releases_base_url(Some("http://localhost:9000")),
+            "http://localhost:9000"
+        );
+        for unsafe_value in [
+            "http://example.com/releases",
+            "http://127.0.0.1.evil.example/releases",
+            "ftp://releases.example.com",
+            "https://",
+            "https:///",
+            "https://releases.example.com/with space",
+            "/relative/path",
+        ] {
+            assert_eq!(
+                resolve_releases_base_url(Some(unsafe_value)),
+                PUBLIC_RELEASES,
+                "{unsafe_value:?} must fall back to the public channel"
+            );
         }
     }
 

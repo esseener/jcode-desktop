@@ -1,11 +1,18 @@
-//! Orchestration: every live session, whether it is running, and its todos.
-//! Deliberately shows nothing from the conversation itself.
+//! Orchestration: visual orchestration center plus the live session monitor.
+//! Shows global swarm orchestration settings and every live session without
+//! exposing conversation content.
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{Context, FontWeight, ScrollHandle, Task, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, EntityId, FontWeight, ScrollHandle, Task, WeakEntity, Window, div, prelude::*,
+    px,
+};
 
-use super::{Panel, SessionOpener};
-use crate::harness::{LiveSession, UnfinishedTodo};
+use super::{Item, Panel, SessionOpener};
+use crate::harness::{Command, LiveSession, UnfinishedTodo};
 use crate::theme::Theme;
 
 pub(crate) const SESSION_ID: &str = "orchestration://sessions";
@@ -13,6 +20,233 @@ pub(crate) const SESSION_ID: &str = "orchestration://sessions";
 mod graph;
 pub(crate) const GRAPH_PREFIX: &str = "graphvis://";
 const POLL: Duration = Duration::from_secs(1);
+const ALL_PROVIDERS: &str = "__all__";
+const MODEL_PICKER_MAX_HEIGHT: f32 = 280.;
+
+/// Snapshot of the active conversation that the orchestration center controls.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OrchestrationContext {
+    pub has_live_chat: bool,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub supports_swarm_effort: bool,
+    pub is_acp_managed: bool,
+    pub available_models: Vec<String>,
+    pub model_routes: Vec<OrchestrationModelOption>,
+}
+
+/// One selectable main-model route for the in-place orchestration picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OrchestrationModelOption {
+    pub spec: String,
+    pub model: String,
+    pub provider: String,
+    pub supports_swarm: bool,
+    pub is_acp: bool,
+}
+
+/// Workspace callbacks used by the orchestration center. Every callback keeps
+/// only a weak workspace handle so the panel never extends its lifetime.
+#[derive(Clone)]
+pub(crate) struct OrchestrationHost {
+    pub snapshot: Arc<dyn Fn(gpui::EntityId, &App) -> OrchestrationContext>,
+    pub select_main_model: Arc<dyn Fn(String, &mut App)>,
+    pub toggle_swarm: Arc<dyn Fn(&mut App) -> bool>,
+    pub open_graphvis: Arc<dyn Fn(&mut Window, &mut App)>,
+    pub open_swarm_prompt: Arc<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// Global orchestration settings persisted to config.toml.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SwarmConfigState {
+    swarm_enabled: bool,
+    swarm_model: Option<String>,
+    swarm_effort: String,
+    swarm_root_effort: String,
+    max_concurrent: usize,
+    review_model: Option<String>,
+    review_effort: Option<String>,
+    judge_model: Option<String>,
+    judge_effort: Option<String>,
+}
+
+impl SwarmConfigState {
+    fn fixture() -> Self {
+        Self {
+            swarm_enabled: true,
+            swarm_model: None,
+            swarm_effort: "low".into(),
+            swarm_root_effort: "high".into(),
+            max_concurrent: 4,
+            review_model: None,
+            review_effort: None,
+            judge_model: None,
+            judge_effort: None,
+        }
+    }
+
+    /// Tests and offline screenshots never read the real ~/.jcode.
+    fn load() -> Self {
+        if cfg!(test) || crate::harness::screenshot_mode() {
+            return Self::fixture();
+        }
+        let cfg = jcode_base::config::Config::load();
+        Self {
+            swarm_enabled: cfg.features.swarm,
+            swarm_model: cfg.agents.swarm_model.clone(),
+            swarm_effort: cfg.agents.swarm_effort.clone().unwrap_or_else(|| "low".into()),
+            swarm_root_effort: cfg.agents.root_effort_for_swarm().to_string(),
+            max_concurrent: cfg.agents.swarm_max_concurrent_agents,
+            review_model: cfg.autoreview.model.clone(),
+            review_effort: cfg.autoreview.normalized_effort().map(str::to_string),
+            judge_model: cfg.autojudge.model.clone(),
+            judge_effort: cfg.autojudge.normalized_effort().map(str::to_string),
+        }
+    }
+
+    /// Persist the settings. Tests and screenshots are pure in-memory.
+    fn save(&self) -> anyhow::Result<()> {
+        if cfg!(test) || crate::harness::screenshot_mode() {
+            return Ok(());
+        }
+        let mut cfg = jcode_base::config::Config::load();
+        cfg.features.swarm = self.swarm_enabled;
+        cfg.agents.swarm_model = self.swarm_model.clone();
+        cfg.agents.swarm_root_effort = Some(self.swarm_root_effort.clone());
+        cfg.agents.swarm_effort = Some(self.swarm_effort.clone());
+        cfg.agents.swarm_max_concurrent_agents = self.max_concurrent;
+        cfg.autoreview.model = self.review_model.clone();
+        cfg.autoreview.effort = self.review_effort.clone();
+        cfg.autojudge.model = self.judge_model.clone();
+        cfg.autojudge.effort = self.judge_effort.clone();
+        cfg.save()
+    }
+
+    fn model(&self, role: AgentRole) -> Option<&String> {
+        match role {
+            AgentRole::Swarm => self.swarm_model.as_ref(),
+            AgentRole::Review => self.review_model.as_ref(),
+            AgentRole::Judge => self.judge_model.as_ref(),
+        }
+    }
+
+    fn set_model(&mut self, role: AgentRole, model: Option<String>) {
+        let model = model.filter(|value| !value.trim().is_empty());
+        match role {
+            AgentRole::Swarm => self.swarm_model = model,
+            AgentRole::Review => self.review_model = model,
+            AgentRole::Judge => self.judge_model = model,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentRole {
+    Swarm,
+    Review,
+    Judge,
+}
+
+impl AgentRole {
+    fn index(self) -> usize {
+        match self {
+            AgentRole::Swarm => 0,
+            AgentRole::Review => 1,
+            AgentRole::Judge => 2,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            AgentRole::Swarm => "swarm",
+            AgentRole::Review => "review",
+            AgentRole::Judge => "judge",
+        }
+    }
+
+    fn pick_selector(self) -> &'static str {
+        match self {
+            AgentRole::Swarm => "orchestration-pick-swarm-model",
+            AgentRole::Review => "orchestration-pick-review-model",
+            AgentRole::Judge => "orchestration-pick-judge-model",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            AgentRole::Swarm => crate::tr("Execution subagent model"),
+            AgentRole::Review => crate::tr("Review model"),
+            AgentRole::Judge => crate::tr("Acceptance model"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Notice {
+    text: String,
+    ok: bool,
+}
+
+#[derive(Clone)]
+struct Runtime {
+    host: Option<OrchestrationHost>,
+    config: SwarmConfigState,
+    picking_role: Option<AgentRole>,
+    picking_main_model: bool,
+    picker_provider: Option<String>,
+    picker_show_all_providers: bool,
+    picker_scroll: ScrollHandle,
+    notice: Option<Notice>,
+    main_notice: Option<Notice>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            host: None,
+            config: SwarmConfigState::load(),
+            picking_role: None,
+            picking_main_model: false,
+            picker_provider: None,
+            picker_show_all_providers: false,
+            picker_scroll: ScrollHandle::new(),
+            notice: None,
+            main_notice: None,
+        }
+    }
+}
+
+// Panel owns `Option<orchestration::State>` in panel.rs, and the sibling graph
+// module builds that state by literal. Keep the extra view runtime keyed by
+// the panel's stable entity id instead of widening State's owned fields.
+thread_local! {
+    static RUNTIMES: RefCell<HashMap<EntityId, Runtime>> = RefCell::new(HashMap::new());
+}
+
+fn store_runtime(id: EntityId, runtime: Runtime) {
+    RUNTIMES.with(|runtimes| {
+        runtimes.borrow_mut().insert(id, runtime);
+    });
+}
+
+fn load_runtime(id: EntityId) -> Runtime {
+    RUNTIMES.with(|runtimes| {
+        runtimes
+            .borrow()
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+fn update_runtime<R>(id: EntityId, update: impl FnOnce(&mut Runtime) -> R) -> R {
+    RUNTIMES.with(|runtimes| {
+        let mut runtimes = runtimes.borrow_mut();
+        let runtime = runtimes.entry(id).or_insert_with(Runtime::default);
+        update(runtime)
+    })
+}
 
 pub(super) struct State {
     pub(super) sessions: Vec<LiveSession>,
@@ -40,12 +274,13 @@ impl State {
 impl Panel {
     pub fn new_orchestration(
         opener: SessionOpener,
+        host: Option<OrchestrationHost>,
         bridge: crate::harness::Bridge,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut panel = Self::new(
             SESSION_ID.into(),
-            Some("orchestration".into()),
+            Some(crate::tr("Orchestration").into()),
             None,
             bridge,
             cx,
@@ -82,7 +317,152 @@ impl Panel {
             opener: Some(opener),
             _poll: poll,
         });
+        store_runtime(
+            cx.entity_id(),
+            Runtime {
+                host,
+                config: SwarmConfigState::load(),
+                picking_role: None,
+                picking_main_model: false,
+                picker_provider: None,
+                picker_show_all_providers: false,
+                picker_scroll: ScrollHandle::new(),
+                notice: None,
+                main_notice: None,
+            },
+        );
         panel
+    }
+
+    pub(crate) fn orchestration_context(&self, cx: &App) -> OrchestrationContext {
+        let is_acp_managed = self.is_acp_managed_agent();
+        let supports_swarm_effort = self.supports_swarm_orchestration();
+        let hidden = hidden_orchestration_providers();
+        let mut seen_specs = std::collections::HashSet::new();
+        let mut model_routes: Vec<OrchestrationModelOption> = self
+            .input
+            .read(cx)
+            .available_model_routes()
+            .into_iter()
+            .filter(|route| {
+                !provider_hidden(&route.provider, &hidden)
+                    && !provider_hidden(&route.api_method, &hidden)
+            })
+            .filter_map(|route| {
+                let spec = crate::input::model_menu::route_spec(&route);
+                if !seen_specs.insert(spec.clone()) {
+                    return None;
+                }
+                let bare = jcode_provider_core::explicit_model_provider_prefix(&route.model)
+                    .map_or(route.model.as_str(), |(_, _, bare)| bare)
+                    .to_string();
+                let is_acp = route.api_method.eq_ignore_ascii_case("acp");
+                let supports_swarm = !is_acp
+                    && crate::effort::ladder_for_route(
+                        Some(&route.provider),
+                        Some(&route.api_method),
+                        Some(&route.model),
+                    )
+                    .contains(&"swarm");
+                Some(OrchestrationModelOption {
+                    spec,
+                    model: bare,
+                    provider: route.provider,
+                    supports_swarm,
+                    is_acp,
+                })
+            })
+            .collect();
+        if model_routes.is_empty() && !self.available_models.is_empty() {
+            let is_acp = is_acp_managed;
+            let mut seen = std::collections::HashSet::new();
+            for model in &self.available_models {
+                if provider_hidden(self.provider.as_deref().unwrap_or_default(), &hidden) {
+                    continue;
+                }
+                let bare = jcode_provider_core::explicit_model_provider_prefix(model)
+                    .map_or(model.as_str(), |(_, _, bare)| bare)
+                    .to_string();
+                if !seen.insert(model.clone()) {
+                    continue;
+                }
+                let supports_swarm = !is_acp
+                    && crate::effort::ladder(self.provider.as_deref(), Some(model.as_str()))
+                        .contains(&"swarm");
+                model_routes.push(OrchestrationModelOption {
+                    spec: model.clone(),
+                    model: bare,
+                    provider: self.provider.clone().unwrap_or_default(),
+                    supports_swarm,
+                    is_acp,
+                });
+            }
+        }
+        model_routes.sort_by(|a, b| {
+            b.supports_swarm
+                .cmp(&a.supports_swarm)
+                .then_with(|| a.provider.cmp(&b.provider))
+                .then_with(|| a.model.cmp(&b.model))
+        });
+        OrchestrationContext {
+            has_live_chat: true,
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
+            supports_swarm_effort,
+            is_acp_managed,
+            available_models: self.available_models.clone(),
+            model_routes,
+        }
+    }
+
+    pub(crate) fn select_main_model_from_orchestration(
+        &mut self,
+        model: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_side_document() || self.preview_state.is_some() {
+            return;
+        }
+        self.close_model_picker(cx);
+        self.bridge.send(Command::SetModel {
+            session_id: self.session_id.clone(),
+            model: model.clone(),
+        });
+        self.items
+            .push(Item::Assistant(if jcode_desktop_i18n::is_zh() {
+                format!("正在切换到模型 `{model}`…")
+            } else {
+                format!("Switching model to `{model}`…")
+            }));
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_swarm_from_orchestration(&mut self, cx: &mut Context<Self>) -> bool {
+        self.toggle_swarm_mode(cx)
+    }
+
+    /// Reload config.toml when an already-open orchestration panel is focused.
+    pub(crate) fn refresh_orchestration(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(test) && !crate::harness::screenshot_mode() {
+            jcode_base::config::Config::invalidate_cache();
+        }
+        let config = SwarmConfigState::load();
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.config = config;
+                runtime.picking_role = None;
+                runtime.picking_main_model = false;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+                runtime.notice = None;
+                runtime.main_notice = None;
+            });
+        }
+        cx.notify();
     }
 
     pub(crate) fn set_live_sessions(&mut self, sessions: Vec<LiveSession>, cx: &mut Context<Self>) {
@@ -96,17 +476,733 @@ impl Panel {
         }
     }
 
+    fn can_store_runtime(&self) -> bool {
+        self.orchestration
+            .as_ref()
+            .is_some_and(|state| state.opener.is_some())
+    }
+
+    fn current_runtime(&self, cx: &Context<Self>) -> Runtime {
+        if self.can_store_runtime() {
+            load_runtime(cx.entity_id())
+        } else {
+            Runtime::default()
+        }
+    }
+
+    fn apply_config_change(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut SwarmConfigState),
+    ) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                change(&mut runtime.config);
+                runtime.notice = Some(save_notice(&runtime.config));
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_swarm_enabled(&mut self, cx: &mut Context<Self>) {
+        self.apply_config_change(cx, |config| {
+            config.swarm_enabled = !config.swarm_enabled;
+        });
+    }
+
+    fn set_swarm_effort(&mut self, effort: &'static str, cx: &mut Context<Self>) {
+        self.apply_config_change(cx, move |config| {
+            config.swarm_effort = effort.to_string();
+        });
+    }
+
+    fn set_swarm_root_effort(&mut self, effort: &'static str, cx: &mut Context<Self>) {
+        self.apply_config_change(cx, move |config| {
+            config.swarm_root_effort = effort.to_string();
+        });
+    }
+
+    fn set_review_effort(&mut self, effort: Option<&'static str>, cx: &mut Context<Self>) {
+        self.apply_config_change(cx, move |config| {
+            config.review_effort = effort.map(str::to_string);
+        });
+    }
+
+    fn set_judge_effort(&mut self, effort: Option<&'static str>, cx: &mut Context<Self>) {
+        self.apply_config_change(cx, move |config| {
+            config.judge_effort = effort.map(str::to_string);
+        });
+    }
+
+    fn set_max_concurrent(&mut self, max_concurrent: usize, cx: &mut Context<Self>) {
+        self.apply_config_change(cx, move |config| {
+            config.max_concurrent = max_concurrent;
+        });
+    }
+
+    fn toggle_role_picker(&mut self, role: AgentRole, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.picking_role = (runtime.picking_role != Some(role)).then_some(role);
+                runtime.picking_main_model = false;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_main_model_picker(&mut self, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.picking_main_model = !runtime.picking_main_model;
+                runtime.picking_role = None;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            });
+        }
+        cx.notify();
+    }
+
+    fn set_picker_provider(&mut self, provider: Option<String>, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.picker_provider = provider;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_picker_all_providers(&mut self, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.picker_show_all_providers = !runtime.picker_show_all_providers;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            });
+        }
+        cx.notify();
+    }
+
+    fn close_orchestration_pickers(&mut self, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.picking_role = None;
+                runtime.picking_main_model = false;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            });
+        }
+        cx.notify();
+    }
+
+    fn close_orchestration_pickers_if_open(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = if self.orchestration.is_some() {
+            let runtime = self.current_runtime(cx);
+            runtime.picking_role.is_some() || runtime.picking_main_model
+        } else {
+            false
+        };
+        if !open {
+            return false;
+        }
+        self.close_orchestration_pickers(cx);
+        true
+    }
+
+    fn select_role_model(
+        &mut self,
+        role: AgentRole,
+        model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.config.set_model(role, model);
+                runtime.picking_role = None;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+                runtime.notice = Some(save_notice(&runtime.config));
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_orchestration(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let state = self.orchestration.as_ref().expect("orchestration state");
         if let Some(graph) = &state.graph {
-            return graph.render(state, &self.focus_handle, _window, _cx);
+            return graph.render(state, &self.focus_handle, window, cx);
         }
+        let theme = Theme::global();
+        let runtime = self.current_runtime(cx);
+        let host = runtime.host.clone();
+        let context = current_context(host.as_ref(), cx.entity_id(), cx);
         let running = state.sessions.iter().filter(|s| s.running).count();
-        let mut list = div()
+        let config = &runtime.config;
+        let picking_role = runtime.picking_role;
+        let picking_main_model = runtime.picking_main_model;
+        let picker_provider = runtime.picker_provider.clone();
+        let picker_show_all_providers = runtime.picker_show_all_providers;
+        let notice = runtime.notice.clone();
+        let main_notice = runtime.main_notice.clone();
+        let self_id = cx.entity_id();
+        let weak_panel = cx.weak_entity();
+
+        let summary = if jcode_desktop_i18n::is_zh() {
+            format!("{} 个活跃 · {running} 个运行中", state.sessions.len())
+        } else {
+            format!("{} live · {running} running", state.sessions.len())
+        };
+
+        let graph_action = host.as_ref().map(|host| host.open_graphvis.clone());
+        let prompt_action = host.as_ref().map(|host| host.open_swarm_prompt.clone());
+        let header = div()
+            .debug_selector(|| "orchestration-header".into())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_wrap()
+            .pb_1()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT)
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                "编排中心"
+                            } else {
+                                "Orchestration"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "orchestration-summary".into())
+                            .text_size(px(11.))
+                            .text_color(theme.TEXT_DIM)
+                            .child(summary),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(header_button(
+                        "orchestration-open-graphvis",
+                        crate::tr("Swarm graph"),
+                        graph_action,
+                    ))
+                    .child(header_button(
+                        "orchestration-open-swarm-prompt",
+                        crate::tr("Routing prompt"),
+                        prompt_action,
+                    )),
+            );
+
+        // Card 1: active conversation control.
+        let model_label = context
+            .model
+            .as_deref()
+            .map(model_display_name)
+            .unwrap_or_else(|| crate::tr("No model selected").to_string());
+        let main_pick = div()
+            .id("orchestration-pick-main-model")
+            .debug_selector(|| "orchestration-pick-main-model".into())
+            .flex_none()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded_full()
+            .bg(if picking_main_model {
+                theme.ACCENT_DIM
+            } else {
+                theme.ACCENT
+            })
+            .text_color(if picking_main_model {
+                theme.ACCENT
+            } else {
+                theme.BG
+            })
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|el| {
+                el.bg(Theme::global().ACCENT_DIM)
+                    .text_color(Theme::global().ACCENT)
+            })
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.toggle_main_model_picker(cx);
+                cx.stop_propagation();
+            }))
+            .child(crate::tr("Switch main model ▾"));
+
+        let model_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(theme.TEXT_DIM)
+                    .child(crate::tr("Main model:")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(220.))
+                    .min_w_0()
+                    .truncate()
+                    .px_2()
+                    .py(px(2.5))
+                    .rounded_full()
+                    .bg(theme.PANEL_BG)
+                    .text_size(px(11.))
+                    .text_color(theme.TEXT)
+                    .child(model_label),
+            )
+            .child(main_pick);
+
+        let mut mode_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(theme.TEXT_DIM)
+                    .child(crate::tr("Orchestration mode:")),
+            );
+        let mut mode_explanation: Option<String> = None;
+        if context.is_acp_managed {
+            mode_row = mode_row
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(theme.PANEL_BG)
+                        .text_color(theme.WARN)
+                        .text_size(px(11.))
+                        .child(crate::tr("Antigravity ACP does not support Jcode Swarm")),
+                )
+                .child(switch_to_swarm_model_pill(cx));
+            mode_explanation = Some(
+                crate::tr(
+                    "ACP routes delegate tools to the external agent and cannot call Jcode swarm tools. Pick a direct model (OpenAI / Claude / OpenRouter / DeepSeek) as coordinator.",
+                )
+                .to_string(),
+            );
+        } else if context.reasoning_effort.as_deref() == Some("swarm") {
+            let mut pill = div()
+                .id("orchestration-swarm-mode-toggle")
+                .debug_selector(|| "orchestration-swarm-mode-toggle".into())
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded_full()
+                .bg(theme.ACCENT_DIM)
+                .text_color(theme.ACCENT)
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|el| {
+                    el.bg(Theme::global().ACCENT)
+                        .text_color(Theme::global().BG)
+                })
+                .child(crate::tr("Swarm orchestration (on)"));
+            if let Some(action) = host.as_ref().map(|host| host.toggle_swarm.clone()) {
+                let weak_panel = weak_panel.clone();
+                pill = pill.on_click(move |_event, _window, cx| {
+                    let switched = action(cx);
+                    let notice = swarm_toggle_notice(true, switched, false);
+                    update_runtime(self_id, |runtime| {
+                        runtime.main_notice = Some(notice);
+                    });
+                    let _ = weak_panel.update(cx, |_, cx| cx.notify());
+                    cx.stop_propagation();
+                });
+            }
+            mode_row = mode_row.child(pill);
+        } else if context.supports_swarm_effort {
+            let mut enable = div()
+                .id("orchestration-enable-swarm")
+                .debug_selector(|| "orchestration-enable-swarm".into())
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded_full()
+                .bg(theme.ACCENT)
+                .text_color(theme.BG)
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|el| {
+                    el.bg(Theme::global().ACCENT_DIM)
+                        .text_color(Theme::global().ACCENT)
+                })
+                .child(crate::tr("Enable swarm orchestration"));
+            if let Some(action) = host.as_ref().map(|host| host.toggle_swarm.clone()) {
+                let weak_panel = weak_panel.clone();
+                enable = enable.on_click(move |_event, _window, cx| {
+                    let switched = action(cx);
+                    let notice = swarm_toggle_notice(false, switched, false);
+                    update_runtime(self_id, |runtime| {
+                        runtime.main_notice = Some(notice);
+                    });
+                    let _ = weak_panel.update(cx, |_, cx| cx.notify());
+                    cx.stop_propagation();
+                });
+            }
+            mode_row = mode_row
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(theme.PANEL_BG)
+                        .text_color(theme.TEXT_DIM)
+                        .text_size(px(11.))
+                        .child(crate::tr("Single-agent mode")),
+                )
+                .child(enable);
+        } else {
+            mode_row = mode_row
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(theme.PANEL_BG)
+                        .text_color(theme.WARN)
+                        .text_size(px(11.))
+                        .child(crate::tr("Current model does not support the Swarm effort")),
+                )
+                .child(switch_to_swarm_model_pill(cx));
+        }
+
+        let mut current_card = div()
+            .debug_selector(|| "orchestration-current-card".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .bg(theme.HEADER_BG)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.TEXT)
+                    .child(crate::tr("Current conversation · main model & mode")),
+            )
+            .child(model_row);
+        if picking_main_model {
+            current_card = current_card.child(render_main_model_options(
+                &context,
+                host.as_ref(),
+                self_id,
+                weak_panel.clone(),
+                picker_provider.as_deref(),
+                picker_show_all_providers,
+                &runtime.picker_scroll,
+                cx,
+            ));
+        }
+        current_card = current_card.child(mode_row);
+        current_card = current_card
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(theme.TEXT_DIM)
+                            .child(crate::tr("Coordinator effort (swarm)")),
+                    )
+                    .child(effort_pill_group(
+                        EffortTarget::Root,
+                        Some(config.swarm_root_effort.as_str()),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(crate::tr(
+                        "Coordinator thinking depth in swarm mode (single-agent mode uses the bottom composer picker)",
+                    )),
+            );
+        if let Some(explanation) = mode_explanation {
+            current_card = current_card.child(
+                div()
+                    .debug_selector(|| "orchestration-acp-explanation".into())
+                    .text_size(px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(explanation),
+            );
+        }
+        if !context.is_acp_managed && context.reasoning_effort.as_deref() == Some("swarm") {
+            current_card = current_card.child(
+                div()
+                    .debug_selector(|| "orchestration-swarm-explanation".into())
+                    .text_size(px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(crate::tr(
+                        "On-demand swarm active: when you assign a parallelizable task, the coordinator spawns workers using the settings below (simple chat stays single-agent).",
+                    )),
+            );
+        }
+        if let Some(notice) = &main_notice {
+            current_card = current_card.child(
+                div()
+                    .debug_selector(|| "orchestration-main-notice".into())
+                    .text_size(px(10.5))
+                    .text_color(if notice.ok { theme.OK } else { theme.ERROR })
+                    .child(notice.text.clone()),
+            );
+        }
+
+        // Card 2: global orchestration settings persisted to config.toml.
+        let enabled = config.swarm_enabled;
+        let enabled_toggle = div()
+            .id("orchestration-swarm-enabled")
+            .debug_selector(|| "orchestration-swarm-enabled".into())
+            .flex_none()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded_full()
+            .bg(if enabled {
+                theme.ACCENT_DIM
+            } else {
+                theme.PANEL_BG
+            })
+            .text_color(if enabled { theme.ACCENT } else { theme.TEXT_DIM })
+            .text_size(px(11.))
+            .cursor_pointer()
+            .hover(|el| {
+                el.bg(Theme::global().ACCENT_DIM)
+                    .text_color(Theme::global().ACCENT)
+            })
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.toggle_swarm_enabled(cx);
+            }))
+            .child(crate::tr(if enabled { "Enabled" } else { "Disabled" }));
+
+        let mut concurrent_group = div().flex().flex_wrap().items_center().gap(px(4.));
+        for (index, count) in [2usize, 4, 6, 8].into_iter().enumerate() {
+            let selected = config.max_concurrent == count;
+            let pill = div()
+                .id(("orchestration-max-concurrent", index))
+                .debug_selector(move || format!("orchestration-max-concurrent-{count}"))
+                .px_2()
+                .py(px(2.5))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(11.))
+                .bg(if selected {
+                    theme.ACCENT_DIM
+                } else {
+                    theme.PANEL_BG
+                })
+                .text_color(if selected { theme.ACCENT } else { theme.TEXT_DIM })
+                .hover(|el| {
+                    el.bg(Theme::global().ACCENT_DIM)
+                        .text_color(Theme::global().ACCENT)
+                })
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.set_max_concurrent(count, cx);
+                }))
+                .child(count.to_string());
+            concurrent_group = concurrent_group.child(pill);
+        }
+
+        let mut config_card = div()
+            .debug_selector(|| "orchestration-config-card".into())
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .p_3()
+            .rounded_xl()
+            .bg(theme.HEADER_BG)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT)
+                            .child(crate::tr("Global orchestration settings")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.TEXT_DIM)
+                            .child(crate::tr(
+                                "Models, thinking depth, and concurrency used when the main agent dispatches subagents",
+                            )),
+                    ),
+            )
+            .child(setting_row(
+                crate::tr("Swarm feature toggle"),
+                enabled_toggle,
+            ))
+            .child(setting_row(
+                crate::tr("Max parallel subagents"),
+                concurrent_group,
+            ))
+            .child(render_model_setting_row(
+                AgentRole::Swarm,
+                AgentRole::Swarm.label(),
+                config,
+                &context,
+                picking_role,
+                picker_provider.as_deref(),
+                picker_show_all_providers,
+                &runtime.picker_scroll,
+                cx,
+            ))
+            .child(setting_row(
+                crate::tr("Subagent thinking effort"),
+                effort_pill_group(
+                    EffortTarget::Swarm,
+                    Some(config.swarm_effort.as_str()),
+                    cx,
+                ),
+            ))
+            .child(render_model_setting_row(
+                AgentRole::Review,
+                AgentRole::Review.label(),
+                config,
+                &context,
+                picking_role,
+                picker_provider.as_deref(),
+                picker_show_all_providers,
+                &runtime.picker_scroll,
+                cx,
+            ))
+            .child(setting_row(
+                crate::tr("Review thinking effort"),
+                effort_pill_group(
+                    EffortTarget::Review,
+                    config.review_effort.as_deref(),
+                    cx,
+                ),
+            ))
+            .child(render_model_setting_row(
+                AgentRole::Judge,
+                AgentRole::Judge.label(),
+                config,
+                &context,
+                picking_role,
+                picker_provider.as_deref(),
+                picker_show_all_providers,
+                &runtime.picker_scroll,
+                cx,
+            ))
+            .child(setting_row(
+                crate::tr("Acceptance thinking effort"),
+                effort_pill_group(
+                    EffortTarget::Judge,
+                    config.judge_effort.as_deref(),
+                    cx,
+                ),
+            ));
+        if let Some(notice) = &notice {
+            config_card = config_card.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(if notice.ok { theme.OK } else { theme.ERROR })
+                    .child(notice.text.clone()),
+            );
+        }
+
+        // Block 3: live session monitor.
+        let mut monitor = div()
+            .debug_selector(|| "orchestration-session-monitor".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT)
+                            .child(crate::tr("Live session monitor")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.TEXT_DIM)
+                            .child(crate::tr(
+                                "Live and idle sessions with todo progress. Subagents dispatched by swarm orchestration appear here in real time; click any card to jump to its conversation.",
+                            )),
+                    ),
+            );
+        if state.sessions.is_empty() {
+            monitor = monitor.child(
+                div()
+                    .mt_1()
+                    .text_size(px(12.))
+                    .text_color(theme.TEXT_DIM)
+                    .child(if state.loaded {
+                        crate::tr("No live sessions.")
+                    } else {
+                        crate::tr("Looking for live sessions…")
+                    }),
+            );
+        }
+        for (index, session) in state.sessions.iter().enumerate() {
+            monitor = monitor.child(render_session(index, session, state.opener.clone()));
+        }
+
+        let list = div()
             .id("orchestration-list")
             .debug_selector(|| "orchestration-list".into())
             .size_full()
@@ -114,61 +1210,1529 @@ impl Panel {
             .restrict_scroll_to_axis()
             .track_scroll(&state.scroll)
             .px_4()
+            .pt_4()
             .pb_4()
             .flex()
             .flex_col()
-            .gap_2();
-        if state.sessions.is_empty() {
-            list = list.child(
-                div()
-                    .mt_4()
-                    .text_size(px(12.))
-                    .text_color(Theme::global().TEXT_DIM)
-                    .child(if state.loaded {
-                        "No live sessions."
-                    } else {
-                        "Looking for live sessions…"
-                    }),
-            );
-        }
-        for (index, session) in state.sessions.iter().enumerate() {
-            list = list.child(render_session(index, session, state.opener.clone()));
-        }
+            .gap_3()
+            .child(header)
+            .child(current_card)
+            .child(config_card)
+            .child(monitor);
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
-            .child(
-                div()
-                    .debug_selector(|| "orchestration-header".into())
-                    .flex_none()
-                    .px_4()
-                    .pt_4()
-                    .pb_3()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Orchestration"),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "orchestration-summary".into())
-                            .text_size(px(11.))
-                            .text_color(Theme::global().TEXT_DIM)
-                            .child(format!("{} live · {running} running", state.sessions.len())),
-                    ),
-            )
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape"
+                    && this.close_orchestration_pickers_if_open(cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .child(div().flex_1().min_h_0().relative().child(list).child(
                 crate::scrollbar::vertical(&state.scroll, "orchestration-scrollbar"),
             ))
             .into_any_element()
     }
+}
+
+fn hidden_orchestration_providers() -> Vec<String> {
+    if cfg!(test) || crate::harness::screenshot_mode() {
+        return Vec::new();
+    }
+    jcode_base::config::config().provider.hidden_providers.clone()
+}
+
+fn provider_hidden(provider: &str, hidden: &[String]) -> bool {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return false;
+    }
+    hidden.iter().any(|entry| {
+        let entry = entry.trim();
+        !entry.is_empty() && entry.eq_ignore_ascii_case(provider)
+    })
+}
+
+fn save_notice(config: &SwarmConfigState) -> Notice {
+    match config.save() {
+        Ok(()) => Notice {
+            ok: true,
+            text: crate::tr("Saved to config.toml; new subagents use it immediately").into(),
+        },
+        Err(error) => Notice {
+            ok: false,
+            text: if jcode_desktop_i18n::is_zh() {
+                format!("保存到 config.toml 失败：{error:#}")
+            } else {
+                format!("Failed to save config.toml: {error:#}")
+            },
+        },
+    }
+}
+
+fn swarm_toggle_notice(was_on: bool, switched: bool, is_acp: bool) -> Notice {
+    if switched {
+        let text = if was_on {
+            if jcode_desktop_i18n::is_zh() {
+                "已关闭集群编排模式"
+            } else {
+                "Swarm orchestration turned off"
+            }
+        } else if jcode_desktop_i18n::is_zh() {
+            "已开启集群编排模式（Swarm）"
+        } else {
+            "Swarm orchestration enabled"
+        };
+        Notice {
+            ok: true,
+            text: text.to_string(),
+        }
+    } else if is_acp {
+        Notice {
+            ok: false,
+            text: if jcode_desktop_i18n::is_zh() {
+                "Antigravity ACP 由外部代理托管工具，不支持 Jcode 集群编排；请切换直连模型".to_string()
+            } else {
+                "Antigravity ACP cannot run Jcode Swarm. Switch to a direct model.".to_string()
+            },
+        }
+    } else {
+        Notice {
+            ok: false,
+            text: if jcode_desktop_i18n::is_zh() {
+                "当前模型不支持 Swarm 编排档，请选择支持编排的模型".to_string()
+            } else {
+                "Current model does not support Swarm effort. Switch to a swarm-capable model."
+                    .to_string()
+            },
+        }
+    }
+}
+
+fn current_context(
+    host: Option<&OrchestrationHost>,
+    self_id: gpui::EntityId,
+    cx: &App,
+) -> OrchestrationContext {
+    if let Some(host) = host {
+        return (host.snapshot)(self_id, cx);
+    }
+    if crate::harness::screenshot_mode() {
+        OrchestrationContext {
+            has_live_chat: true,
+            model: Some("claude-opus-4-8".into()),
+            provider: Some("anthropic".into()),
+            reasoning_effort: Some("high".into()),
+            supports_swarm_effort: true,
+            is_acp_managed: false,
+            available_models: Vec::new(),
+            model_routes: Vec::new(),
+        }
+    } else {
+        OrchestrationContext::default()
+    }
+}
+
+/// Built-in routing prefixes that pin an auth route rather than naming a model.
+/// They stay out of the compact display label so a selected pill reads like a
+/// model name instead of a routing spec.
+const KNOWN_ROUTE_PREFIXES: &[&str] = &[
+    "anthropic",
+    "anthropic-api",
+    "antigravity",
+    "azure",
+    "bedrock",
+    "claude",
+    "claude-api",
+    "claude-oauth",
+    "code-assist-oauth",
+    "copilot",
+    "cursor",
+    "deepseek",
+    "gemini",
+    "google",
+    "grok-build",
+    "openai",
+    "openai-api",
+    "openai-oauth",
+    "openrouter",
+];
+
+fn route_prefix_base(prefix: &str) -> &str {
+    prefix
+        .split_once('@')
+        .map_or(prefix, |(base, _account)| base)
+        .trim()
+}
+
+fn is_known_route_prefix(prefix: &str) -> bool {
+    let base = route_prefix_base(prefix);
+    KNOWN_ROUTE_PREFIXES
+        .iter()
+        .any(|known| base.eq_ignore_ascii_case(known))
+}
+
+/// Split a routed model spec such as `magpie:work/deepseek-v4.1-flash` or
+/// `openai-oauth:gpt-5.6-sol` into its route prefix and bare model id.
+/// Dotted or slashed prefixes (Bedrock ids, ARNs) are model names, not routes.
+fn split_route_spec(spec: &str) -> Option<(&str, &str)> {
+    let (prefix, rest) = spec.trim().split_once(':')?;
+    let prefix = prefix.trim();
+    let rest = rest.trim();
+    if prefix.is_empty()
+        || rest.is_empty()
+        || prefix.eq_ignore_ascii_case("arn")
+        || prefix.contains('.')
+        || prefix.contains('/')
+        || prefix.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some((prefix, rest))
+}
+
+fn strip_route_prefix<'a>(model: &'a str, provider: &str) -> &'a str {
+    let trimmed = model.trim();
+    let Some((prefix, rest)) = split_route_spec(trimmed) else {
+        return trimmed;
+    };
+    let provider = provider.trim();
+    if (!provider.is_empty() && prefix.eq_ignore_ascii_case(provider))
+        || is_known_route_prefix(prefix)
+    {
+        rest
+    } else {
+        trimmed
+    }
+}
+
+fn model_display_name(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return crate::tr("No model selected").to_string();
+    }
+    let (prefix, body) = match split_route_spec(trimmed) {
+        Some((prefix, rest)) => (Some(prefix), rest),
+        None => (None, trimmed),
+    };
+    let display = if body.contains('/') {
+        body.to_string()
+    } else {
+        let pretty = jcode_provider_core::model_names::pretty_model_display_name(body);
+        match pretty.strip_prefix("Claude ") {
+            Some(rest) if !rest.trim().is_empty() => rest.to_string(),
+            _ => pretty,
+        }
+    };
+    match prefix {
+        Some(prefix) if is_known_route_prefix(prefix) => {
+            // Keep a pinned OAuth account label (`openai-oauth@work`) visible so
+            // two accounts serving the same model stay distinguishable.
+            match prefix
+                .split_once('@')
+                .map(|(_, account)| account.trim())
+                .filter(|account| !account.is_empty())
+            {
+                Some(account) => format!("{display} ({account})"),
+                None => display,
+            }
+        }
+        Some(prefix) => format!("{display} ({prefix})"),
+        None => display,
+    }
+}
+
+/// One deduplicated pill in a model picker sub-group.
+#[derive(Clone, Debug)]
+struct PickerOption {
+    /// Index into the original `context.model_routes`, kept stable for debug selectors.
+    route_index: usize,
+    spec: String,
+    model: String,
+    provider: String,
+    label: String,
+    /// Dim provider suffix, shown only in the "All" tab when labels collide.
+    provider_suffix: Option<String>,
+    supports_swarm: bool,
+    is_acp: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PickerGroup {
+    label: String,
+    options: Vec<PickerOption>,
+}
+
+#[derive(Clone, Debug)]
+struct ProviderTab {
+    key: String,
+    label: String,
+    active: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PickerLayout {
+    tabs: Vec<ProviderTab>,
+    show_tabs: bool,
+    groups: Vec<PickerGroup>,
+    all_swarm: bool,
+    show_markers: bool,
+}
+
+fn route_provider_key(opt: &OrchestrationModelOption) -> &str {
+    let provider = opt.provider.trim();
+    if provider.is_empty() { "default" } else { provider }
+}
+
+fn provider_display_label(key: &str) -> String {
+    if key == "default" {
+        crate::tr("Other").to_string()
+    } else {
+        key.to_string()
+    }
+}
+
+fn model_bare_id<'a>(opt: &'a OrchestrationModelOption) -> &'a str {
+    let trimmed = opt.model.trim();
+    let stripped = strip_route_prefix(trimmed, &opt.provider);
+    if stripped != trimmed {
+        return stripped;
+    }
+    // Defensive: some route lists already carry the profile prefix from `spec`.
+    if let Some((spec_prefix, _)) = split_route_spec(&opt.spec)
+        && let Some((model_prefix, rest)) = split_route_spec(trimmed)
+        && model_prefix.eq_ignore_ascii_case(spec_prefix)
+    {
+        return rest;
+    }
+    trimmed
+}
+
+fn model_family_group(lower: &str) -> String {
+    if lower.contains("claude")
+        || lower.starts_with("opus")
+        || lower.starts_with("sonnet")
+        || lower.starts_with("haiku")
+    {
+        "Claude".to_string()
+    } else if lower.contains("gpt")
+        || lower.contains("chatgpt")
+        || lower.contains("codex")
+        || lower.contains("openai")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+    {
+        "GPT / OpenAI".to_string()
+    } else if lower.contains("gemini") {
+        "Gemini".to_string()
+    } else if lower.contains("deepseek") {
+        "DeepSeek".to_string()
+    } else if lower.contains("glm") || lower.contains("zhipu") {
+        "GLM".to_string()
+    } else if lower.contains("qwen") || lower.contains("qwq") {
+        "Qwen".to_string()
+    } else if lower.contains("kimi")
+        || lower.contains("moonshot")
+        || lower.contains("minimax")
+        || lower.contains("abab")
+    {
+        "Kimi / MiniMax".to_string()
+    } else {
+        crate::tr("Other").to_string()
+    }
+}
+
+fn is_other_group(label: &str) -> bool {
+    label == "其他" || label.eq_ignore_ascii_case("other")
+}
+
+/// Classify one route into `(sub-group label, short pill label)`.
+fn classify_model_option(opt: &OrchestrationModelOption) -> (String, String) {
+    let bare = model_bare_id(opt);
+    if let Some((first, _)) = bare.split_once('/') {
+        let first = first.trim();
+        let group = if first.is_empty() {
+            crate::tr("Other").to_string()
+        } else {
+            first.to_ascii_lowercase()
+        };
+        let short = bare.rsplit('/').next().unwrap_or(bare).trim();
+        let label = if short.is_empty() {
+            bare.to_string()
+        } else {
+            short.to_string()
+        };
+        return (group, label);
+    }
+    let lower = bare.to_ascii_lowercase();
+    (model_family_group(&lower), model_display_name(bare))
+}
+
+fn resolve_selected_provider(
+    providers: &[String],
+    routes: &[OrchestrationModelOption],
+    active_provider: Option<&str>,
+    picker_provider: Option<&str>,
+) -> Option<String> {
+    if providers.is_empty() {
+        return None;
+    }
+    if let Some(chosen) = picker_provider
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if chosen == ALL_PROVIDERS {
+            return Some(ALL_PROVIDERS.to_string());
+        }
+        if let Some(found) = providers
+            .iter()
+            .find(|provider| provider.eq_ignore_ascii_case(chosen))
+        {
+            return Some(found.clone());
+        }
+    }
+    if let Some(active) = active_provider
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && let Some(found) = providers
+            .iter()
+            .find(|provider| provider.eq_ignore_ascii_case(active))
+    {
+        return Some(found.clone());
+    }
+    if let Some(swarm) = providers.iter().find(|provider| {
+        routes.iter().any(|opt| {
+            route_provider_key(opt).eq_ignore_ascii_case(provider) && opt.supports_swarm
+        })
+    }) {
+        return Some(swarm.clone());
+    }
+    providers.first().cloned()
+}
+
+fn build_picker_layout(
+    routes: &[OrchestrationModelOption],
+    active_provider: Option<&str>,
+    picker_provider: Option<&str>,
+) -> PickerLayout {
+    if routes.is_empty() {
+        return PickerLayout::default();
+    }
+
+    // ---- Level 1: provider tabs ----
+    let mut providers: Vec<String> = Vec::new();
+    for opt in routes {
+        let key = route_provider_key(opt);
+        if !providers
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
+            providers.push(key.to_string());
+        }
+    }
+    let provider_has_swarm = |key: &str| {
+        routes.iter().any(|opt| {
+            route_provider_key(opt).eq_ignore_ascii_case(key) && opt.supports_swarm
+        })
+    };
+    let active = active_provider
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    providers.sort_by(|a, b| {
+        let a_active = active.is_some_and(|value| a.eq_ignore_ascii_case(value));
+        let b_active = active.is_some_and(|value| b.eq_ignore_ascii_case(value));
+        b_active
+            .cmp(&a_active)
+            .then_with(|| provider_has_swarm(b).cmp(&provider_has_swarm(a)))
+            .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+            .then_with(|| a.cmp(b))
+    });
+
+    let selected = resolve_selected_provider(&providers, routes, active, picker_provider);
+    let all_mode = selected.as_deref() == Some(ALL_PROVIDERS);
+
+    let mut tabs: Vec<ProviderTab> = providers
+        .iter()
+        .map(|provider| {
+            let count = routes
+                .iter()
+                .filter(|opt| route_provider_key(opt).eq_ignore_ascii_case(provider))
+                .count();
+            ProviderTab {
+                key: provider.clone(),
+                label: format!("{} ({count})", provider_display_label(provider)),
+                active: selected
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(provider)),
+            }
+        })
+        .collect();
+    tabs.push(ProviderTab {
+        key: ALL_PROVIDERS.to_string(),
+        label: format!("{} ({})", crate::tr("All"), routes.len()),
+        active: all_mode,
+    });
+    let show_tabs = providers.len() > 1;
+
+    // ---- Level 2: visible routes for the selected provider tab ----
+    let visible: Vec<(usize, &OrchestrationModelOption)> = routes
+        .iter()
+        .enumerate()
+        .filter(|(_, opt)| {
+            all_mode
+                || selected
+                    .as_deref()
+                    .is_some_and(|provider| route_provider_key(opt).eq_ignore_ascii_case(provider))
+        })
+        .collect();
+
+    // In the "All" tab, a display name shared by multiple providers needs a
+    // dim provider suffix so every pill stays distinguishable.
+    let mut label_providers: HashMap<String, HashSet<String>> = HashMap::new();
+    if all_mode {
+        for (_, opt) in &visible {
+            let (_, label) = classify_model_option(opt);
+            label_providers
+                .entry(label.to_lowercase())
+                .or_default()
+                .insert(route_provider_key(opt).to_lowercase());
+        }
+    }
+
+    // Swarm-capable routes sort first so they win deduplication.
+    let mut candidates: Vec<(String, PickerOption)> = visible
+        .iter()
+        .map(|(index, opt)| {
+            let (group_label, label) = classify_model_option(opt);
+            let provider = route_provider_key(opt).to_string();
+            let provider_suffix = all_mode
+                .then(|| label_providers.get(&label.to_lowercase()))
+                .flatten()
+                .filter(|providers| providers.len() > 1)
+                .map(|_| provider_display_label(&provider));
+            let option = PickerOption {
+                route_index: *index,
+                spec: opt.spec.clone(),
+                model: model_bare_id(opt).to_string(),
+                provider: provider.clone(),
+                label,
+                provider_suffix,
+                supports_swarm: opt.supports_swarm,
+                is_acp: opt.is_acp,
+            };
+            (group_label, option)
+        })
+        .collect();
+    candidates.sort_by(|(group_a, a), (group_b, b)| {
+        b.supports_swarm
+            .cmp(&a.supports_swarm)
+            .then_with(|| group_a.to_lowercase().cmp(&group_b.to_lowercase()))
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            .then_with(|| a.provider.to_lowercase().cmp(&b.provider.to_lowercase()))
+            .then_with(|| a.route_index.cmp(&b.route_index))
+    });
+
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut grouped: Vec<(String, Vec<PickerOption>)> = Vec::new();
+    for (group_label, option) in candidates {
+        let dedupe_key = (
+            option.provider.to_lowercase(),
+            group_label.to_lowercase(),
+            option.label.to_lowercase(),
+        );
+        if !seen.insert(dedupe_key) {
+            continue;
+        }
+        match grouped
+            .iter_mut()
+            .find(|(label, _)| *label == group_label)
+        {
+            Some((_, options)) => options.push(option),
+            None => grouped.push((group_label, vec![option])),
+        }
+    }
+
+    // Swarm-capable sub-groups first, then alphabetical; `Other` always last.
+    grouped.sort_by(|(label_a, options_a), (label_b, options_b)| {
+        let a_other = is_other_group(label_a);
+        let b_other = is_other_group(label_b);
+        let a_swarm = options_a.iter().any(|option| option.supports_swarm);
+        let b_swarm = options_b.iter().any(|option| option.supports_swarm);
+        a_other
+            .cmp(&b_other)
+            .then_with(|| b_swarm.cmp(&a_swarm))
+            .then_with(|| label_a.to_lowercase().cmp(&label_b.to_lowercase()))
+            .then_with(|| label_a.cmp(label_b))
+    });
+
+    let groups: Vec<PickerGroup> = grouped
+        .into_iter()
+        .map(|(label, options)| PickerGroup { label, options })
+        .collect();
+    let mut has_swarm = false;
+    let mut has_acp = false;
+    let mut has_plain = false;
+    for option in groups.iter().flat_map(|group| group.options.iter()) {
+        if option.supports_swarm {
+            has_swarm = true;
+        } else if option.is_acp {
+            has_acp = true;
+        } else {
+            has_plain = true;
+        }
+    }
+    let all_swarm = !groups.is_empty() && !has_acp && !has_plain;
+    let show_markers = u8::from(has_swarm) + u8::from(has_acp) + u8::from(has_plain) > 1;
+
+    PickerLayout {
+        tabs,
+        show_tabs,
+        groups,
+        all_swarm,
+        show_markers,
+    }
+}
+
+/// Routes for the grouped picker. Falls back to the legacy available-model list
+/// and the offline screenshot fixture so both pickers always share one model.
+fn picker_routes(context: &OrchestrationContext) -> Vec<OrchestrationModelOption> {
+    if !context.model_routes.is_empty() {
+        return context.model_routes.clone();
+    }
+    if !context.available_models.is_empty() {
+        let provider = context.provider.clone().unwrap_or_default();
+        let mut seen = HashSet::new();
+        return context
+            .available_models
+            .iter()
+            .filter(|model| seen.insert((*model).clone()))
+            .map(|model| {
+                let bare = jcode_provider_core::explicit_model_provider_prefix(model)
+                    .map_or(model.as_str(), |(_, _, bare)| bare)
+                    .to_string();
+                let supports_swarm = !context.is_acp_managed
+                    && crate::effort::ladder(context.provider.as_deref(), Some(model.as_str()))
+                        .contains(&"swarm");
+                OrchestrationModelOption {
+                    spec: model.clone(),
+                    model: bare,
+                    provider: provider.clone(),
+                    supports_swarm,
+                    is_acp: context.is_acp_managed,
+                }
+            })
+            .collect();
+    }
+    if crate::harness::screenshot_mode() {
+        return [
+            ("claude-opus-4-8", "Anthropic"),
+            ("gpt-5.5", "OpenAI"),
+            ("gemini-3-pro-preview", "Gemini"),
+        ]
+        .into_iter()
+        .map(|(model, provider)| OrchestrationModelOption {
+            spec: model.to_string(),
+            model: model.to_string(),
+            provider: provider.to_string(),
+            supports_swarm: true,
+            is_acp: false,
+        })
+        .collect();
+    }
+    Vec::new()
+}
+
+fn option_matches_saved(saved: Option<&str>, option: &PickerOption) -> bool {
+    let Some(saved) = saved.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    saved == option.spec || saved == option.model
+}
+
+fn header_button(
+    id: &'static str,
+    label: &'static str,
+    action: Option<Arc<dyn Fn(&mut Window, &mut App)>>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let mut button = div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(theme.PANEL_BG)
+        .text_color(theme.TEXT_DIM)
+        .text_size(px(11.))
+        .cursor_pointer()
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .child(label);
+    if let Some(action) = action {
+        button = button.on_click(move |_event, window, cx| {
+            action(window, cx);
+            cx.stop_propagation();
+        });
+    }
+    button
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EffortTarget {
+    /// Coordinator (swarm root) shown in Card 1.
+    Root,
+    /// Execution subagents shown in Card 2.
+    Swarm,
+    Review,
+    Judge,
+}
+
+const REQUIRED_EFFORT_VALUES: &[Option<&'static str>] =
+    &[Some("low"), Some("medium"), Some("high"), Some("xhigh")];
+
+const OPTIONAL_EFFORT_VALUES: &[Option<&'static str>] = &[
+    None,
+    Some("low"),
+    Some("medium"),
+    Some("high"),
+    Some("xhigh"),
+];
+
+impl EffortTarget {
+    fn values(self) -> &'static [Option<&'static str>] {
+        match self {
+            Self::Root | Self::Swarm => REQUIRED_EFFORT_VALUES,
+            Self::Review | Self::Judge => OPTIONAL_EFFORT_VALUES,
+        }
+    }
+
+    fn debug_prefix(self) -> &'static str {
+        match self {
+            Self::Root => "orchestration-root-effort",
+            Self::Swarm => "orchestration-effort",
+            Self::Review => "orchestration-review-effort",
+            Self::Judge => "orchestration-judge-effort",
+        }
+    }
+
+    fn apply(self, panel: &mut Panel, value: Option<&'static str>, cx: &mut Context<Panel>) {
+        match self {
+            Self::Root => {
+                if let Some(effort) = value {
+                    panel.set_swarm_root_effort(effort, cx);
+                }
+            }
+            Self::Swarm => {
+                if let Some(effort) = value {
+                    panel.set_swarm_effort(effort, cx);
+                }
+            }
+            Self::Review => panel.set_review_effort(value, cx),
+            Self::Judge => panel.set_judge_effort(value, cx),
+        }
+    }
+}
+
+fn effort_label(value: Option<&'static str>) -> &'static str {
+    match value {
+        None => crate::tr("Auto"),
+        Some("low") => crate::tr("Low"),
+        Some("medium") => crate::tr("Medium"),
+        Some("high") => crate::tr("High"),
+        Some("xhigh") => crate::tr("XHigh"),
+        Some(other) => crate::tr(other),
+    }
+}
+
+fn effort_tooltip(value: Option<&'static str>) -> &'static str {
+    match value {
+        None => crate::tr("Follow subagent or model default"),
+        Some("low") => crate::tr("Low (fast / cheap)"),
+        Some("medium") => crate::tr("Medium (balanced)"),
+        Some("high") => crate::tr("High (deep)"),
+        Some("xhigh") => crate::tr("XHigh (strongest reasoning)"),
+        Some(other) => crate::tr(other),
+    }
+}
+
+fn effort_debug_suffix(value: Option<&'static str>) -> &'static str {
+    value.unwrap_or("auto")
+}
+
+struct EffortTooltip(String);
+
+impl Render for EffortTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let _render_scope = crate::render_stats::scope("EffortTooltip");
+        let theme = Theme::global();
+        div()
+            .max_w(px(320.))
+            .p_2()
+            .rounded_md()
+            .bg(theme.HEADER_BG)
+            .border_1()
+            .border_color(theme.PANEL_BORDER)
+            .text_size(px(11.))
+            .text_color(theme.TEXT_DIM)
+            .child(self.0.clone())
+    }
+}
+
+/// One shared pill row for every role's thinking-effort selector.
+fn effort_pill_group(
+    target: EffortTarget,
+    selected: Option<&str>,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let prefix = target.debug_prefix();
+    let mut group = div().flex().flex_wrap().items_center().gap(px(4.));
+    for (index, value) in target.values().iter().enumerate() {
+        let value = *value;
+        let is_selected = match (selected, value) {
+            (None, None) => true,
+            (Some(current), Some(option)) => current == option,
+            _ => false,
+        };
+        let suffix = effort_debug_suffix(value);
+        let label = effort_label(value);
+        let tooltip = effort_tooltip(value);
+        let pill = div()
+            .id((prefix, index))
+            .debug_selector(move || format!("{prefix}-{suffix}"))
+            .flex_none()
+            .px_2()
+            .py(px(2.5))
+            .rounded_full()
+            .cursor_pointer()
+            .text_size(px(11.))
+            .bg(if is_selected {
+                theme.ACCENT_DIM
+            } else {
+                theme.PANEL_BG
+            })
+            .text_color(if is_selected {
+                theme.ACCENT
+            } else {
+                theme.TEXT_DIM
+            })
+            .hover(|el| {
+                el.bg(Theme::global().ACCENT_DIM)
+                    .text_color(Theme::global().ACCENT)
+            })
+            .tooltip(move |_, cx| cx.new(|_| EffortTooltip(tooltip.to_string())).into())
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                target.apply(this, value, cx);
+            }))
+            .child(label);
+        group = group.child(pill);
+    }
+    group
+}
+
+fn setting_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
+    let theme = Theme::global();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(theme.TEXT)
+                .child(label),
+        )
+        .child(control)
+}
+
+fn render_model_setting_row(
+    role: AgentRole,
+    label: &'static str,
+    config: &SwarmConfigState,
+    context: &OrchestrationContext,
+    picking_role: Option<AgentRole>,
+    picker_provider: Option<&str>,
+    picker_show_all_providers: bool,
+    picker_scroll: &ScrollHandle,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let current = config.model(role).cloned();
+    let value = match current.as_deref() {
+        Some(model) => format!("{} ▾", model_display_name(model)),
+        None => crate::tr("Follow main model ▾").to_string(),
+    };
+    let open = picking_role == Some(role);
+    let selector = div()
+        .id(role.pick_selector())
+        .debug_selector(move || role.pick_selector().into())
+        .flex_none()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(if open {
+            theme.ACCENT_DIM
+        } else {
+            theme.PANEL_BG
+        })
+        .text_color(if open { theme.ACCENT } else { theme.TEXT })
+        .text_size(px(11.))
+        .cursor_pointer()
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.toggle_role_picker(role, cx);
+        }))
+        .child(value);
+    let mut row = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(theme.TEXT)
+                        .child(label),
+                )
+                .child(selector),
+        );
+    if open {
+        row = row.child(render_model_options(
+            role,
+            &current,
+            context,
+            picker_provider,
+            picker_show_all_providers,
+            picker_scroll,
+            cx,
+        ));
+    }
+    row
+}
+
+const COMPACT_PROVIDER_LIMIT: usize = 4;
+
+fn configured_provider_ids() -> Vec<String> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    jcode_base::config::config()
+        .providers
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn is_primary_provider_tab(tab: &ProviderTab, configured: &[String]) -> bool {
+    const PRIMARY: &[&str] = &[
+        "openai",
+        "anthropic",
+        "claude",
+        "antigravity",
+        "openrouter",
+        "deepseek",
+        "gemini",
+        "z.ai",
+    ];
+    let key = tab.key.to_lowercase();
+    let label = tab.label.to_lowercase();
+    PRIMARY
+        .iter()
+        .any(|name| key.contains(name) || label.contains(name))
+        || configured.iter().any(|id| {
+            let id = id.to_lowercase();
+            key == id || label.starts_with(&id)
+        })
+}
+
+fn compact_provider_tabs(layout: &PickerLayout) -> Vec<usize> {
+    let mut selected = vec![false; layout.tabs.len()];
+    let mut named = 0usize;
+    for (index, tab) in layout.tabs.iter().enumerate() {
+        if tab.key == ALL_PROVIDERS || tab.active || index == 0 {
+            selected[index] = true;
+            if tab.key != ALL_PROVIDERS {
+                named += 1;
+            }
+        }
+    }
+    let configured = configured_provider_ids();
+    for (index, tab) in layout.tabs.iter().enumerate() {
+        if named >= COMPACT_PROVIDER_LIMIT {
+            break;
+        }
+        if selected[index] || tab.key == ALL_PROVIDERS {
+            continue;
+        }
+        if is_primary_provider_tab(tab, &configured) {
+            selected[index] = true;
+            named += 1;
+        }
+    }
+    for (index, tab) in layout.tabs.iter().enumerate() {
+        if named >= COMPACT_PROVIDER_LIMIT {
+            break;
+        }
+        if selected[index] || tab.key == ALL_PROVIDERS {
+            continue;
+        }
+        selected[index] = true;
+        named += 1;
+    }
+    selected
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, chosen)| chosen.then_some(index))
+        .collect()
+}
+
+fn picker_toggle_pill(
+    namespace: &'static str,
+    label: String,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    div()
+        .id(format!("orchestration-picker-more-providers-{namespace}"))
+        .debug_selector(move || format!("orchestration-picker-more-providers-{namespace}"))
+        .flex_none()
+        .px_2()
+        .py(px(2.))
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(theme.HEADER_BG)
+        .text_color(theme.TEXT_DIM)
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.toggle_picker_all_providers(cx);
+            cx.stop_propagation();
+        }))
+        .child(label)
+}
+
+fn render_picker_header(
+    layout: &PickerLayout,
+    namespace: &'static str,
+    show_all_providers: bool,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let mut bar = div()
+        .debug_selector(move || format!("orchestration-picker-header-{namespace}"))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(4.));
+    if layout.show_tabs {
+        let compact = !show_all_providers && layout.tabs.len() > 5;
+        let visible: Vec<usize> = if compact {
+            compact_provider_tabs(layout)
+        } else {
+            (0..layout.tabs.len()).collect()
+        };
+        let hidden_count = layout.tabs.len().saturating_sub(visible.len());
+        for index in visible {
+            let tab = &layout.tabs[index];
+            let active = tab.active;
+            let key = tab.key.clone();
+            let pill = div()
+                .id(format!("orchestration-picker-provider-{namespace}-{index}"))
+                .debug_selector(move || {
+                    format!("orchestration-picker-provider-{namespace}-{index}")
+                })
+                .flex_none()
+                .px_2()
+                .py(px(2.))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(10.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .bg(if active {
+                    theme.ACCENT_DIM
+                } else {
+                    theme.HEADER_BG
+                })
+                .text_color(if active { theme.ACCENT } else { theme.TEXT_DIM })
+                .hover(|el| {
+                    el.bg(Theme::global().ACCENT_DIM)
+                        .text_color(Theme::global().ACCENT)
+                })
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.set_picker_provider(Some(key.clone()), cx);
+                    cx.stop_propagation();
+                }))
+                .child(tab.label.clone());
+            bar = bar.child(pill);
+        }
+        if compact {
+            let label = if jcode_desktop_i18n::is_zh() {
+                format!("+ 更多 ({hidden_count}) ▾")
+            } else {
+                format!("+ {hidden_count} more ▾")
+            };
+            bar = bar.child(picker_toggle_pill(namespace, label, cx));
+        } else if show_all_providers && layout.tabs.len() > 5 {
+            let label = if jcode_desktop_i18n::is_zh() {
+                "收起 ▴".to_string()
+            } else {
+                "Less ▴".to_string()
+            };
+            bar = bar.child(picker_toggle_pill(namespace, label, cx));
+        }
+    }
+    if layout.all_swarm {
+        bar = bar.child(
+            div()
+                .debug_selector(move || format!("orchestration-picker-swarm-badge-{namespace}"))
+                .flex_none()
+                .px_2()
+                .py(px(2.))
+                .rounded_full()
+                .bg(theme.HEADER_BG)
+                .text_size(px(10.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.OK)
+                .child(crate::tr("✓ Swarm supported")),
+        );
+    }
+    bar
+}
+
+fn picker_pill_label(
+    theme: &'static Theme,
+    option: &PickerOption,
+    show_swarm_markers: bool,
+) -> impl IntoElement {
+    let mut label = option.label.clone();
+    if show_swarm_markers {
+        if option.supports_swarm {
+            label.push_str(if jcode_desktop_i18n::is_zh() {
+                " · 可编排"
+            } else {
+                " · Swarm"
+            });
+        } else if option.is_acp {
+            label.push_str(" · ACP");
+        }
+    }
+    let mut content = div().flex().items_center().gap(px(3.)).child(label);
+    if let Some(provider) = &option.provider_suffix {
+        content = content.child(
+            div()
+                .text_size(px(9.5))
+                .text_color(theme.TEXT_FAINT)
+                .child(format!("({provider})")),
+        );
+    }
+    content
+}
+
+fn picker_scroll_body(
+    id: gpui::ElementId,
+    debug_id: String,
+    layout: &PickerLayout,
+    picker_scroll: &ScrollHandle,
+    scrollbar_selector: &'static str,
+    cx: &mut Context<Panel>,
+    mut render_option: impl FnMut(&PickerOption, &mut Context<Panel>) -> gpui::AnyElement,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    // The list clips its own content and tracks a persistent handle. Wheel input
+    // is consumed here even at the scroll bounds, so the surrounding
+    // `orchestration-list` never scrolls while the cursor is over the picker.
+    let mut scroll = div()
+        .id(id)
+        .debug_selector(move || debug_id)
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .w_full()
+        .min_h_0()
+        .max_h(px(MODEL_PICKER_MAX_HEIGHT))
+        .overflow_hidden()
+        .track_scroll(picker_scroll)
+        .pr(px(crate::scrollbar::GUTTER))
+        .on_scroll_wheel(cx.listener(
+            |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                let handle = this.current_runtime(cx).picker_scroll;
+                let max = f32::from(handle.max_offset().y).max(0.0);
+                let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                let old = f32::from(handle.offset().y);
+                let next = (old + dy).clamp(-max, 0.0);
+                if (next - old).abs() > 0.01 {
+                    handle.set_offset(gpui::point(px(0.0), px(next)));
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            },
+        ));
+    for group in &layout.groups {
+        let mut group_box = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.TEXT_FAINT)
+                    .child(group.label.clone()),
+            );
+        let mut row = div().flex().flex_wrap().items_center().gap(px(4.));
+        for option in &group.options {
+            row = row.child(render_option(option, cx));
+        }
+        group_box = group_box.child(row);
+        scroll = scroll.child(group_box);
+    }
+    div()
+        .relative()
+        .w_full()
+        .min_h_0()
+        .child(scroll)
+        .child(crate::scrollbar::vertical(
+            picker_scroll,
+            scrollbar_selector,
+        ))
+}
+
+fn render_model_options(
+    role: AgentRole,
+    current: &Option<String>,
+    context: &OrchestrationContext,
+    picker_provider: Option<&str>,
+    picker_show_all_providers: bool,
+    picker_scroll: &ScrollHandle,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let routes = picker_routes(context);
+    let layout = build_picker_layout(&routes, context.provider.as_deref(), picker_provider);
+    let mut container = div()
+        .debug_selector(move || format!("orchestration-role-picker-{}", role.key()))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p_2()
+        .rounded_lg()
+        .bg(theme.PANEL_BG)
+        .border_1()
+        .border_color(theme.PANEL_BORDER)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.close_orchestration_pickers(cx);
+        }));
+    container = container.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .child(model_option_pill(
+                role,
+                0,
+                crate::tr("Follow main model (default)").to_string(),
+                current.is_none(),
+                None,
+                cx,
+            )),
+    );
+    if routes.is_empty() {
+        return container.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme.TEXT_FAINT)
+                .child(crate::tr(
+                    "Pick a model from an open conversation first, or use Accounts on the left to configure models.",
+                )),
+        );
+    }
+    if layout.show_tabs || layout.all_swarm {
+        container = container.child(render_picker_header(
+            &layout,
+            role.key(),
+            picker_show_all_providers,
+            cx,
+        ));
+    }
+    let show_markers = layout.show_markers;
+    let scroll = picker_scroll_body(
+        gpui::ElementId::from(("orchestration-role-picker-scroll", role.index())),
+        format!("orchestration-role-picker-scroll-{}", role.key()),
+        &layout,
+        picker_scroll,
+        "orchestration-role-picker-scrollbar",
+        cx,
+        |option, cx| {
+            let selected = option_matches_saved(current.as_deref(), option);
+            role_picker_option_pill(role, option, selected, show_markers, cx).into_any_element()
+        },
+    );
+    container.child(scroll)
+}
+
+fn role_picker_option_pill(
+    role: AgentRole,
+    option: &PickerOption,
+    selected: bool,
+    show_swarm_markers: bool,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let debug_role = role.key();
+    let debug_index = option.route_index + 1;
+    let model = option.spec.clone();
+    let mut pill = div()
+        .id((
+            "orchestration-model-option",
+            role.index() * 100_000 + debug_index,
+        ))
+        .debug_selector(move || format!("orchestration-model-option-{debug_role}-{debug_index}"))
+        .flex_none()
+        .px_2()
+        .py(px(2.5))
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(px(11.))
+        .bg(if selected {
+            theme.ACCENT_DIM
+        } else {
+            theme.HEADER_BG
+        })
+        .text_color(if selected { theme.ACCENT } else { theme.TEXT_DIM })
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.select_role_model(role, Some(model.clone()), cx);
+            cx.stop_propagation();
+        }))
+        .child(picker_pill_label(theme, option, show_swarm_markers));
+    if selected {
+        pill = pill.border_1().border_color(theme.ACCENT);
+    }
+    pill
+}
+
+fn switch_to_swarm_model_pill(cx: &mut Context<Panel>) -> impl IntoElement {
+    let theme = Theme::global();
+    div()
+        .id("orchestration-switch-swarm-model")
+        .debug_selector(|| "orchestration-switch-swarm-model".into())
+        .flex_none()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(theme.ACCENT)
+        .text_color(theme.BG)
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(|this, _event, _window, cx| {
+            this.toggle_main_model_picker(cx);
+            cx.stop_propagation();
+        }))
+        .child(crate::tr("Switch to a swarm-capable model ▾"))
+}
+
+fn render_main_model_options(
+    context: &OrchestrationContext,
+    host: Option<&OrchestrationHost>,
+    self_id: EntityId,
+    weak_panel: WeakEntity<Panel>,
+    picker_provider: Option<&str>,
+    picker_show_all_providers: bool,
+    picker_scroll: &ScrollHandle,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let routes = picker_routes(context);
+    let has_swarm = routes.iter().any(|opt| opt.supports_swarm);
+    let layout = build_picker_layout(&routes, context.provider.as_deref(), picker_provider);
+    let mut picker = div()
+        .debug_selector(|| "orchestration-main-model-picker".into())
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p_2()
+        .rounded_lg()
+        .bg(theme.PANEL_BG)
+        .border_1()
+        .border_color(theme.PANEL_BORDER)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.close_orchestration_pickers(cx);
+        }));
+    if !has_swarm {
+        picker = picker.child(
+            div()
+                .debug_selector(|| "orchestration-main-model-hint".into())
+                .text_size(px(10.5))
+                .text_color(theme.TEXT_DIM)
+                .child(crate::tr(
+                    "No direct Swarm-capable models connected yet (e.g. OpenAI / Claude / OpenRouter / DeepSeek). Add one via Accounts on the left.",
+                )),
+        );
+    }
+    if routes.is_empty() {
+        return picker.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme.TEXT_FAINT)
+                .child(crate::tr(
+                    "Pick a model from an open conversation first, or use Accounts on the left to configure models.",
+                )),
+        );
+    }
+    if layout.show_tabs || layout.all_swarm {
+        picker = picker.child(render_picker_header(
+            &layout,
+            "main",
+            picker_show_all_providers,
+            cx,
+        ));
+    }
+    let select = host.map(|host| host.select_main_model.clone());
+    let show_markers = layout.show_markers;
+    let scroll = picker_scroll_body(
+        gpui::ElementId::from("orchestration-model-picker-scroll"),
+        "orchestration-model-picker-scroll".to_string(),
+        &layout,
+        picker_scroll,
+        "orchestration-main-picker-scrollbar",
+        cx,
+        |option, _cx| {
+            let supports_swarm = option.supports_swarm;
+            let is_acp = option.is_acp;
+            let route_index = option.route_index;
+            let mut pill = div()
+                .id(("orchestration-main-model-option", route_index))
+                .debug_selector(move || format!("orchestration-main-model-option-{route_index}"))
+                .flex_none()
+                .px_2()
+                .py(px(2.5))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(11.))
+                .bg(if supports_swarm {
+                    theme.ACCENT_DIM
+                } else {
+                    theme.HEADER_BG
+                })
+                .text_color(if supports_swarm {
+                    theme.ACCENT
+                } else if is_acp {
+                    theme.TEXT_FAINT
+                } else {
+                    theme.TEXT_DIM
+                })
+                .hover(|el| {
+                    el.bg(Theme::global().ACCENT_DIM)
+                        .text_color(Theme::global().ACCENT)
+                })
+                .child(picker_pill_label(theme, option, show_markers));
+            if supports_swarm {
+                pill = pill.border_1().border_color(theme.ACCENT);
+            }
+            if let Some(select) = select.clone() {
+                let spec = option.spec.clone();
+                let name = model_display_name(&option.spec);
+                let weak_panel = weak_panel.clone();
+                // Plain on_click: never hold a Panel lease while calling host.select_main_model.
+                pill = pill.on_click(move |_event, _window, cx| {
+                    let notice = if jcode_desktop_i18n::is_zh() {
+                        format!("已切换主模型为 {name}（后台生效中）")
+                    } else {
+                        format!("Switching main model to {name}…")
+                    };
+                    update_runtime(self_id, |runtime| {
+                        runtime.picking_main_model = false;
+                        runtime.picker_provider = None;
+                        runtime.picker_show_all_providers = false;
+                        runtime
+                            .picker_scroll
+                            .set_offset(gpui::point(px(0.), px(0.)));
+                        runtime.main_notice = Some(Notice { ok: true, text: notice });
+                    });
+                    select(spec.clone(), cx);
+                    let _ = weak_panel.update(cx, |_, cx| cx.notify());
+                    cx.stop_propagation();
+                });
+            }
+            pill.into_any_element()
+        },
+    );
+    picker.child(scroll)
+}
+
+fn model_option_pill(
+    role: AgentRole,
+    index: usize,
+    label: String,
+    selected: bool,
+    model: Option<String>,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let debug_role = role.key();
+    div()
+        .id(("orchestration-model-option", role.index() * 100_000 + index))
+        .debug_selector(move || format!("orchestration-model-option-{debug_role}-{index}"))
+        .flex_none()
+        .px_2()
+        .py(px(2.5))
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(px(11.))
+        .bg(if selected {
+            theme.ACCENT_DIM
+        } else {
+            theme.HEADER_BG
+        })
+        .text_color(if selected { theme.ACCENT } else { theme.TEXT_DIM })
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.select_role_model(role, model.clone(), cx);
+            cx.stop_propagation();
+        }))
+        .child(label)
 }
 
 fn render_session(
@@ -243,7 +2807,7 @@ fn render_session(
             div()
                 .text_size(px(11.))
                 .text_color(theme.TEXT_FAINT)
-                .child("No todos"),
+                .child(crate::tr("No todos")),
         );
     }
     let mut todos = div().pt_1().flex().flex_col().gap(px(3.));
@@ -282,7 +2846,7 @@ fn status_pill(index: usize, running: bool) -> impl IntoElement {
         .text_size(px(10.))
         .text_color(color)
         .child(div().size(px(6.)).rounded_full().bg(color))
-        .child(if running { "running" } else { "idle" })
+        .child(crate::tr(if running { "running" } else { "idle" }))
 }
 
 fn render_todo(todo: &UnfinishedTodo) -> impl IntoElement {
@@ -357,4 +2921,83 @@ fn fixture_sessions() -> Vec<LiveSession> {
             todos: Vec::new(),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swarm_config_effort_defaults_and_transitions() {
+        let mut config = SwarmConfigState::fixture();
+        assert_eq!(config.swarm_root_effort, "high");
+        assert_eq!(config.swarm_effort, "low");
+        assert_eq!(config.review_effort, None);
+        assert_eq!(config.judge_effort, None);
+
+        config.swarm_root_effort = "xhigh".into();
+        config.swarm_effort = "xhigh".into();
+        config.review_effort = Some("high".into());
+        config.judge_effort = Some("low".into());
+        assert_eq!(config.swarm_root_effort, "xhigh");
+        assert_eq!(config.swarm_effort, "xhigh");
+        assert_eq!(config.review_effort.as_deref(), Some("high"));
+        assert_eq!(config.judge_effort.as_deref(), Some("low"));
+
+        // Clearing the optional roles returns them to Auto (None).
+        config.review_effort = None;
+        config.judge_effort = None;
+        assert_eq!(config.review_effort, None);
+        assert_eq!(config.judge_effort, None);
+    }
+
+    #[test]
+    fn effort_targets_offer_expected_values_and_selectors() {
+        assert_eq!(
+            EffortTarget::Root.values(),
+            &[Some("low"), Some("medium"), Some("high"), Some("xhigh")]
+        );
+        assert_eq!(
+            EffortTarget::Swarm.values(),
+            &[Some("low"), Some("medium"), Some("high"), Some("xhigh")]
+        );
+        assert_eq!(
+            EffortTarget::Review.values(),
+            &[None, Some("low"), Some("medium"), Some("high"), Some("xhigh")]
+        );
+        assert_eq!(
+            EffortTarget::Judge.values(),
+            &[None, Some("low"), Some("medium"), Some("high"), Some("xhigh")]
+        );
+        assert_eq!(EffortTarget::Root.debug_prefix(), "orchestration-root-effort");
+        assert_eq!(EffortTarget::Swarm.debug_prefix(), "orchestration-effort");
+        assert_eq!(
+            EffortTarget::Review.debug_prefix(),
+            "orchestration-review-effort"
+        );
+        assert_eq!(EffortTarget::Judge.debug_prefix(), "orchestration-judge-effort");
+        assert_eq!(effort_debug_suffix(None), "auto");
+        assert_eq!(effort_debug_suffix(Some("xhigh")), "xhigh");
+    }
+
+    #[test]
+    fn effort_labels_and_tooltips_cover_every_level() {
+        // Test builds stay on English (see jcode-desktop-i18n locale defaults).
+        assert_eq!(effort_label(None), "Auto");
+        assert_eq!(effort_label(Some("low")), "Low");
+        assert_eq!(effort_label(Some("medium")), "Medium");
+        assert_eq!(effort_label(Some("high")), "High");
+        assert_eq!(effort_label(Some("xhigh")), "XHigh");
+        assert_eq!(
+            effort_tooltip(None),
+            "Follow subagent or model default"
+        );
+        assert_eq!(effort_tooltip(Some("low")), "Low (fast / cheap)");
+        assert_eq!(effort_tooltip(Some("medium")), "Medium (balanced)");
+        assert_eq!(effort_tooltip(Some("high")), "High (deep)");
+        assert_eq!(
+            effort_tooltip(Some("xhigh")),
+            "XHigh (strongest reasoning)"
+        );
+    }
 }

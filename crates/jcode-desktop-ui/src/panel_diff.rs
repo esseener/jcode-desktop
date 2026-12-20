@@ -233,11 +233,21 @@ fn counts(file: &FileDiff) -> gpui::Div {
 
 fn source_label(done: bool, failed: bool) -> &'static str {
     if failed {
-        "Failed · requested changes"
+        crate::tr("Failed · requested changes")
     } else if done {
-        "Completed · requested changes"
+        crate::tr("Completed · requested changes")
     } else {
-        "Running · proposed changes"
+        crate::tr("Running · proposed changes")
+    }
+}
+
+fn display_file_kind(kind: &str) -> String {
+    match kind {
+        "Added" => crate::tr("Added").into(),
+        "Deleted" => crate::tr("Deleted").into(),
+        "Renamed" => crate::tr("Renamed").into(),
+        "Modified" => crate::tr("Modified").into(),
+        _ => kind.to_owned(),
     }
 }
 
@@ -358,7 +368,7 @@ pub(super) fn edit_preview_intent(input: &str) -> String {
         .ok()
         .and_then(|value| value.get("intent")?.as_str().map(str::to_owned))
         .filter(|intent| !intent.trim().is_empty())
-        .unwrap_or_else(|| "Edit file".into())
+        .unwrap_or_else(|| crate::tr("Edit file").into())
 }
 
 impl Panel {
@@ -438,7 +448,7 @@ impl Panel {
     ) -> Self {
         let mut panel = Self::new(
             session_id,
-            Some("Change review".into()),
+            Some(crate::tr("Change review").into()),
             working_dir,
             bridge,
             cx,
@@ -624,7 +634,11 @@ impl Panel {
                     ),
             );
         }
-        let position = format!("{} of {}", review.selected + 1, review.files.len());
+        let position = if jcode_desktop_i18n::is_zh() {
+            format!("第 {} 个，共 {} 个", review.selected + 1, review.files.len())
+        } else {
+            format!("{} of {}", review.selected + 1, review.files.len())
+        };
         let panel = cx.entity().downgrade();
         let diff_list = list(review.scroll.clone(), move |index, _, cx| {
             let Some(panel) = panel.upgrade() else {
@@ -637,6 +651,11 @@ impl Panel {
                 return div().into_any_element();
             };
             let theme = Theme::global();
+            let shown_text = if jcode_desktop_i18n::is_zh() {
+                row.text.replace(" (snippet-relative lines)", "（代码片段相对行号）")
+            } else {
+                row.text.clone()
+            };
             div()
                 .min_w_full()
                 .flex()
@@ -658,7 +677,7 @@ impl Panel {
                         .min_w_0()
                         .pr_3()
                         .text_color(line_color(&row.text))
-                        .child(row.text.clone()),
+                        .child(shown_text),
                 )
                 .into_any_element()
         })
@@ -670,11 +689,15 @@ impl Panel {
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .child(div().flex_none().flex().items_center().gap_3().p_3().border_b_1().border_color(theme.CODE_BORDER)
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.TEXT).child("Change review"))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.TEXT).child(crate::tr("Change review")))
                     .child(div().truncate().text_size(px(10.)).text_color(theme.TEXT_DIM).child(review.source.clone())))
                 .child(div().id("diff-close").debug_selector(|| "diff-close".into()).px_2().py_1().rounded_md()
                     .text_size(px(11.)).text_color(theme.TEXT_DIM).cursor_pointer().hover(|s| s.bg(theme.QUOTE_BG))
-                    .child(if self.is_change_review() { "Close review · Esc" } else { "Back to chat · Esc" })
+                    .child(if self.is_change_review() {
+                        crate::tr("Close review · Esc")
+                    } else {
+                        crate::tr("Back to chat · Esc")
+                    })
                     .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
                         this.close_diff_review(window, cx); cx.stop_propagation();
@@ -683,7 +706,7 @@ impl Panel {
                 .child(div().debug_selector(|| "diff-file-tree".into()).w(relative(0.25)).min_w(px(160.)).max_w(px(300.))
                     .flex_none().flex().flex_col().m_2().mr_0().rounded_xl().border_1().border_color(theme.CODE_BORDER).bg(theme.CODE_BG).overflow_hidden()
                     .child(div().flex_none().flex().items_center().gap_2().px_3().pt_2().pb_1()
-                        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.TEXT).child("Files"))
+                        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.TEXT).child(crate::tr("Files")))
                         .child(div().text_size(px(11.)).text_color(theme.TEXT_FAINT).child(review.files.len().to_string())))
                     .child(tree)
                     .child(div().flex_none().flex().justify_end().px_3().py_1p5().font_family(mono)
@@ -691,22 +714,26 @@ impl Panel {
                 .child(div().min_w_0().flex_1().flex().flex_col()
                     .when(review.rich.is_none(), |el| el.child(div().flex_none().p_3().flex().flex_col().gap_2().border_b_1().border_color(theme.CODE_BORDER)
                         .child(div().debug_selector(|| "diff-selected-path".into()).text_size(px(12.)).font_family(theme.FONT_MONO).text_color(theme.TEXT).child(file.path.clone()))
-                        .when_some(file.previous_path.clone(), |el, path| el.child(div().text_size(px(10.)).text_color(theme.TEXT_DIM).child(format!("Previously {path}"))))
+                        .when_some(file.previous_path.clone(), |el, path| el.child(div().text_size(px(10.)).text_color(theme.TEXT_DIM).child(if jcode_desktop_i18n::is_zh() {
+                            format!("原路径 {path}")
+                        } else {
+                            format!("Previously {path}")
+                        })))
                         .child(div().flex().items_center().gap_3().text_size(px(11.))
-                            .child(div().text_color(theme.TEXT_DIM).child(file.kind.clone())).child(counts(file))
+                            .child(div().text_color(theme.TEXT_DIM).child(display_file_kind(&file.kind))).child(counts(file))
                             .child(div().id("diff-copy")
-                                        .debug_selector(|| "diff-copy".into()).ml_auto().cursor_pointer().text_color(theme.ACCENT).child("Copy diff")
+                                        .debug_selector(|| "diff-copy".into()).ml_auto().cursor_pointer().text_color(theme.ACCENT).child(crate::tr("Copy diff"))
                                 .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())); cx.stop_propagation();
                                 })))))
                     .child(div().flex_1().min_h_0().relative().bg(theme.CODE_BG)
                         .when(review.rich.is_none(), |el| el
                             .when(review.rows.is_empty(), |el| el.child(div().p_4().text_size(px(12.)).text_color(theme.TEXT_DIM)
-                                .child("No line content supplied by this tool.")))
+                                .child(crate::tr("No line content supplied by this tool."))))
                             .child(diff_list).child(crate::scrollbar::vertical_list(&review.scroll, "diff-scrollbar")))
                         .when_some(review.rich.as_ref(), |el, rich| el.child(rich.render())))
                     .child(div().flex_none().px_3().py_2().text_size(px(10.)).text_color(theme.TEXT_FAINT)
-                        .child("Recorded tool change, not a live working-tree diff."))))
+                        .child(crate::tr("Recorded tool change, not a live working-tree diff.")))))
             .into_any_element())
     }
 }

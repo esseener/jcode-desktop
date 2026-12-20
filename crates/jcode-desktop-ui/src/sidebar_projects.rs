@@ -110,20 +110,21 @@ impl State {
                 Some(dir) => format!("{host} · {}", path_label(dir)),
                 None => host.clone(),
             };
-            return (
-                Project {
-                    key: format!("ssh://{host}{}", directory.unwrap_or_default()),
-                    label,
-                    location: sidebar_session_directory(session),
-                },
-                None,
-            );
+            let mut project = Project {
+                key: format!("ssh://{host}{}", directory.unwrap_or_default()),
+                label,
+                location: sidebar_session_directory(session),
+            };
+            if let Some(alias) = crate::config::project_alias(&project.key) {
+                project.label = alias;
+            }
+            return (project, None);
         }
         let Some(directory) = directory else {
             return (
                 Project {
                     key: OTHER.into(),
-                    label: "No directory".into(),
+                    label: crate::tr("No directory").into(),
                     location: None,
                 },
                 None,
@@ -139,15 +140,36 @@ impl State {
             // A linked worktree lives outside the main checkout.
             Err(_) => sidebar_session_directory(session),
         };
-        (
-            Project {
-                label: path_label(&root_text),
-                location: Some(compact_working_dir(&root_text)),
-                key: root_text,
-            },
-            subdirectory,
-        )
+        let mut project = Project {
+            label: path_label(&root_text),
+            location: Some(compact_working_dir(&root_text)),
+            key: root_text,
+        };
+        if let Some(alias) = crate::config::project_alias(&project.key) {
+            project.label = alias;
+        }
+        (project, subdirectory)
     }
+}
+
+/// An explicit folder open always brings a previously hidden project back.
+pub(super) fn unhide_directory_project(directory: &str) {
+    let directory = directory.trim();
+    if directory.is_empty() {
+        return;
+    }
+    let _ = crate::config::unhide_project(directory);
+    if let Some(root) = git_root(Path::new(directory)) {
+        let _ = crate::config::unhide_project(&root.to_string_lossy());
+    }
+}
+
+/// Inline editor for a project's sidebar display label.
+pub(super) struct ProjectRenameEditor {
+    key: String,
+    default_label: String,
+    input: Entity<PromptInput>,
+    error: Option<String>,
 }
 
 fn path_label(path: &str) -> String {
@@ -202,7 +224,14 @@ pub(super) fn probe_checkout(directory: &Path) -> Option<Checkout> {
                     .unwrap_or(reference)
                     .to_owned()
             }
-            None => format!("detached {}", head.chars().take(8).collect::<String>()),
+            None => {
+                let commit = head.chars().take(8).collect::<String>();
+                if jcode_desktop_i18n::is_zh() {
+                    format!("分离头指针 {commit}")
+                } else {
+                    format!("detached {commit}")
+                }
+            }
         };
         return Some(Checkout {
             path: ancestor.to_string_lossy().into_owned(),
@@ -235,13 +264,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = Theme::global();
-        let tooltip = format!(
-            "{} {} · {} session{}",
-            if collapsed { "Expand" } else { "Collapse" },
-            project.location.as_deref().unwrap_or(&project.label),
-            count,
-            if count == 1 { "" } else { "s" },
-        );
+        let tooltip = if jcode_desktop_i18n::is_zh() {
+            format!(
+                "{} {} · {} 个会话",
+                if collapsed { "展开" } else { "收起" },
+                project.location.as_deref().unwrap_or(&project.label),
+                count,
+            )
+        } else {
+            format!(
+                "{} {} · {} session{}",
+                if collapsed { "Expand" } else { "Collapse" },
+                project.location.as_deref().unwrap_or(&project.label),
+                count,
+                if count == 1 { "" } else { "s" },
+            )
+        };
         let key = project.key.clone();
         // Only local directories can host a new thread or worktree from here.
         let local = Path::new(&project.key)
@@ -327,14 +365,14 @@ impl Workspace {
                     .child(count.to_string()),
             )
             // Actions overlay the row end on hover instead of reserving width.
-            .when(git || local.is_some(), |el| {
+            .when(git || local.is_some() || project.key != OTHER, |el| {
                 let mut actions = sidebar_worktrees::hover_actions(group, 24.0);
                 if git {
                     let directory = local.clone().unwrap_or_default();
                     actions = actions.child(
                         sidebar_worktrees::header_action(
                             format!("sidebar-project-worktree-{index}").into(),
-                            "New worktree: start a branch in its own checkout",
+                            crate::tr("New worktree: start a branch in its own checkout"),
                             sidebar_worktrees::icon(sidebar_worktrees::BRANCH_ICON, 11.0),
                             true,
                             group,
@@ -354,7 +392,7 @@ impl Workspace {
                     actions = actions.child(
                         sidebar_worktrees::header_action(
                             format!("sidebar-project-new-{index}").into(),
-                            "New thread in this project",
+                            crate::tr("New thread in this project"),
                             div().child("+").into_any_element(),
                             true,
                             group,
@@ -364,9 +402,63 @@ impl Workspace {
                             cx.listener(move |this, _, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
+                                unhide_directory_project(&directory);
                                 this.sidebar_projects.collapsed.insert(key.clone(), false);
                                 this.focus_pending = true;
                                 this.open_local_draft(Some(directory.clone()), cx);
+                            }),
+                        ),
+                    );
+                }
+                if project.key != OTHER {
+                    let rename_key = project.key.clone();
+                    let current_label = project.label.clone();
+                    let zh = jcode_desktop_i18n::is_zh();
+                    actions = actions.child(
+                        sidebar_worktrees::header_action(
+                            format!("sidebar-project-rename-{index}").into(),
+                            if zh {
+                                "重命名项目显示名"
+                            } else {
+                                "Rename project label"
+                            },
+                            div().child("✎").into_any_element(),
+                            true,
+                            group,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.begin_rename_project(
+                                    rename_key.clone(),
+                                    current_label.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    );
+                    let remove_key = project.key.clone();
+                    actions = actions.child(
+                        sidebar_worktrees::header_action(
+                            format!("sidebar-project-remove-{index}").into(),
+                            if zh {
+                                "从侧栏移除（不删硬盘文件）"
+                            } else {
+                                "Remove from sidebar (keeps files on disk)"
+                            },
+                            div().child("×").into_any_element(),
+                            true,
+                            group,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.remove_sidebar_project(remove_key.clone(), window, cx);
                             }),
                         ),
                     );
@@ -385,20 +477,32 @@ impl Workspace {
     ) -> gpui::AnyElement {
         let theme = Theme::global();
         let group: &'static str = "sidebar-checkout-header";
-        let (label, tooltip) = match checkout {
+        let zh = jcode_desktop_i18n::is_zh();
+        let (label, tooltip): (String, String) = match checkout {
             Some(checkout) => (
                 checkout.branch.clone(),
-                format!(
-                    "{} · {}",
-                    if checkout.linked {
-                        "Worktree"
-                    } else {
-                        "Main checkout"
-                    },
-                    compact_working_dir(&checkout.path)
-                ),
+                if zh {
+                    format!(
+                        "{} · {}",
+                        if checkout.linked { "工作树" } else { "主检出" },
+                        compact_working_dir(&checkout.path)
+                    )
+                } else {
+                    format!(
+                        "{} · {}",
+                        if checkout.linked {
+                            "Worktree"
+                        } else {
+                            "Main checkout"
+                        },
+                        compact_working_dir(&checkout.path)
+                    )
+                },
             ),
-            None => ("Outside Git".into(), "Threads outside any checkout".into()),
+            None => (
+                crate::tr("Outside Git").into(),
+                crate::tr("Threads outside any checkout").into(),
+            ),
         };
         let path = checkout.map(|checkout| checkout.path.clone());
         div()
@@ -446,7 +550,7 @@ impl Workspace {
                         .rounded_full()
                         .bg(theme.TOOL_BG)
                         .text_size(px(9.0))
-                        .child("worktree"),
+                        .child(if zh { "工作树" } else { "worktree" }),
                 )
             })
             .when_some(path, |el, path| {
@@ -454,7 +558,7 @@ impl Workspace {
                     sidebar_worktrees::hover_actions(group, 4.0).child(
                         sidebar_worktrees::header_action(
                             format!("sidebar-checkout-new-{index}").into(),
-                            "New thread on this branch",
+                            crate::tr("New thread on this branch"),
                             div().child("+").into_any_element(),
                             true,
                             group,
@@ -464,6 +568,7 @@ impl Workspace {
                             cx.listener(move |this, _, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
+                                unhide_directory_project(&path);
                                 this.focus_pending = true;
                                 this.open_local_draft(Some(path.clone()), cx);
                             }),
@@ -472,6 +577,262 @@ impl Workspace {
                 )
             })
             .into_any_element()
+    }
+
+    pub(super) fn begin_rename_project(
+        &mut self,
+        key: String,
+        current_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.weak_entity();
+        let cancel = weak.clone();
+        let placeholder = current_label.clone();
+        let initial = current_label.clone();
+        let input = cx.new(|cx| {
+            let mut input = PromptInput::new(cx, placeholder, move |label, _, _, app| {
+                let _ = weak.update(app, |this, cx| this.save_project_alias(&label, cx));
+            })
+            .without_command_completion()
+            .with_on_overlay_cancel(move |app| {
+                let _ = cancel.update(app, |this, cx| this.close_project_rename_editor(cx));
+                true
+            });
+            input.set_content(initial, cx);
+            let mut snapshot = input.snapshot();
+            snapshot.selection_start = 0;
+            snapshot.selection_end = snapshot.content.len();
+            input.restore(snapshot, cx);
+            input
+        });
+        self.focus_pending = false;
+        let focus = input.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+        self.project_rename_editor = Some(ProjectRenameEditor {
+            key,
+            default_label: current_label,
+            input,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn save_project_alias(&mut self, label: &str, cx: &mut Context<Self>) {
+        let Some(editor) = self.project_rename_editor.as_ref() else {
+            return;
+        };
+        let key = editor.key.clone();
+        let default_label = editor.default_label.clone();
+        let trimmed = label.trim().to_owned();
+        if trimmed.chars().any(char::is_control) {
+            if let Some(editor) = self.project_rename_editor.as_mut() {
+                editor.error = Some(
+                    if jcode_desktop_i18n::is_zh() {
+                        "项目名称请使用单行文本。"
+                    } else {
+                        "Use a single line for the project label."
+                    }
+                    .into(),
+                );
+            }
+            cx.notify();
+            return;
+        }
+        if trimmed == default_label {
+            self.close_project_rename_editor(cx);
+            return;
+        }
+        let alias = (!trimmed.is_empty()).then_some(trimmed.as_str());
+        if let Err(error) = crate::config::set_project_alias(&key, alias) {
+            if let Some(editor) = self.project_rename_editor.as_mut() {
+                editor.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
+        self.close_project_rename_editor(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_project_rename_editor(&mut self, cx: &mut Context<Self>) {
+        self.project_rename_editor = None;
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    pub(super) fn render_project_rename_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let editor = self.project_rename_editor.as_ref().unwrap();
+        let zh = jcode_desktop_i18n::is_zh();
+        div()
+            .id("project-rename-overlay")
+            .debug_selector(|| "project-rename-overlay".into())
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.45))
+            .occlude()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_project_rename_editor(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .id("project-rename-dialog")
+                    .debug_selector(|| "project-rename-dialog".into())
+                    .w(px(420.0))
+                    .max_w_full()
+                    .mx_4()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(Theme::global().popover_background())
+                    .border_1()
+                    .border_color(Theme::global().PANEL_BORDER)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .capture_action(cx.listener(|this, _: &crate::input::Submit, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(editor) = &this.project_rename_editor {
+                            let label = editor.input.read(cx).content.to_string();
+                            this.save_project_alias(&label, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .child(if zh { "重命名项目" } else { "Rename project" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(Theme::global().TEXT_DIM)
+                            .child(if zh {
+                                "回车保存 · 留空恢复默认名称 · Esc 取消"
+                            } else {
+                                "Enter to save · Leave blank to restore default · Esc to cancel"
+                            }),
+                    )
+                    .child(editor.input.clone())
+                    .when_some(editor.error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(Theme::global().ERROR)
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("project-rename-cancel")
+                                    .debug_selector(|| "project-rename-cancel".into())
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|el| el.bg(Theme::global().TOOL_BG))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_project_rename_editor(cx)
+                                    }))
+                                    .child(crate::tr("Cancel")),
+                            )
+                            .child(
+                                div()
+                                    .id("project-rename-save")
+                                    .debug_selector(|| "project-rename-save".into())
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(Theme::global().TOOL_BG)
+                                    .text_color(Theme::global().ACCENT)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(editor) = &this.project_rename_editor {
+                                            let label = editor.input.read(cx).content.to_string();
+                                            this.save_project_alias(&label, cx);
+                                        }
+                                    }))
+                                    .child(crate::tr("Save")),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn remove_sidebar_project(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = crate::config::hide_project(&key) {
+            eprintln!("failed to hide project: {err}");
+            return;
+        }
+        let open_sessions: Vec<(String, Option<String>)> = self
+            .slots
+            .iter()
+            .filter(|slot| !slot.closing)
+            .map(|slot| {
+                let panel = slot.panel.read(cx);
+                (panel.session_id.clone(), panel.working_dir.clone())
+            })
+            .collect();
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for (session_id, working_dir) in open_sessions {
+            let mut session = self
+                .sessions
+                .iter()
+                .find(|session| session.session_id == session_id)
+                .cloned()
+                .or_else(|| {
+                    working_dir.as_ref().map(|dir| jcode_sdk::SessionInfo {
+                        user_connected: false,
+                        session_id: session_id.clone(),
+                        working_dir: Some(dir.clone()),
+                        title: None,
+                        status: String::new(),
+                        transcript_bytes: None,
+                        saved: false,
+                        updated_at_ms: None,
+                        last_active_at_ms: None,
+                        archived: false,
+                        archived_at_ms: None,
+                        save_label: None,
+                        parent_session_id: None,
+                        agent_label: None,
+                        swarm_status: None,
+                        edit_stats: None,
+                    })
+                });
+            let Some(session) = session.as_mut() else {
+                continue;
+            };
+            if session.working_dir.is_none() {
+                session.working_dir = working_dir;
+            }
+            let (project, _) = self.sidebar_projects.project(session);
+            if project.key == key && seen.insert(session_id.clone()) {
+                ids.push(session_id);
+            }
+        }
+        if !self.single_panel && !ids.is_empty() {
+            self.close_sidebar_sessions(ids, window, cx);
+        }
+        cx.notify();
     }
 }
 

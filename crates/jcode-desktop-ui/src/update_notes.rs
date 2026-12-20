@@ -118,10 +118,9 @@ fn group(entries: &[Entry], current_version: &str) -> Vec<Group> {
     for entry in entries {
         if groups.is_empty() || entry.version.is_some() {
             groups.push(Group {
-                version: entry
-                    .version
-                    .clone()
-                    .unwrap_or_else(|| format!("v{current_version} · Unreleased")),
+                version: entry.version.clone().unwrap_or_else(|| {
+                    format!("v{current_version} · {}", crate::tr("Unreleased"))
+                }),
                 date: entry.date.clone(),
                 entries: Vec::new(),
             });
@@ -147,29 +146,36 @@ pub(crate) struct Summary {
 }
 
 fn summarize(entries: &[Entry], seen: Seen) -> Summary {
+    let zh = jcode_desktop_i18n::is_zh();
     let (heading, description, count) = match seen {
         Seen::New(0) => (
-            "No new changes in this build".into(),
-            "You’ve already seen these commits. Recent changes are listed below.",
+            crate::tr("No new changes in this build").into(),
+            crate::tr("You’ve already seen these commits. Recent changes are listed below."),
             entries.len(),
         ),
         Seen::New(count) => (
-            format!(
-                "{} new {}",
-                count,
-                if count == 1 { "change" } else { "changes" }
-            ),
-            "Included in this build since your last visit.",
+            if zh {
+                format!("{count} 项新变更")
+            } else {
+                format!(
+                    "{} new {}",
+                    count,
+                    if count == 1 { "change" } else { "changes" }
+                )
+            },
+            crate::tr("Included in this build since your last visit."),
             count,
         ),
         Seen::FirstVisit => (
-            "Latest updates".into(),
-            "A quick look at what’s changed in Jcode Desktop.",
+            crate::tr("Latest updates").into(),
+            crate::tr("A quick look at what’s changed in Jcode Desktop."),
             entries.len(),
         ),
         Seen::OutsideHistory => (
-            "Latest updates".into(),
-            "Your previous build is outside the included history. Showing recent changes.",
+            crate::tr("Latest updates").into(),
+            crate::tr(
+                "Your previous build is outside the included history. Showing recent changes.",
+            ),
             entries.len(),
         ),
     };
@@ -232,12 +238,12 @@ fn overview(raw: &str, current: &str) -> Option<ReleaseOverview> {
     if development {
         target.pre = semver::Prerelease::EMPTY;
         result.notes_version = target.to_string();
-        result.title = format!("Jcode Desktop {target} · Development preview");
-        result.release = format!("{target} · Development preview");
+        result.title = format!("Jcode Desktop {target} · {}", crate::tr("Development preview"));
+        result.release = format!("{target} · {}", crate::tr("Development preview"));
     }
 
     let mut matched = false;
-    let mut label = Some("Highlights");
+    let mut label = Some(crate::tr("Highlights"));
     let mut continuation = false;
     let mut awaiting_headline = true;
     let mut fenced = false;
@@ -277,10 +283,10 @@ fn overview(raw: &str, current: &str) -> Option<ReleaseOverview> {
         }
         if let Some(heading) = line.strip_prefix("#### ") {
             label = match heading.trim().to_ascii_lowercase().as_str() {
-                "themes" => Some("Themes"),
-                "highlights" => Some("Highlights"),
-                "improvements" => Some("Improvements"),
-                "fixes" => Some("Fixes"),
+                "themes" => Some(crate::tr("Themes")),
+                "highlights" => Some(crate::tr("Highlights")),
+                "improvements" => Some(crate::tr("Improvements")),
+                "fixes" => Some(crate::tr("Fixes")),
                 // Do not accidentally present installation or download steps
                 // as release highlights when the document gains new sections.
                 _ => None,

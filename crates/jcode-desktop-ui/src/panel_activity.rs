@@ -27,11 +27,14 @@ pub(super) enum Activity {
 
 impl Activity {
     pub(super) fn from_status_line(status: &str) -> Self {
-        match status {
-            "Thinking" => Self::Thinking,
-            "Responding" => Self::Responding,
-            "Running tools" => Self::RunningTools,
-            _ => Self::Working,
+        if status == "Thinking" || status == crate::tr("Thinking") {
+            Self::Thinking
+        } else if status == "Responding" || status == crate::tr("Responding") {
+            Self::Responding
+        } else if status == "Running tools" || status == crate::tr("Running tools") {
+            Self::RunningTools
+        } else {
+            Self::Working
         }
     }
 

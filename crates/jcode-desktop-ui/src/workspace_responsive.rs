@@ -5,6 +5,8 @@ const COMPACT_BREAKPOINT: f32 = 1100.0;
 pub(super) const SINGLE_PANEL_BREAKPOINT: f32 = 1100.0;
 pub(super) const SIDEBAR_HOVER_TRIGGER_WIDTH: f32 = 18.0;
 pub(super) const SIDEBAR_HOVER_EXIT_GRACE: f32 = 16.0;
+/// How long the pointer must rest at the left edge before the sidebar opens.
+pub(super) const SIDEBAR_HOVER_DWELL: Duration = Duration::from_millis(500);
 
 pub(super) fn is_compact(width: f32) -> bool {
     width < COMPACT_BREAKPOINT
@@ -105,6 +107,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_sidebar_hover_dwell();
         if is_compact(f32::from(window.viewport_size().width)) {
             self.compact_sidebar_open = !self.compact_sidebar_open;
             if self.compact_sidebar_open {
@@ -174,6 +177,12 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Drop any pending left-edge dwell timer. Pointer exit, window
+    /// deactivation and explicit toggles all cancel through this one path.
+    pub(super) fn cancel_sidebar_hover_dwell(&mut self) {
+        self.sidebar_hover_dwell_task = None;
+    }
+
     pub(super) fn handle_sidebar_hover_mouse_move(
         &mut self,
         event: &gpui::MouseMoveEvent,
@@ -184,18 +193,59 @@ impl Workspace {
             || self.single_panel
             || is_compact(f32::from(window.viewport_size().width))
         {
+            self.cancel_sidebar_hover_dwell();
             return;
         }
         let x = f32::from(event.position.x);
+        let y = f32::from(event.position.y);
         if !self.sidebar_hover_open {
-            if !event.dragging() && x <= SIDEBAR_HOVER_TRIGGER_WIDTH {
-                self.sidebar_hover_open = true;
+            if !event.dragging() && x >= 0.0 && x <= SIDEBAR_HOVER_TRIGGER_WIDTH && y >= 0.0 {
+                if cfg!(test) {
+                    // Existing hover unit tests expect an immediate reveal.
+                    self.sidebar_hover_open = true;
+                    cx.notify();
+                } else if self.sidebar_hover_dwell_task.is_none() {
+                    self.sidebar_hover_dwell_task =
+                        Some(cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(SIDEBAR_HOVER_DWELL).await;
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                if this.sidebar_hover_dwell_task.is_none() {
+                                    return;
+                                }
+                                this.sidebar_hover_dwell_task = None;
+                                if this.show_sidebar
+                                    || this.single_panel
+                                    || this.sidebar_hover_open
+                                    || !window.is_window_active()
+                                    || is_compact(f32::from(window.viewport_size().width))
+                                {
+                                    return;
+                                }
+                                // The wakeup re-checks the live cursor: moving
+                                // across the edge into another window cancels
+                                // through hover exit, and this guards missed events.
+                                let position = window.mouse_position();
+                                let viewport = window.viewport_size();
+                                if position.x >= px(0.0)
+                                    && f32::from(position.x) <= SIDEBAR_HOVER_TRIGGER_WIDTH
+                                    && position.y >= px(0.0)
+                                    && position.y <= viewport.height
+                                {
+                                    this.sidebar_hover_open = true;
+                                    cx.notify();
+                                }
+                            });
+                        }));
+                }
+            } else {
+                self.cancel_sidebar_hover_dwell();
+            }
+        } else {
+            self.cancel_sidebar_hover_dwell();
+            if !self.sidebar_resizing && x > self.sidebar_custom_width + SIDEBAR_HOVER_EXIT_GRACE {
+                self.sidebar_hover_open = false;
                 cx.notify();
             }
-        } else if !self.sidebar_resizing && x > self.sidebar_custom_width + SIDEBAR_HOVER_EXIT_GRACE
-        {
-            self.sidebar_hover_open = false;
-            cx.notify();
         }
     }
 

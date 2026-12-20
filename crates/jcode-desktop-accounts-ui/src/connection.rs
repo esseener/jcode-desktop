@@ -20,29 +20,43 @@ pub enum ConnectionStatus {
 impl ConnectionStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Checking => "Checking…",
-            Self::Testing => "Testing…",
-            Self::Connected => "Connected",
-            Self::Unverified => "Untested",
-            Self::Expired => "Expired",
-            Self::Failed => "Needs attention",
-            Self::NotConnected => "Not connected",
-            Self::Unknown => "Status unavailable",
+            Self::Checking => jcode_desktop_i18n::tr("Checking…"),
+            Self::Testing => jcode_desktop_i18n::tr("Testing…"),
+            Self::Connected => jcode_desktop_i18n::tr("Connected"),
+            Self::Unverified => jcode_desktop_i18n::tr("Untested"),
+            Self::Expired => jcode_desktop_i18n::tr("Expired"),
+            Self::Failed => jcode_desktop_i18n::tr("Needs attention"),
+            Self::NotConnected => jcode_desktop_i18n::tr("Not connected"),
+            Self::Unknown => jcode_desktop_i18n::tr("Status unavailable"),
         }
     }
 
     pub fn detail(self) -> &'static str {
         match self {
-            Self::Checking => "Reading account status on this computer.",
-            Self::Testing => "Sending a small live request through this account.",
-            Self::Connected => "A live request through this account succeeded in the last 7 days.",
-            Self::Unverified => {
-                "Credentials are saved, but no live request has been sent in the last 7 days. Press Test to send one."
+            Self::Checking => {
+                jcode_desktop_i18n::tr("Reading account status on this computer.")
             }
-            Self::Expired => "Your sign-in has expired. Connect again to continue.",
-            Self::Failed => "The latest live request failed. Test again or reconnect.",
-            Self::NotConnected => "Connect this account to make its models available.",
-            Self::Unknown => "Could not read account health. Reopen Accounts to try again.",
+            Self::Testing => {
+                jcode_desktop_i18n::tr("Sending a small live request through this account.")
+            }
+            Self::Connected => jcode_desktop_i18n::tr(
+                "A live request through this account succeeded in the last 7 days.",
+            ),
+            Self::Unverified => jcode_desktop_i18n::tr(
+                "Credentials are saved, but no live request has been sent in the last 7 days. Press Test to send one.",
+            ),
+            Self::Expired => {
+                jcode_desktop_i18n::tr("Your sign-in has expired. Connect again to continue.")
+            }
+            Self::Failed => jcode_desktop_i18n::tr(
+                "The latest live request failed. Test again or reconnect.",
+            ),
+            Self::NotConnected => jcode_desktop_i18n::tr(
+                "Connect this account to make its models available.",
+            ),
+            Self::Unknown => jcode_desktop_i18n::tr(
+                "Could not read account health. Reopen Accounts to try again.",
+            ),
         }
     }
 

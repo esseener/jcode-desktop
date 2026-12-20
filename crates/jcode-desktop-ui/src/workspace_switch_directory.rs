@@ -22,17 +22,13 @@ impl Workspace {
         };
         let current = self.slots[index].panel.read(cx).working_dir.clone();
         self.set_active(index, cx);
-        self.open_folder(&OpenFolder, window, cx);
-        self.folder_picker_source = Some(request.source);
         // Start beside the current folder, where sibling repositories live.
-        if let Some(start) = current
+        let start_dir = current
             .as_deref()
             .map(Path::new)
             .and_then(|dir| dir.parent().filter(|parent| parent.is_dir()))
-        {
-            self.folder_picker_dir = Some(start.to_path_buf());
-        }
-        cx.notify();
+            .map(Path::to_path_buf);
+        self.open_folder_for_source(Some(request.source), start_dir, window, cx);
     }
 
     /// Point the panel that opened the browser at `directory`. Returns false

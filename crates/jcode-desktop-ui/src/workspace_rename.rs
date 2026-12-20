@@ -1,9 +1,14 @@
 //! Manual titles use the native SDK operation, never a desktop-only override.
 use super::*;
 
+enum RenameTarget {
+    Panel(Entity<Panel>),
+    SessionId(String),
+}
+
 pub(super) struct Editor {
     // Capture identity, not the active index: navigation may change while editing.
-    target: Entity<Panel>,
+    target: RenameTarget,
     input: Entity<PromptInput>,
     error: Option<String>,
 }
@@ -11,9 +16,9 @@ pub(super) struct Editor {
 fn validated_title(title: &str) -> Result<String, &'static str> {
     let title = title.trim();
     if title.is_empty() {
-        Err("Enter a session title.")
+        Err(crate::tr("Enter a session title."))
     } else if title.chars().any(char::is_control) {
-        Err("Use a single line for the session title.")
+        Err(crate::tr("Use a single line for the session title."))
     } else {
         Ok(title.to_owned())
     }
@@ -53,10 +58,43 @@ impl Workspace {
             target.read(cx).title.as_ref(),
         )
         .to_string();
+        self.open_rename_editor(RenameTarget::Panel(target), title, window, cx);
+    }
+
+    /// Rename any sidebar session row, including closed history entries that
+    /// have no live panel. Open slots keep their entity identity and busy guard.
+    pub(super) fn begin_rename_sidebar_session(
+        &mut self,
+        session_id: String,
+        current_title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = &self.rename_editor {
+            let focus = editor.input.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            return;
+        }
+        let target = self
+            .slots
+            .iter()
+            .find(|slot| !slot.closing && slot.panel.read(cx).session_id == session_id)
+            .map(|slot| RenameTarget::Panel(slot.panel.clone()))
+            .unwrap_or(RenameTarget::SessionId(session_id));
+        self.open_rename_editor(target, current_title, window, cx);
+    }
+
+    fn open_rename_editor(
+        &mut self,
+        target: RenameTarget,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let weak = cx.weak_entity();
         let cancel = weak.clone();
         let input = cx.new(|cx| {
-            let mut input = PromptInput::new(cx, "Session title", move |title, _, _, app| {
+            let mut input = PromptInput::new(cx, crate::tr("Session title"), move |title, _, _, app| {
                 let _ = weak.update(app, |this, cx| this.save_session_title(&title, cx));
             })
             .without_command_completion()
@@ -94,27 +132,43 @@ impl Workspace {
                 return;
             }
         };
-        if !self
-            .slots
-            .iter()
-            .any(|slot| slot.panel == editor.target && !slot.closing)
-        {
-            editor.error = Some("This session has been closed.".into());
-            cx.notify();
-            return;
-        }
-        if editor.target.read(cx).is_busy() {
-            editor.error =
-                Some("Wait for this session to finish working, then save your title.".into());
-            cx.notify();
-            return;
-        }
+        let (session_id, is_open_panel) = match &editor.target {
+            RenameTarget::Panel(panel) => {
+                if !self
+                    .slots
+                    .iter()
+                    .any(|slot| slot.panel == *panel && !slot.closing)
+                {
+                    editor.error = Some(crate::tr("This session has been closed.").into());
+                    cx.notify();
+                    return;
+                }
+                if panel.read(cx).is_busy() {
+                    editor.error = Some(
+                        crate::tr("Wait for this session to finish working, then save your title.")
+                            .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                (panel.read(cx).session_id.clone(), true)
+            }
+            RenameTarget::SessionId(session_id) => (session_id.clone(), false),
+        };
         self.bridge.send(Command::SessionOperation {
-            session_id: editor.target.read(cx).session_id.clone(),
-            operation: harness::SessionOperation::Rename(Some(title)),
+            session_id: session_id.clone(),
+            operation: harness::SessionOperation::Rename(Some(title.clone())),
         });
         // SessionRenamed is authoritative and updates both tabs and history.
         // Transport failures use the existing visible session error path.
+        // History rows have no live tab, so reflect the new title immediately.
+        if !is_open_panel {
+            for session in &mut self.sessions {
+                if session.session_id == session_id {
+                    session.title = Some(title.clone());
+                }
+            }
+        }
         self.close_rename_editor(cx);
     }
 
@@ -152,7 +206,7 @@ impl Workspace {
                     .mx_4()
                     .p_4()
                     .rounded_lg()
-                    .bg(Theme::global().PANEL_BG)
+                    .bg(Theme::global().popover_background())
                     .border_1()
                     .border_color(Theme::global().PANEL_BORDER)
                     .flex()
@@ -167,12 +221,12 @@ impl Workspace {
                             this.save_session_title(&title, cx);
                         }
                     }))
-                    .child(div().text_size(px(16.0)).child("Rename session"))
+                    .child(div().text_size(px(16.0)).child(crate::tr("Rename session")))
                     .child(
                         div()
                             .text_size(px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
-                            .child("Enter to save · Esc to cancel · F2 to rename"),
+                            .child(crate::tr("Enter to save · Esc to cancel · F2 to rename")),
                     )
                     .child(editor.input.clone())
                     .when_some(editor.error.clone(), |el, error| {
@@ -200,7 +254,7 @@ impl Workspace {
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.close_rename_editor(cx)),
                                     )
-                                    .child("Cancel"),
+                                    .child(crate::tr("Cancel")),
                             )
                             .child(
                                 div()
@@ -218,7 +272,7 @@ impl Workspace {
                                             this.save_session_title(&title, cx);
                                         }
                                     }))
-                                    .child("Save"),
+                                    .child(crate::tr("Save")),
                             ),
                     ),
             )

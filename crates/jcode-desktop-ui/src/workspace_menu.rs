@@ -65,7 +65,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_single_panel_settings(window, cx);
                         }))
-                        .child("Back to chat"),
+                        .child(crate::tr("Back to chat")),
                 ),
             )
             .child(div().flex_1().min_h_0().child(self.render_settings(cx)))

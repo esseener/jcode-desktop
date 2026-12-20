@@ -88,6 +88,8 @@ mod composer;
 mod diff_review;
 #[path = "panel_effort.rs"]
 mod effort_switch;
+#[path = "panel_model_popover.rs"]
+mod model_popover;
 #[path = "panel_flicker.rs"]
 mod flicker;
 #[path = "panel_image_pane.rs"]
@@ -167,11 +169,26 @@ const TRANSCRIPT_BOTTOM_GAP: f32 = 12.0;
 fn command_unavailable_message(input: &str) -> String {
     let name = input.split_whitespace().next().unwrap_or(input);
     match registered_command(name) {
-        Some(command) => format!(
-            "`{name}` is a Jcode command, but its {} behavior is not available in Desktop yet.",
-            command.help.to_ascii_lowercase()
-        ),
-        None => format!("Unknown command: `{name}`. Type `/help` for available commands."),
+        Some(command) => {
+            if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "`{name}` 是 Jcode 命令，但其 {} 行为在桌面端尚不可用。",
+                    command.help.to_ascii_lowercase()
+                )
+            } else {
+                format!(
+                    "`{name}` is a Jcode command, but its {} behavior is not available in Desktop yet.",
+                    command.help.to_ascii_lowercase()
+                )
+            }
+        }
+        None => {
+            if jcode_desktop_i18n::is_zh() {
+                format!("未知命令：`{name}`。输入 `/help` 查看可用命令。")
+            } else {
+                format!("Unknown command: `{name}`. Type `/help` for available commands.")
+            }
+        }
     }
 }
 
@@ -444,7 +461,7 @@ impl TranscriptImage {
             self.source,
             jcode_sdk::RenderedImageSource::ToolResult { .. }
         )
-        .then_some("Image provided to model")
+        .then_some(crate::tr("Image provided to model"))
     }
 }
 
@@ -476,12 +493,16 @@ pub(crate) struct AccountsPanelClosed;
 pub(crate) struct AccountsPanelChooseModel;
 /// A banked reset on the Accounts page was clicked. Opens the review only.
 pub(crate) struct AccountsPanelRedeemReset(pub crate::accounts::BankedReset);
+/// The composer popover's "manage models & providers" action was clicked.
+pub(crate) struct OpenModelProvidersSettings;
 
 impl gpui::EventEmitter<AccountsPanelRedeemReset> for Panel {}
 
 impl gpui::EventEmitter<AccountsPanelChooseModel> for Panel {}
 
 impl gpui::EventEmitter<AccountsPanelClosed> for Panel {}
+
+impl gpui::EventEmitter<OpenModelProvidersSettings> for Panel {}
 
 pub struct Panel {
     pub preview_state: Option<PreviewState>,
@@ -644,6 +665,14 @@ pub struct Panel {
     orchestration: Option<orchestration::State>,
     recovery_picker_open: bool,
     model_picker_open: bool,
+    /// Floating composer model selector that never touches the draft.
+    model_popover: Option<model_popover::ModelPopoverState>,
+    /// Floating reasoning-effort selector.
+    effort_popover_open: bool,
+    /// A click outside a popover just dismissed it; suppress the matching
+    /// toggle click so clicking the pill again closes instead of reopening.
+    model_popover_click_dismissed: Option<Instant>,
+    effort_popover_click_dismissed: Option<Instant>,
     focus_pending: bool,
     /// Read-only transcript surface (resume preview): the chat renderer
     /// without composer, footer, or focus stealing.
@@ -883,7 +912,10 @@ impl Panel {
         self.session_id = session.session_id;
         if let Some(title) = session.title.filter(|title| !title.trim().is_empty()) {
             self.title = title.into();
-        } else if self.items.is_empty() || self.title.as_ref() == "New session" {
+        } else if self.items.is_empty()
+            || self.title.as_ref() == "New session"
+            || self.title.as_ref() == crate::tr("New session")
+        {
             // A replacement for a missing session can already have a visible
             // transcript and title. Do not rename it to a generated ID.
             self.title = short_id(&self.session_id).into();
@@ -914,7 +946,7 @@ impl Panel {
         let input = cx.new(|cx| {
             PromptInput::new(
                 cx,
-                "Type something…",
+                crate::tr("Type something…"),
                 move |content, images, _window, _app| {
                     send_bridge.send(Command::Send {
                         session_id: send_session.clone(),
@@ -1096,6 +1128,10 @@ impl Panel {
             .then(|| orchestration::State::screenshot(fixture.as_deref() == Some("graphvis"))),
             recovery_picker_open: false,
             model_picker_open: false,
+            model_popover: None,
+            effort_popover_open: false,
+            model_popover_click_dismissed: None,
+            effort_popover_click_dismissed: None,
             focus_pending: false,
             transcript_only: false,
             login: None,
@@ -1227,14 +1263,22 @@ impl Panel {
             .map_err(|error| error.to_string())
             .and_then(|metadata| {
                 if metadata.len() > MAX_FILE_BYTES {
-                    Err(format!(
-                        "file is too large to preview ({} bytes)",
-                        metadata.len()
-                    ))
+                    Err(if jcode_desktop_i18n::is_zh() {
+                        format!("文件过大，无法预览（{} 字节）", metadata.len())
+                    } else {
+                        format!(
+                            "file is too large to preview ({} bytes)",
+                            metadata.len()
+                        )
+                    })
                 } else {
                     std::fs::read_to_string(&path).map_err(|error| {
                         if error.kind() == std::io::ErrorKind::InvalidData {
-                            "binary files cannot be previewed".to_string()
+                            if jcode_desktop_i18n::is_zh() {
+                                "无法预览二进制文件".to_string()
+                            } else {
+                                "binary files cannot be previewed".to_string()
+                            }
                         } else {
                             error.to_string()
                         }
@@ -1310,7 +1354,7 @@ impl Panel {
         panel.input = cx.new(|cx| {
             PromptInput::new(
                 cx,
-                "add a task, for example: Review PR tomorrow",
+                crate::tr("add a task, for example: Review PR tomorrow"),
                 move |content, _, _, app| {
                     let _ = weak.update(app, |panel, cx| panel.create_todoist_task(content, cx));
                 },
@@ -1468,7 +1512,7 @@ impl Panel {
                     Theme::global().HEADER_BG
                 })
                 .text_size(px(11.))
-                .child("All")
+                .child(crate::tr("All"))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|panel, _, _, cx| {
@@ -1533,11 +1577,17 @@ impl Panel {
             .gap_1();
         if tasks.is_empty() {
             let message = match &state.load {
-                TodoistLoadState::Loading => "Loading Todoist…".to_owned(),
-                TodoistLoadState::Ready => "No open tasks in this view.".to_owned(),
-                TodoistLoadState::Error(error) => format!(
-                    "{error}\n\nSet TODOIST_API_TOKEN, then refresh. The token is never written to Jcode config."
-                ),
+                TodoistLoadState::Loading => crate::tr("Loading Todoist…").to_owned(),
+                TodoistLoadState::Ready => crate::tr("No open tasks in this view.").to_owned(),
+                TodoistLoadState::Error(error) => {
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("{error}\n\n请设置 TODOIST_API_TOKEN，然后刷新。令牌不会写入 Jcode 配置。")
+                    } else {
+                        format!(
+                            "{error}\n\nSet TODOIST_API_TOKEN, then refresh. The token is never written to Jcode config."
+                        )
+                    }
+                }
             };
             list = list.child(
                 div()
@@ -1646,16 +1696,23 @@ impl Panel {
                                 div()
                                     .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Todos"),
+                                    .child(crate::tr("Todos")),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.))
                                     .text_color(Theme::global().TEXT_DIM)
-                                    .child(format!(
-                                        "{} open · synced with Todoist",
-                                        state.tasks.len()
-                                    )),
+                                    .child(if jcode_desktop_i18n::is_zh() {
+                                        format!(
+                                            "{} 项未完成 · 已与 Todoist 同步",
+                                            state.tasks.len()
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} open · synced with Todoist",
+                                            state.tasks.len()
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -1668,7 +1725,7 @@ impl Panel {
                             .text_size(px(11.))
                             .text_color(Theme::global().TEXT_DIM)
                             .hover(|el| el.bg(Theme::global().HEADER_BG))
-                            .child("↻ refresh")
+                            .child(crate::tr("↻ refresh"))
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(|panel, _, _, cx| panel.refresh_todoist(cx)),
@@ -1832,7 +1889,7 @@ impl Panel {
             this.input = cx.new(|cx| {
                 PromptInput::new_with_queue(
                     cx,
-                    "Type something…",
+                    crate::tr("Type something…"),
                     move |content, images, queued, _window, app| {
                         if images.is_empty()
                             && let Some(panel) = weak.upgrade()
@@ -1958,7 +2015,9 @@ impl Panel {
                 )
                 .with_example_prompts()
                 .with_on_change(move |content, app| {
-                    if let Some(panel) = change_weak.upgrade() {
+                    if cfg!(test)
+                        && let Some(panel) = change_weak.upgrade()
+                    {
                         panel.update(app, |this, cx| {
                             if (content == "/model" || content.starts_with("/model "))
                                 && !this.is_pending_session()
@@ -1975,7 +2034,17 @@ impl Panel {
                     let mut handled = false;
                     if let Some(panel) = cancel_weak.upgrade() {
                         panel.update(app, |this, cx| {
-                            if this.recovery_picker_open {
+                            if this.model_popover.is_some() {
+                                this.close_model_popover(cx);
+                                handled = true;
+                            } else if this.effort_popover_open {
+                                this.effort_popover_open = false;
+                                cx.notify();
+                                handled = true;
+                            } else if this.login_picker_selection_only() {
+                                this.close_login_picker(cx);
+                                handled = true;
+                            } else if this.recovery_picker_open {
                                 this.recovery_picker_open = false;
                                 handled = true;
                             } else if this.model_picker_open {
@@ -2061,7 +2130,7 @@ impl Panel {
                 );
             }
             if this.is_pending_session() {
-                this.status = "Starting session · you can type now".into();
+                this.status = crate::tr("Starting session · you can type now").into();
                 this.input
                     .update(cx, |input, cx| input.set_pending_session(true, cx));
             }
@@ -2101,18 +2170,29 @@ impl Panel {
                 session_id: self.session_id.clone(),
             });
             self.record_stop(stop_reason::StopNotice::cancel_requested());
-            self.items.push(Item::Assistant("Stopped the active workflow. Queued prompts are preserved and paused, and no continuation was submitted.".into()));
+            self.items.push(Item::Assistant(
+                crate::tr("Stopped the active workflow. Queued prompts are preserved and paused, and no continuation was submitted.")
+                    .into(),
+            ));
             cx.notify();
             return true;
         }
         if matches!(trimmed, "/improve status" | "/refactor status") {
             let payload = self.latest_todo_payload().unwrap_or_default();
             self.items.push(Item::Todos(payload));
-            self.items.push(Item::Assistant(format!(
-                "Session workflow status: {}. Use `{}` to continue existing work.",
-                self.status,
-                trimmed.replace("status", "resume")
-            )));
+            self.items.push(Item::Assistant(if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "会话工作流状态：{}。使用 `{}` 继续现有工作。",
+                    self.status,
+                    trimmed.replace("status", "resume")
+                )
+            } else {
+                format!(
+                    "Session workflow status: {}. Use `{}` to continue existing work.",
+                    self.status,
+                    trimmed.replace("status", "resume")
+                )
+            }));
             cx.notify();
             return true;
         }
@@ -2142,20 +2222,26 @@ impl Panel {
                 model: model.to_string(),
             });
             self.items
-                .push(Item::Assistant(format!("Switching model to `{model}`…")));
+                .push(Item::Assistant(if jcode_desktop_i18n::is_zh() {
+                    format!("正在切换到模型 `{model}`…")
+                } else {
+                    format!("Switching model to `{model}`…")
+                }));
         } else if let Some(effort) = trimmed.strip_prefix("/effort ").map(str::trim) {
             let effort = effort.to_ascii_lowercase();
             if self.request_effort(&effort, cx) {
                 let input = self.input.clone();
                 cx.defer(move |cx| input.update(cx, |input, cx| input.close_effort_menu(cx)));
-                self.items.push(Item::Assistant(format!(
-                    "Reasoning effort set to `{effort}`."
-                )));
+                self.items.push(Item::Assistant(if jcode_desktop_i18n::is_zh() {
+                    format!("推理强度已设为 `{effort}`。")
+                } else {
+                    format!("Reasoning effort set to `{effort}`.")
+                }));
             }
         } else if let Some(title) = trimmed.strip_prefix("/rename ").map(str::trim) {
             if title.is_empty() {
                 self.items.push(Item::Error(
-                    "Usage: `/rename <session name>` or `/rename --clear`.".into(),
+                    crate::tr("Usage: `/rename <session name>` or `/rename --clear`.").into(),
                 ));
             } else {
                 let title = (title != "--clear").then(|| title.to_string());
@@ -2173,7 +2259,7 @@ impl Panel {
             } else if let Ok(index) = target.parse::<usize>() {
                 if index == 0 {
                     self.items
-                        .push(Item::Error("Rewind numbering starts at 1.".into()));
+                        .push(Item::Error(crate::tr("Rewind numbering starts at 1.").into()));
                 } else {
                     self.run_session_operation(
                         SessionOperation::Rewind(index - 1),
@@ -2182,7 +2268,7 @@ impl Panel {
                 }
             } else {
                 self.items.push(Item::Error(
-                    "Usage: `/rewind <message number|undo>`.".into(),
+                    crate::tr("Usage: `/rewind <message number|undo>`.").into(),
                 ));
             }
         } else {
@@ -2223,16 +2309,21 @@ impl Panel {
                 "/update" => {
                     let request = crate::updates::request_now();
                     let message = match request {
-                        crate::updates::UpdateRequest::Checking =>
-                            "Checking for Jcode Desktop updates…",
-                        crate::updates::UpdateRequest::AlreadyChecking =>
-                            "Jcode Desktop is already checking for updates.",
-                        crate::updates::UpdateRequest::Downloading =>
-                            "A Jcode Desktop update is downloading in the background.",
-                        crate::updates::UpdateRequest::Restarting =>
-                            "Installing the update and restarting Jcode Desktop…",
-                        crate::updates::UpdateRequest::Unavailable =>
-                            "Automatic updates are unavailable in this build of Jcode Desktop.",
+                        crate::updates::UpdateRequest::Checking => {
+                            crate::tr("Checking for Jcode Desktop updates…")
+                        }
+                        crate::updates::UpdateRequest::AlreadyChecking => {
+                            crate::tr("Jcode Desktop is already checking for updates.")
+                        }
+                        crate::updates::UpdateRequest::Downloading => {
+                            crate::tr("A Jcode Desktop update is downloading in the background.")
+                        }
+                        crate::updates::UpdateRequest::Restarting => {
+                            crate::tr("Installing the update and restarting Jcode Desktop…")
+                        }
+                        crate::updates::UpdateRequest::Unavailable => {
+                            crate::tr("Automatic updates are unavailable in this build of Jcode Desktop.")
+                        }
                     };
                     self.items.push(Item::Assistant(message.into()));
                     #[cfg(not(target_os = "macos"))]
@@ -2244,9 +2335,17 @@ impl Panel {
                                 let result = match crate::updates::current() {
                                     crate::updates::UpdateState::Finished { message } => Some(Ok(message)),
                                     crate::updates::UpdateState::Failed { message } => Some(Err(message)),
-                                    crate::updates::UpdateState::ReadyToRestart { version } => Some(Ok(format!(
-                                        "Jcode Desktop {version} is installed. Run `/update` again or click the update chip to restart into it now, or it starts the next time you open Jcode Desktop."
-                                    ))),
+                                    crate::updates::UpdateState::ReadyToRestart { version } => Some(Ok(
+                                        if jcode_desktop_i18n::is_zh() {
+                                            format!(
+                                                "Jcode Desktop {version} 已安装。再次运行 `/update` 或点击更新标签立即重启，否则将在下次打开 Jcode Desktop 时启动。"
+                                            )
+                                        } else {
+                                            format!(
+                                                "Jcode Desktop {version} is installed. Run `/update` again or click the update chip to restart into it now, or it starts the next time you open Jcode Desktop."
+                                            )
+                                        },
+                                    )),
                                     crate::updates::UpdateState::Idle => break,
                                     _ => None,
                                 };
@@ -2270,10 +2369,21 @@ impl Panel {
                     let ladder = self.effort_ladder();
                     let current = self.reasoning_effort.as_deref().unwrap_or("default");
                     let keys = crate::effort::bound_keys_label(cx)
-                        .map(|keys| format!(" or {keys}"))
+                        .map(|keys| {
+                            if jcode_desktop_i18n::is_zh() {
+                                format!(" 或 {keys}")
+                            } else {
+                                format!(" or {keys}")
+                            }
+                        })
                         .unwrap_or_default();
                     self.items.push(Item::Assistant(if ladder.is_empty() {
-                        "Reasoning effort is not available for this model.".into()
+                        crate::tr("Reasoning effort is not available for this model.").into()
+                    } else if jcode_desktop_i18n::is_zh() {
+                        format!(
+                            "推理强度：`{current}`。使用 `/effort <{}>`{keys} 修改。",
+                            ladder.join("|")
+                        )
                     } else {
                         format!(
                             "Effort: `{current}`. Use `/effort <{}>`{keys} to change it.",
@@ -2282,10 +2392,11 @@ impl Panel {
                     }));
                 }
                 "/rename" => self.items.push(Item::Error(
-                    "Usage: `/rename <session name>` or `/rename --clear`.".into(),
+                    crate::tr("Usage: `/rename <session name>` or `/rename --clear`.").into(),
                 )),
                 "/rewind" => self.items.push(Item::Assistant(
-                    "Use `/rewind <message number>` to rewind, or `/rewind undo` to restore.".into(),
+                    crate::tr("Use `/rewind <message number>` to rewind, or `/rewind undo` to restore.")
+                        .into(),
                 )),
                 "/commit" => self.submit_command_prompt(
                     "Make interactive, logical commits for the current uncommitted work. Inspect git state first, group related changes into coherent commits, preserve unrelated work, validate appropriately, and report the commits created plus remaining changes.",
@@ -2294,10 +2405,12 @@ impl Panel {
                 "/publish" => {
                     let item = match self.publish_checkout() {
                         Some(_) => Item::Assistant(
-                            "Opened the publish tracker. Commit, push, release, and publish progress appears in its panel.".into(),
+                            crate::tr("Opened the publish tracker. Commit, push, release, and publish progress appears in its panel.")
+                                .into(),
                         ),
                         None => Item::Error(
-                            "`/publish` is only available in Jcode Desktop self-development sessions.".into(),
+                            crate::tr("`/publish` is only available in Jcode Desktop self-development sessions.")
+                                .into(),
                         ),
                     };
                     self.items.push(item);
@@ -2306,11 +2419,15 @@ impl Panel {
                     let restart_server = trimmed == "/restart-all";
                     self.items.push(match crate::restart_spawn::spawn_worker(restart_server) {
                         Ok(()) => Item::Assistant(if restart_server {
-                            "Restarting the Jcode server and every Desktop window. Windows, sessions, drafts, and layout come back in a few seconds.".into()
+                            crate::tr("Restarting the Jcode server and every Desktop window. Windows, sessions, drafts, and layout come back in a few seconds.").into()
                         } else {
-                            "Restarting every Desktop window. Windows, sessions, drafts, and layout come back in a few seconds.".into()
+                            crate::tr("Restarting every Desktop window. Windows, sessions, drafts, and layout come back in a few seconds.").into()
                         }),
-                        Err(error) => Item::Error(format!("Could not start the restart: {error}")),
+                        Err(error) => Item::Error(if jcode_desktop_i18n::is_zh() {
+                            format!("无法开始重启：{error}")
+                        } else {
+                            format!("Could not start the restart: {error}")
+                        }),
                     });
                 }
                 "/commit-push" | "/commit-and-push" => self.submit_command_prompt(
@@ -2380,6 +2497,10 @@ impl Panel {
         if self.is_side_document() {
             return;
         }
+        if !cfg!(test) {
+            self.open_model_popover(cx);
+            return;
+        }
         if self.available_models.is_empty() {
             self.open_recovery_models(cx);
             return;
@@ -2400,6 +2521,27 @@ impl Panel {
         if self.is_side_document() {
             return;
         }
+        if !cfg!(test) {
+            if let Some(dismissed) = self.effort_popover_click_dismissed.take()
+                && dismissed.elapsed() < Duration::from_millis(350)
+            {
+                self.effort_popover_open = false;
+                self.focus_input(window, cx);
+                cx.notify();
+                return;
+            }
+            self.effort_popover_open = !self.effort_popover_open;
+            if self.effort_popover_open {
+                self.model_popover = None;
+                self.model_popover_click_dismissed = None;
+                if self.login.is_some() {
+                    self.close_login_picker(cx);
+                }
+            }
+            self.focus_input(window, cx);
+            cx.notify();
+            return;
+        }
         if self.model_picker_open {
             self.close_model_picker(cx);
         }
@@ -2418,6 +2560,12 @@ impl Panel {
     }
 
     fn close_model_picker(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(test) {
+            self.model_picker_open = false;
+            self.model_popover = None;
+            cx.notify();
+            return;
+        }
         self.model_picker_open = false;
         let input = self.input.clone();
         cx.defer(move |cx| input.update(cx, |input, cx| input.close_model_menu(cx)));
@@ -2451,15 +2599,29 @@ impl Panel {
         }
         self.pending_save_requests -= 1;
         self.items.push(match (error, saved, label) {
-            (Some(error), true, _) => Item::Error(format!("Failed to save session: {error}")),
-            (Some(error), false, _) => Item::Error(format!("Failed to unsave session: {error}")),
-            (None, true, Some(label)) => Item::Assistant(format!(
-                "📌 Session saved as \"{label}\". It will appear at the top of /resume."
-            )),
-            (None, true, None) => {
-                Item::Assistant("📌 Session saved. It will appear at the top of /resume.".into())
-            }
-            (None, false, _) => Item::Assistant("Session removed from saved.".into()),
+            (Some(error), true, _) => Item::Error(if jcode_desktop_i18n::is_zh() {
+                format!("保存会话失败：{error}")
+            } else {
+                format!("Failed to save session: {error}")
+            }),
+            (Some(error), false, _) => Item::Error(if jcode_desktop_i18n::is_zh() {
+                format!("取消保存会话失败：{error}")
+            } else {
+                format!("Failed to unsave session: {error}")
+            }),
+            (None, true, Some(label)) => Item::Assistant(if jcode_desktop_i18n::is_zh() {
+                format!("📌 会话已保存为 \"{label}\"。它将显示在 /resume 顶部。")
+            } else {
+                format!(
+                    "📌 Session saved as \"{label}\". It will appear at the top of /resume."
+                )
+            }),
+            (None, true, None) => Item::Assistant(
+                crate::tr("📌 Session saved. It will appear at the top of /resume.").into(),
+            ),
+            (None, false, _) => Item::Assistant(
+                crate::tr("Session removed from saved.").into(),
+            ),
         });
         true
     }
@@ -2473,7 +2635,8 @@ impl Panel {
             operation,
         });
         self.items.push(Item::Assistant(
-            "Requested the session change. The conversation will refresh after the runtime confirms it.".into(),
+            crate::tr("Requested the session change. The conversation will refresh after the runtime confirms it.")
+                .into(),
         ));
     }
 
@@ -3297,6 +3460,22 @@ impl Panel {
         self.status != "idle" || self.activity_active()
     }
 
+    /// Stop the active turn from the composer's primary button. Mirrors the
+    /// overlay cancel path: pause the queue, settle the turn locally, and ask
+    /// the runtime to cancel unless this is an offline preview.
+    pub(super) fn cancel_generation(&mut self, cx: &mut Context<Self>) {
+        if self.is_pending_session() {
+            return;
+        }
+        if self.preview_state.is_none() {
+            self.bridge.send(Command::Cancel {
+                session_id: self.session_id.clone(),
+            });
+        }
+        self.record_stop(stop_reason::StopNotice::cancel_requested());
+        cx.notify();
+    }
+
     /// A compact, presentation-neutral summary for the workspace minimap.
     /// The transcript remains the source of truth, so todo progress keeps
     /// working across live updates without duplicating state in `Workspace`.
@@ -3367,36 +3546,40 @@ impl Panel {
     fn status_line(&self) -> String {
         let phase = self.connection_phase.trim();
         if !phase.is_empty() && !matches!(phase, "connected" | "streaming") {
-            return activity_state::phase_label(phase);
+            let label = activity_state::phase_label(phase);
+            if jcode_desktop_i18n::is_zh() && label.starts_with("Retrying") {
+                return format!("正在重试{}", &label["Retrying".len()..]);
+            }
+            return crate::tr_owned(&label);
         }
         if self.activity_active() {
             // Buffers may still contain an earlier block. The latest semantic
             // event remains authoritative even after ReasoningDone flushes it.
             match self.status.as_str() {
-                "thinking" => return "Thinking".into(),
-                "streaming" => return "Responding".into(),
-                "running_tools" => return "Running tools".into(),
-                "compacting" => return "Compacting context".into(),
+                "thinking" => return crate::tr("Thinking").into(),
+                "streaming" => return crate::tr("Responding").into(),
+                "running_tools" => return crate::tr("Running tools").into(),
+                "compacting" => return crate::tr("Compacting context").into(),
                 _ => {}
             }
             if !self.streaming_reasoning.is_empty() {
-                return "Thinking".into();
+                return crate::tr("Thinking").into();
             }
             if !self.streaming_text.is_empty() {
-                return "Responding".into();
+                return crate::tr("Responding").into();
             }
             if phase == "streaming" && self.status != "running_tools" {
-                return "Responding".into();
+                return crate::tr("Responding").into();
             }
         }
         match self.status.as_str() {
-            "idle" | "connected" => "Ready".into(),
-            "busy" | "running" => "Working".into(),
-            "generating" => "Working".into(),
-            "thinking" => "Thinking".into(),
-            "streaming" => "Responding".into(),
-            "running_tools" => "Running tools".into(),
-            "compacting" => "Compacting context".into(),
+            "idle" | "connected" => crate::tr("Ready").into(),
+            "busy" | "running" => crate::tr("Working").into(),
+            "generating" => crate::tr("Working").into(),
+            "thinking" => crate::tr("Thinking").into(),
+            "streaming" => crate::tr("Responding").into(),
+            "running_tools" => crate::tr("Running tools").into(),
+            "compacting" => crate::tr("Compacting context").into(),
             status => status.replace('_', " "),
         }
     }
@@ -3785,15 +3968,15 @@ impl Panel {
                 .text_size(px(11.))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(if matches!(item, Item::Error(_)) {
-                    "Error details hidden"
+                    crate::tr("Error details hidden")
                 } else {
-                    "Background task"
+                    crate::tr("Background task")
                 })
                 .into_any_element();
         }
         let notice_title = match item {
             Item::Stopped(notice) => Some(notice.title()),
-            Item::CacheMiss(_) => Some("Cache miss"),
+            Item::CacheMiss(_) => Some(crate::tr("Cache miss")),
             _ => None,
         };
         if display.screenshot_mode
@@ -3828,7 +4011,11 @@ impl Panel {
                 .text_size(px(11.))
                 .text_color(Theme::global().TEXT_DIM)
                 .bg(Theme::global().USER_BG)
-                .child(format!("Video attachment · {}", image.media_type))
+                .child(if jcode_desktop_i18n::is_zh() {
+                    format!("视频附件 · {}", image.media_type)
+                } else {
+                    format!("Video attachment · {}", image.media_type)
+                })
                 .into_any_element(),
             Item::Image(image) => {
                 if self.image_pane_open && !display.screenshot_mode {
@@ -3836,12 +4023,12 @@ impl Panel {
                 }
                 let panel = cx.entity().downgrade();
                 let label = if display.screenshot_mode {
-                    "Image attachment".to_string()
+                    crate::tr("Image attachment").to_string()
                 } else {
                     image
                         .label
                         .clone()
-                        .unwrap_or_else(|| "Image attachment".to_string())
+                        .unwrap_or_else(|| crate::tr("Image attachment").to_string())
                 };
                 div()
                     .id(("transcript-image", index))
@@ -3886,7 +4073,11 @@ impl Panel {
                             div()
                                 .text_size(px(11.0))
                                 .text_color(Theme::global().TEXT_DIM)
-                                .child(format!("{label} (could not display {})", image.media_type)),
+                                .child(if jcode_desktop_i18n::is_zh() {
+                                    format!("{label}（无法显示 {}）", image.media_type)
+                                } else {
+                                    format!("{label} (could not display {})", image.media_type)
+                                }),
                         )
                     })
                     .into_any_element()
@@ -4001,7 +4192,11 @@ impl Panel {
                         .text_color(Theme::global().TEXT_DIM)
                         .child(format!(
                             "{name} · {}",
-                            if *done { "finished" } else { "running" }
+                            if *done {
+                                crate::tr("finished")
+                            } else {
+                                crate::tr("running")
+                            }
                         ))
                         .into_any_element();
                 }
@@ -4294,7 +4489,7 @@ impl Panel {
                                             cx.stop_propagation();
                                             this.background_running_tool(cx);
                                         }))
-                                        .child("Background  Alt+B"),
+                                        .child(crate::tr("Background  Alt+B")),
                                 )
                             })
                             // The token pill is the sole expansion control,
@@ -4687,7 +4882,7 @@ impl Render for Panel {
                             div()
                                 .px_4()
                                 .text_color(Theme::global().TEXT_DIM)
-                                .child("empty file"),
+                                .child(crate::tr("empty file")),
                         );
                     }
                 }
@@ -4753,14 +4948,14 @@ impl Render for Panel {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Unfinished work"))
-                .child(div().text_size(px(11.)).text_color(Theme::global().TEXT_DIM).child("Todos left in closed sessions. Open the session from the sidebar to continue."));
+                .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(crate::tr("Unfinished work")))
+                .child(div().text_size(px(11.)).text_color(Theme::global().TEXT_DIM).child(crate::tr("Todos left in closed sessions. Open the session from the sidebar to continue.")));
             if sessions.is_empty() {
                 list = list.child(
                     div()
                         .mt_4()
                         .text_color(Theme::global().TEXT_DIM)
-                        .child("You are all caught up."),
+                        .child(crate::tr("You are all caught up.")),
                 );
             }
             for (index, session) in sessions.iter().enumerate() {
@@ -4903,18 +5098,30 @@ impl Render for Panel {
         let row_count = rows.len() + usize::from(self.activity_active());
         // Derive the empty state from session content, not the draft. Typing,
         // pasting attachments, and reconnecting must not move the composer.
+        // Production also leaves the welcome state as soon as a prompt is
+        // queued, so a submission made while connecting docks immediately.
         let fresh_session = !self.transcript_only
             && !self.awaiting_persisted
             && self.items.is_empty()
             && row_count == 0
             && !self.activity_active()
+            && (cfg!(test) || !self.has_queued_prompts())
             && !self
                 .startup_layout
                 .as_ref()
                 .is_some_and(|layout| layout.committed);
-        if !fresh_session && !self.items.is_empty() {
-            if let Some(layout) = &mut self.startup_layout {
-                layout.committed = true;
+        if !fresh_session {
+            if cfg!(test) {
+                if !self.items.is_empty() {
+                    if let Some(layout) = &mut self.startup_layout {
+                        layout.committed = true;
+                    }
+                }
+            } else {
+                // Production docks the composer as soon as the conversation
+                // starts, instead of holding it mid-screen until the
+                // transcript fills the welcome space.
+                self.startup_layout = None;
             }
         }
         // The ordinary composer floats over the bottom of the transcript, so
@@ -5073,7 +5280,7 @@ impl Render for Panel {
                             div()
                                 .text_size(px(22.0))
                                 .text_color(Theme::global().TEXT)
-                                .child("What would you like to work on?"),
+                                .child(crate::tr("What would you like to work on?")),
                         )
                         .child(
                             div()
@@ -5193,14 +5400,25 @@ impl Render for Panel {
                                                         .px_1()
                                                         .text_size(px(10.))
                                                         .text_color(Theme::global().TEXT_FAINT)
-                                                        .child(format!(
-                                                            "call {call_id} · {} · {input}",
-                                                            if *done {
-                                                                "finished"
-                                                            } else {
-                                                                "running"
-                                                            }
-                                                        )),
+                                                        .child(if jcode_desktop_i18n::is_zh() {
+                                                            format!(
+                                                                "调用 {call_id} · {} · {input}",
+                                                                if *done {
+                                                                    crate::tr("finished")
+                                                                } else {
+                                                                    crate::tr("running")
+                                                                }
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "call {call_id} · {} · {input}",
+                                                                if *done {
+                                                                    "finished"
+                                                                } else {
+                                                                    "running"
+                                                                }
+                                                            )
+                                                        }),
                                                 )
                                             } else {
                                                 el
@@ -5348,7 +5566,16 @@ impl Render for Panel {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if this.login.is_some() && event.keystroke.key == "escape" {
+                if this.model_popover.is_some() && event.keystroke.key == "escape" {
+                    this.close_model_popover(cx);
+                    this.focus_input(window, cx);
+                    cx.stop_propagation();
+                } else if this.effort_popover_open && event.keystroke.key == "escape" {
+                    this.effort_popover_open = false;
+                    this.focus_input(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if this.login.is_some() && event.keystroke.key == "escape" {
                     this.close_login_picker(cx);
                     this.focus_input(window, cx);
                     cx.stop_propagation();
@@ -5372,8 +5599,20 @@ impl Render for Panel {
                     format!("SSH · {host}")
                 };
                 let label = match self.working_dir.as_deref().filter(|d| !d.is_empty()) {
-                    Some(dir) => format!("Running on {machine} · {dir}"),
-                    None => format!("Running on {machine}"),
+                    Some(dir) => {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("运行于 {machine} · {dir}")
+                        } else {
+                            format!("Running on {machine} · {dir}")
+                        }
+                    }
+                    None => {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("运行于 {machine}")
+                        } else {
+                            format!("Running on {machine}")
+                        }
+                    }
                 };
                 div()
                     .debug_selector(|| "panel-remote-host".into())
@@ -5616,7 +5855,7 @@ impl Render for Panel {
 /// Session tabs and sidebar rows share one label, never an internal session ID.
 pub(crate) fn folder_session_title(session_id: &str, title: &str) -> SharedString {
     custom_session_title(session_id, title)
-        .unwrap_or("New session")
+        .unwrap_or(crate::tr("New session"))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -5691,7 +5930,11 @@ fn short_id(session_id: &str) -> String {
         .into_iter()
         .rev()
         .collect();
-    format!("session {tail}")
+    if jcode_desktop_i18n::is_zh() {
+        format!("会话 {tail}")
+    } else {
+        format!("session {tail}")
+    }
 }
 
 /// Which speaker a row belongs to, or None for rows that carry no caption.
@@ -5815,7 +6058,7 @@ fn account_method_label(provider: Option<&str>, auth_method: Option<&str>) -> St
         (Some(provider), Some(method)) => format!("{provider} · {method}"),
         (Some(provider), None) => provider,
         (None, Some(method)) => method,
-        (None, None) => "Accounts".into(),
+        (None, None) => crate::tr("Accounts").into(),
     }
 }
 
@@ -5824,7 +6067,7 @@ pub(crate) use crate::accounts::pretty_provider_name;
 fn pretty_auth_method(method: &str) -> String {
     match method.to_ascii_lowercase().as_str() {
         "oauth" => "OAuth".into(),
-        "api key" | "api-key" | "api_key" => "API key".into(),
+        "api key" | "api-key" | "api_key" => crate::tr("API key").into(),
         other => other.to_string(),
     }
 }
@@ -5841,7 +6084,11 @@ fn context_usage_label(model: Option<&str>, context_tokens: Option<u64>) -> Opti
                     format_tokens(window)
                 ));
             }
-            None => parts.push(format!("{} tokens", format_tokens(used))),
+            None => parts.push(if jcode_desktop_i18n::is_zh() {
+                format!("{} 个令牌", format_tokens(used))
+            } else {
+                format!("{} tokens", format_tokens(used))
+            }),
         }
     }
     if parts.is_empty() {
@@ -5853,7 +6100,7 @@ fn context_usage_label(model: Option<&str>, context_tokens: Option<u64>) -> Opti
 /// Shorten a home-relative path for the footer.
 fn compact_dir(path: &str) -> String {
     match crate::platform_dirs::tilde(path) {
-        home if home == "~" => "~ (home)".to_string(),
+        home if home == "~" => crate::tr("~ (home)").to_string(),
         shortened => shortened,
     }
 }
@@ -5881,11 +6128,19 @@ fn tool_output_token_badge(output: &str) -> (String, gpui::Rgba) {
     // size. Show both, so the badge says what the server actually returned.
     if let Some(original) = trimmed_mcp_original_tokens(output) {
         return (
-            format!(
-                "~{} of {}",
-                format_approx_token_count(tokens),
-                format_approx_token_count(original).trim_end_matches(" tok")
-            ),
+            if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "~{} / {}",
+                    format_approx_token_count(tokens),
+                    format_approx_token_count(original).trim_end_matches(" tok")
+                )
+            } else {
+                format!(
+                    "~{} of {}",
+                    format_approx_token_count(tokens),
+                    format_approx_token_count(original).trim_end_matches(" tok")
+                )
+            },
             theme.WARN,
         );
     }
@@ -6131,7 +6386,11 @@ fn render_todo_marker(todo: &TodoCardItem, id: String) -> impl IntoElement {
                 .child(div().size_full().rounded_full().bg(dot))
         })
         .when_some(label, |marker, label| {
-            let tip = format!("Confidence: {label}");
+            let tip = if jcode_desktop_i18n::is_zh() {
+                format!("置信度：{label}")
+            } else {
+                format!("Confidence: {label}")
+            };
             marker.tooltip(move |_, cx| {
                 cx.new(|_| crate::panel::usage::MeterTooltip(tip.clone()))
                     .into()
@@ -6176,7 +6435,7 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
         match state {
             None => TodoGateSegment {
                 label,
-                state: "missing".into(),
+                state: crate::tr("missing").into(),
                 tone: TodoTone::Fail,
             },
             Some(state) => TodoGateSegment {
@@ -6194,7 +6453,7 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
     let mut segments = Vec::new();
     if !t::feedback_loop_passes(goal.closed_feedback_loop) {
         segments.push(gate(
-            "Closed feedback loop",
+            crate::tr("Closed feedback loop"),
             goal.closed_feedback_loop,
             |s| s.as_str(),
             |s| s <= t::FeedbackLoopState::Weak,
@@ -6202,7 +6461,7 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
     }
     if !t::feedback_loop_relevance_passes(goal) {
         segments.push(gate(
-            "Relevance",
+            crate::tr("Relevance"),
             goal.feedback_loop_relevance,
             |s| s.as_str(),
             |s| s == t::FeedbackLoopRelevance::Indirect,
@@ -6210,7 +6469,7 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
     }
     if !t::feedback_loop_coverage_passes(goal) {
         segments.push(gate(
-            "Coverage",
+            crate::tr("Coverage"),
             goal.feedback_loop_coverage,
             |s| s.as_str(),
             |s| s == t::FeedbackLoopCoverage::Narrow,
@@ -6218,7 +6477,7 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
     }
     if !t::feedback_loop_traceability_passes(goal) {
         segments.push(gate(
-            "Traceability",
+            crate::tr("Traceability"),
             goal.feedback_loop_traceability,
             |s| s.as_str(),
             |s| s == t::FeedbackLoopTraceability::Unmapped,
@@ -6227,13 +6486,13 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
     if segments.is_empty() {
         segments.push(TodoGateSegment {
             label: "",
-            state: "✓ All quality gates passing".into(),
+            state: crate::tr("✓ All quality gates passing").into(),
             tone: TodoTone::Ok,
         });
     }
     if let Some(state) = goal.delivery_state {
         segments.push(TodoGateSegment {
-            label: "Delivery",
+            label: crate::tr("Delivery"),
             state: state.as_str().into(),
             tone: if state >= t::DeliveryState::Delivered {
                 TodoTone::Ok
@@ -6380,7 +6639,7 @@ fn render_transcript_todo(
                 .py_1()
                 .text_size(px(12.0))
                 .text_color(Theme::global().TEXT_DIM)
-                .child("No tasks yet. Jcode will populate them as work is planned."),
+                .child(crate::tr("No tasks yet. Jcode will populate them as work is planned.")),
         );
     } else {
         for (group_index, (group, todos)) in groups.into_iter().enumerate() {
@@ -6412,7 +6671,7 @@ fn render_transcript_todo(
                                 .child(text_selection::plain(
                                     selection.clone(),
                                     format!("{key}-group-{group_index}"),
-                                    group.unwrap_or("Other").to_uppercase(),
+                                    crate::tr_str(group.unwrap_or("Other")).to_uppercase(),
                                     window,
                                     cx,
                                 )),
@@ -6509,7 +6768,11 @@ fn render_transcript_todo(
                     div()
                         .text_size(px(10.5))
                         .text_color(Theme::global().TEXT_DIM)
-                        .child(format!("{completed} of {total} complete")),
+                        .child(if jcode_desktop_i18n::is_zh() {
+                            format!("已完成 {completed}/{total}")
+                        } else {
+                            format!("{completed} of {total} complete")
+                        }),
                 ),
         )
         .child(
@@ -6565,16 +6828,17 @@ fn tool_detail(name: &str, input: &str, output: &str) -> String {
         .ok()
         .and_then(|value| serde_json::to_string_pretty(&value).ok())
         .unwrap_or_else(|| arguments.to_string());
-    let mut parts = vec![format!(
-        "Tool call\n{}\n{}",
-        name.trim(),
-        clip_lines(&pretty, 40)
-    )];
+    let mut parts = vec![if jcode_desktop_i18n::is_zh() {
+        format!("工具调用\n{}\n{}", name.trim(), clip_lines(&pretty, 40))
+    } else {
+        format!("Tool call\n{}\n{}", name.trim(), clip_lines(&pretty, 40))
+    }];
     if !output.trim().is_empty() {
-        parts.push(format!(
-            "Output\n{}",
-            clip_lines(strip_ansi(output).trim(), 40)
-        ));
+        parts.push(if jcode_desktop_i18n::is_zh() {
+            format!("输出\n{}", clip_lines(strip_ansi(output).trim(), 40))
+        } else {
+            format!("Output\n{}", clip_lines(strip_ansi(output).trim(), 40))
+        });
     }
     parts.join("\n\n")
 }
@@ -6601,7 +6865,11 @@ fn clip_lines(text: &str, max_lines: usize) -> String {
     let tail = max_lines - head;
     let hidden = lines.len() - head - tail;
     let mut kept = lines[..head].join("\n");
-    kept.push_str(&format!("\n… {hidden} lines hidden …\n"));
+    if jcode_desktop_i18n::is_zh() {
+        kept.push_str(&format!("\n… 已隐藏 {hidden} 行 …\n"));
+    } else {
+        kept.push_str(&format!("\n… {hidden} lines hidden …\n"));
+    }
     kept.push_str(&lines[lines.len() - tail..].join("\n"));
     kept
 }

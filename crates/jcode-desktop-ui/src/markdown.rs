@@ -1463,7 +1463,7 @@ fn code_block_with_selection(
                     .text_color(Theme::global().TEXT_DIM)
                     .font_family(Theme::global().FONT_MONO)
                     .child(if lang.is_empty() {
-                        "code".to_string()
+                        crate::tr("code").to_string()
                     } else {
                         lang.to_ascii_lowercase()
                     })
@@ -1473,10 +1473,14 @@ fn code_block_with_selection(
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(format!(
-                                "{line_count} line{}",
-                                if line_count == 1 { "" } else { "s" }
-                            ))
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("{line_count} 行")
+                            } else {
+                                format!(
+                                    "{line_count} line{}",
+                                    if line_count == 1 { "" } else { "s" }
+                                )
+                            })
                             .child(
                                 div()
                                     .id(copy_id)
@@ -1492,7 +1496,7 @@ fn code_block_with_selection(
                                             ));
                                         },
                                     )
-                                    .child("copy"),
+                                    .child(crate::tr("copy")),
                             ),
                     ),
             )

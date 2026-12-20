@@ -279,7 +279,7 @@ impl Render for VoiceOverlay {
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_color(if decided { theme.TEXT } else { theme.TEXT_DIM })
-                            .child(self.snapshot.title.clone()),
+                            .child(jcode_desktop_i18n::tr_owned(&self.snapshot.title)),
                     )
                     .when_some(self.snapshot.levels, |el, levels| {
                         el.child(

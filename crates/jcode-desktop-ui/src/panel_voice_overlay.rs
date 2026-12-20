@@ -51,11 +51,11 @@ impl Panel {
         let theme = Theme::global();
         let phase = self.voice.phase;
         let title = match phase {
-            Phase::Idle => "Voice unavailable",
-            Phase::Checking => "Connecting…",
-            Phase::Recording => "Listening",
-            Phase::Transcribing => "Transcribing…",
-            Phase::Routing => "Jev is choosing…",
+            Phase::Idle => crate::tr("Voice unavailable"),
+            Phase::Checking => crate::tr("Connecting…"),
+            Phase::Recording => crate::tr("Listening"),
+            Phase::Transcribing => crate::tr("Transcribing…"),
+            Phase::Routing => crate::tr("Jev is choosing…"),
         };
         let viewport = window.viewport_size();
         // Every state is one pill that hugs its content: status or waveform
@@ -181,7 +181,7 @@ impl Panel {
                         .bg(theme.ACCENT.opacity(0.15))
                         .hover(|el| el.bg(theme.ACCENT.opacity(0.3)))
                         .tooltip(|_, cx| {
-                            cx.new(|_| VoiceTooltip("Stop and send transcription".into()))
+                            cx.new(|_| VoiceTooltip(crate::tr("Stop and send transcription").into()))
                                 .into()
                         })
                         .on_click(cx.listener(|panel, _, _, cx| {
@@ -206,7 +206,7 @@ impl Panel {
                         .text_color(theme.TEXT_DIM)
                         .hover(|el| el.bg(theme.ACCENT_DIM).text_color(theme.TEXT))
                         .tooltip(|_, cx| {
-                            cx.new(|_| VoiceTooltip("Dismiss or cancel voice request".into()))
+                            cx.new(|_| VoiceTooltip(crate::tr("Dismiss or cancel voice request").into()))
                                 .into()
                         })
                         .on_click(cx.listener(|panel, _, _, cx| {
@@ -246,11 +246,11 @@ impl Panel {
         let viewport = window.viewport_size();
         let expanded = self.voice.trace_expanded;
         let heading = if self.voice.phase == Phase::Routing {
-            "Jev · Choosing a route"
+            crate::tr("Jev · Choosing a route")
         } else if self.voice.error.is_some() {
-            "Jev · Could not choose"
+            crate::tr("Jev · Could not choose")
         } else {
-            "Jev · Decision"
+            crate::tr("Jev · Decision")
         };
         let mut content = div()
             .id("voice-trace-scroll")
@@ -265,7 +265,7 @@ impl Panel {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_color(theme.TEXT_DIM).child("You said"))
+                    .child(div().text_color(theme.TEXT_DIM).child(crate::tr("You said")))
                     .child(
                         div()
                             .debug_selector(|| "voice-transcript".into())
@@ -275,7 +275,7 @@ impl Panel {
             .child(
                 div()
                     .text_color(theme.TEXT_DIM)
-                    .child("Independent yes probabilities, not shares of a total."),
+                    .child(crate::tr("Independent yes probabilities, not shares of a total.")),
             );
         let mut questions: Vec<_> = trace.questions.iter().collect();
         questions.sort_by_key(|question| match question.id.as_str() {
@@ -295,26 +295,38 @@ impl Panel {
         for question in questions {
             let answer = trace.answers.iter().find(|answer| answer.id == question.id);
             let label = match question.id.as_str() {
-                "coding_agent" => "Coding agent".to_string(),
-                "navigation" => "Open an existing conversation".to_string(),
-                "quick_action" => "Quick action".to_string(),
-                "new_session" => "New conversation".to_string(),
-                "next_session" => "Next conversation".to_string(),
-                "previous_session" => "Previous conversation".to_string(),
+                "coding_agent" => crate::tr("Coding agent").to_string(),
+                "navigation" => crate::tr("Open an existing conversation").to_string(),
+                "quick_action" => crate::tr("Quick action").to_string(),
+                "new_session" => crate::tr("New conversation").to_string(),
+                "next_session" => crate::tr("Next conversation").to_string(),
+                "previous_session" => crate::tr("Previous conversation").to_string(),
                 id => id
                     .strip_prefix("candidate_")
                     .and_then(|index| index.parse::<usize>().ok())
                     .and_then(|index| trace.candidates.get(index))
-                    .map(|candidate| format!("Open: {}", candidate.title))
+                    .map(|candidate| {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("打开：{}", candidate.title)
+                        } else {
+                            format!("Open: {}", candidate.title)
+                        }
+                    })
                     .unwrap_or_else(|| id.replace('_', " ")),
             };
             let score = answer
-                .map(|answer| format!("{:.1}% yes", answer.probability * 100.))
+                .map(|answer| {
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("是：{:.1}%", answer.probability * 100.)
+                    } else {
+                        format!("{:.1}% yes", answer.probability * 100.)
+                    }
+                })
                 .unwrap_or_else(|| {
                     if self.voice.phase == Phase::Routing {
-                        "Waiting…"
+                        crate::tr("Waiting…")
                     } else {
-                        "Not returned"
+                        crate::tr("Not returned")
                     }
                     .into()
                 });
@@ -357,18 +369,30 @@ impl Panel {
                     .child(
                         div()
                             .text_color(theme.TEXT_DIM)
-                            .child(format!("Question ID: {}", question.id)),
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("问题 ID：{}", question.id)
+                            } else {
+                                format!("Question ID: {}", question.id)
+                            }),
                     )
                     .child(div().child(question.instructions.clone()))
                     .child(
                         div()
                             .text_color(theme.TEXT_DIM)
-                            .child(format!("Yes: {}", question.yes)),
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("是：{}", question.yes)
+                            } else {
+                                format!("Yes: {}", question.yes)
+                            }),
                     )
                     .child(
                         div()
                             .text_color(theme.TEXT_DIM)
-                            .child(format!("No: {}", question.no)),
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("否：{}", question.no)
+                            } else {
+                                format!("No: {}", question.no)
+                            }),
                     );
             }
             content = content.child(row);
@@ -376,8 +400,8 @@ impl Panel {
         if expanded {
             content = content.child(
                 div()
-                    .text_color(theme.TEXT_DIM)
-                    .child("Offered conversations (newest first)"),
+                .text_color(theme.TEXT_DIM)
+                .child(crate::tr("Offered conversations (newest first)")),
             );
             for (index, candidate) in trace.candidates.iter().enumerate() {
                 content = content.child(
@@ -385,24 +409,38 @@ impl Panel {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(format!("candidate_{index}: {}", candidate.title))
+                        .child(if jcode_desktop_i18n::is_zh() {
+                            format!("候选_{index}：{}", candidate.title)
+                        } else {
+                            format!("candidate_{index}: {}", candidate.title)
+                        })
                         .child(
                             div()
                                 .text_color(theme.TEXT_DIM)
-                                .child(format!("Session: {}", candidate.id)),
+                                .child(if jcode_desktop_i18n::is_zh() {
+                                    format!("会话：{}", candidate.id)
+                                } else {
+                                    format!("Session: {}", candidate.id)
+                                }),
                         )
                         .child(
                             div().text_color(theme.TEXT_DIM).child(
                                 candidate
                                     .working_dir
                                     .clone()
-                                    .unwrap_or_else(|| "No working directory".into()),
+                                    .unwrap_or_else(|| {
+                                        if jcode_desktop_i18n::is_zh() {
+                                            "无工作目录".to_string()
+                                        } else {
+                                            "No working directory".to_string()
+                                        }
+                                    }),
                             ),
                         ),
                 );
             }
             if trace.candidates.is_empty() {
-                content = content.child("No existing conversations were offered.");
+                content = content.child(crate::tr("No existing conversations were offered."));
             }
         }
         let card = div()
@@ -432,7 +470,7 @@ impl Panel {
                     .flex_shrink_0()
                     .child(div().flex_1().min_w_0().text_size(px(12.)).child(heading))
                     .when(self.voice.trace_preview, |el| {
-                        el.child(div().text_color(theme.TEXT_DIM).child("Preview"))
+                        el.child(div().text_color(theme.TEXT_DIM).child(crate::tr("Preview")))
                     })
                     .child(
                         div()
@@ -474,9 +512,9 @@ impl Panel {
                         cx.stop_propagation();
                     }))
                     .child(if expanded {
-                        "Hide full questions and candidates"
+                        crate::tr("Hide full questions and candidates")
                     } else {
-                        "Show full questions and candidates"
+                        crate::tr("Show full questions and candidates")
                     }),
             )
             .when_some(self.voice.error.clone(), |el, error| {
@@ -523,7 +561,7 @@ impl Panel {
     pub(in crate::panel) fn seed_voice_preview(&mut self, state: PreviewState) {
         self.voice = VoiceState::default();
         if state == PreviewState::VoiceTimeout {
-            self.voice.error = Some("Voice transcription request timed out".into());
+            self.voice.error = Some(crate::tr("Voice transcription request timed out").into());
             return;
         }
         if matches!(
@@ -589,7 +627,13 @@ impl Panel {
             } else {
                 self.voice.decision = Some(
                     if coding {
-                        "Jev chose: Coding agent · Sent now"
+                        if jcode_desktop_i18n::is_zh() {
+                            "Jev 选择：编码代理 · 立即发送"
+                        } else {
+                            "Jev chose: Coding agent · Sent now"
+                        }
+                    } else if jcode_desktop_i18n::is_zh() {
+                        "Jev 选择：快捷操作 · 打开 Terminal rendering"
                     } else {
                         "Jev chose: Quick action · Open Terminal rendering"
                     }

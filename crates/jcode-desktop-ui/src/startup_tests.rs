@@ -251,3 +251,48 @@ fn startup_creation_finishing_during_close_releases_its_worker(cx: &mut gpui::Te
     );
     assert!(commands.try_recv().is_err());
 }
+
+#[gpui::test]
+fn startup_draft_connects_when_changelog_opens_first(cx: &mut gpui::TestAppContext) {
+    let (bridge, commands) = harness::spawn_recording();
+    let (workspace, vcx) = cx.add_window_view(|_, cx| {
+        let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
+        workspace.set_test_bridge(bridge);
+        workspace.connected = false;
+        workspace.open_startup_draft(cx);
+        workspace
+    });
+    vcx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_changelog(&OpenChangelog, window, cx);
+            assert!(workspace.slots[0].panel.read(cx).is_changelog());
+            assert_eq!(workspace.active, 0);
+            assert!(workspace.slots[1].panel.read(cx).is_startup_draft());
+            workspace.apply(Update::Connected, cx);
+        });
+    });
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::CreateSession { request_id: Some(id), .. }) if id == Panel::STARTUP_SESSION_ID
+    ));
+    vcx.update(|_, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.apply(
+                Update::SessionCreated {
+                    session: created("session-after-changelog"),
+                    request_id: Some(Panel::STARTUP_SESSION_ID.into()),
+                },
+                cx,
+            );
+            assert_eq!(workspace.active, 0);
+            assert_eq!(
+                workspace.slots[0].panel.read(cx).session_id,
+                Panel::CHANGELOG_SESSION_ID
+            );
+            assert_eq!(
+                workspace.slots[1].panel.read(cx).session_id,
+                "session-after-changelog"
+            );
+        });
+    });
+}

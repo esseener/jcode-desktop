@@ -31,9 +31,9 @@ fn health_group(status: ConnectionStatus) -> u8 {
 
 pub fn method_label(method: LoginMethod) -> &'static str {
     match method {
-        LoginMethod::ApiKey => "API key",
+        LoginMethod::ApiKey => jcode_desktop_i18n::tr("API key"),
         LoginMethod::OAuth => "OAuth",
-        LoginMethod::DeviceCode => "Device sign-in",
+        LoginMethod::DeviceCode => jcode_desktop_i18n::tr("Device sign-in"),
     }
 }
 

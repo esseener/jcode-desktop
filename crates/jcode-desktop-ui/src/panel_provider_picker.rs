@@ -14,6 +14,7 @@ impl Panel {
             return;
         }
         self.close_model_picker(cx);
+        self.effort_popover_open = false;
         self.input
             .update(cx, |input, cx| input.close_effort_menu(cx));
         self.open_login_picker(cx);
@@ -37,10 +38,14 @@ impl Panel {
             .provider_route_spec(provider.id, self.model.as_deref());
         let Some(spec) = spec else {
             if let Some(state) = self.login.as_mut() {
-                state.error = Some(format!(
-                    "{} has no available model for this session.",
-                    provider.display_name
-                ));
+                state.error = Some(if jcode_desktop_i18n::is_zh() && !cfg!(test) {
+                    format!("{} 当前会话没有可用模型。", provider.display_name)
+                } else {
+                    format!(
+                        "{} has no available model for this session.",
+                        provider.display_name
+                    )
+                });
             }
             cx.notify();
             return;
@@ -52,12 +57,21 @@ impl Panel {
                 model: spec.clone(),
             });
         }
-        self.items.push(Item::Assistant(format!(
-            "Switching provider to {}…",
-            provider.display_name
-        )));
+        self.items.push(Item::Assistant(
+            if jcode_desktop_i18n::is_zh() && !cfg!(test) {
+                format!("正在切换到供应商 {}…", provider.display_name)
+            } else {
+                format!("Switching provider to {}…", provider.display_name)
+            },
+        ));
         self.focus_input(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn login_picker_selection_only(&self) -> bool {
+        self.login
+            .as_ref()
+            .is_some_and(|state| state.selection_only)
     }
 
     pub(crate) fn render_provider_picker(
@@ -91,15 +105,30 @@ impl Panel {
             .collect();
         let visible = Rc::new(Vec::new());
         let remote = self.login_is_remote();
+        let zh = jcode_desktop_i18n::is_zh() && !cfg!(test);
         let mut body = div().flex().flex_col().gap_2();
         if remote {
-            body = body.child("Select a remote provider through the model picker. Local sign-ins are not available on this machine.");
+            body = body.child(if zh {
+                "请通过模型选择器选择远程供应商。本机不支持本地登录。"
+            } else {
+                "Select a remote provider through the model picker. Local sign-ins are not available on this machine."
+            });
         } else if rows.is_empty() {
             body = body.child(
                 if state.status_loading || state.accounts.accounts.is_none() {
-                    "Loading providers…"
+                    if zh {
+                        "正在加载供应商…"
+                    } else {
+                        "Loading providers…"
+                    }
                 } else if query.trim().is_empty() {
-                    "No connected providers. Add a sign-in in Accounts first."
+                    if zh {
+                        "暂无已连接的供应商。请先在账户页添加登录。"
+                    } else {
+                        "No connected providers. Add a sign-in in Accounts first."
+                    }
+                } else if zh {
+                    "没有匹配的供应商。"
                 } else {
                     "No matching providers."
                 },
@@ -130,6 +159,10 @@ impl Panel {
                 .text_size(px(12.))
                 .text_color(theme.TEXT_DIM)
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    this.close_login_picker(cx);
+                    this.focus_input(window, cx);
+                }))
                 .child(
                     div()
                         .flex()
@@ -140,14 +173,22 @@ impl Panel {
                                 .flex_1()
                                 .text_color(theme.TEXT)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Select provider"),
+                                .child(if zh {
+                                    "选择供应商"
+                                } else {
+                                    "Select provider"
+                                }),
                         )
-                        .child(login_button("provider-picker-close", "Close").on_click(
-                            cx.listener(|this, _, window, cx| {
+                        .child(
+                            login_button(
+                                "provider-picker-close",
+                                if zh { "关闭" } else { "Close" },
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_login_picker(cx);
                                 this.focus_input(window, cx);
-                            }),
-                        )),
+                            })),
+                        ),
                 )
                 .child(state.search.clone())
                 .child(

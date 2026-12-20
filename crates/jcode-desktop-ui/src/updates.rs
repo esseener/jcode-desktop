@@ -186,7 +186,7 @@ fn fixture_release_status(value: &str) -> ReleaseStatus {
         },
         "checking" => ReleaseStatus::Checking,
         "error" => ReleaseStatus::Error {
-            message: "Could not reach the release server".into(),
+            message: crate::tr("Could not reach the release server").into(),
         },
         "source" => ReleaseStatus::Source,
         _ => ReleaseStatus::Unknown,
@@ -286,7 +286,11 @@ fn spawn_release_check() {
                     jcode_desktop_updater::latest()?,
                 )
             })
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("Release checker unexpectedly stopped")));
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    crate::tr("Release checker unexpectedly stopped")
+                ))
+            });
             store_release_status(match result {
                 Ok(status) => status,
                 Err(error) => ReleaseStatus::Error {
@@ -296,7 +300,11 @@ fn spawn_release_check() {
         })
     {
         store_release_status(ReleaseStatus::Error {
-            message: format!("Could not start release checker: {error}"),
+            message: if jcode_desktop_i18n::is_zh() {
+                format!("无法启动版本检查程序：{error}")
+            } else {
+                format!("Could not start release checker: {error}")
+            },
         });
     }
 }
@@ -347,11 +355,25 @@ impl UpdateState {
     pub fn label(&self) -> Option<String> {
         match self {
             Self::Idle => None,
-            Self::Finished { .. } => Some("desktop update status · see result".into()),
-            Self::Failed { .. } => Some("desktop update failed · see /update result".into()),
-            Self::Checking => Some("checking for updates".to_owned()),
-            Self::Available { version } => Some(format!("downloading {version}")),
-            Self::ReadyToRestart { version } => Some(format!("{version} ready · restart")),
+            Self::Finished { .. } => Some(crate::tr("desktop update status · see result").into()),
+            Self::Failed { .. } => {
+                Some(crate::tr("desktop update failed · see /update result").into())
+            }
+            Self::Checking => Some(crate::tr("checking for updates").to_owned()),
+            Self::Available { version } => Some(if jcode_desktop_i18n::is_zh() {
+                if version == crate::tr("a new version") {
+                    "正在下载新版本".to_owned()
+                } else {
+                    format!("正在下载 {version}")
+                }
+            } else {
+                format!("downloading {version}")
+            }),
+            Self::ReadyToRestart { version } => Some(if jcode_desktop_i18n::is_zh() {
+                format!("{version} 已就绪 · 重启")
+            } else {
+                format!("{version} ready · restart")
+            }),
         }
     }
 
@@ -422,7 +444,7 @@ pub unsafe extern "C" fn jcode_update_report(state: u32, version: *const c_char)
 /// exercise the mapping without constructing C strings.
 pub(crate) fn from_parts(state: u32, version: String) -> UpdateState {
     let version = if version.trim().is_empty() {
-        "a new version".to_owned()
+        crate::tr("a new version").to_owned()
     } else {
         version
     };

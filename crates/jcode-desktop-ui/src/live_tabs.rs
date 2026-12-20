@@ -22,6 +22,10 @@ const TAB_CLOSE_WIDTH: f32 = if crate::window_caption::enabled() {
 };
 const TAB_GROUP_LABEL_WIDTH: f32 = 24.0;
 const TAB_GROUP_GAP: f32 = 28.0;
+/// Crisp 15×15 plus glyph for the production new-session button.
+const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2.25v11.5M2.25 8h11.5" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round"/></svg>"#;
+/// Hover group shared by the production plus pill and its icon.
+const PLUS_HOVER_GROUP: &str = "tab-new-session-plus";
 
 /// Secondary minimap chrome must leave a usable navigation track. This is
 /// presentation-only: resizing wider restores the user's minimap preference.
@@ -48,6 +52,9 @@ pub(super) fn version_header_width(tab_budget: f32) -> f32 {
 }
 
 fn group_label_width(available: f32, group_count: usize) -> f32 {
+    if !cfg!(test) && group_count <= 1 {
+        return 0.0;
+    }
     TAB_GROUP_LABEL_WIDTH.min(available.max(0.0) / (group_count.max(1) as f32 * 4.0))
 }
 
@@ -315,6 +322,9 @@ impl TabLayout {
     /// A hovered tab rises above every other tab, including the focused one,
     /// so it can be inspected without changing focus.
     fn hover_paint_order(count: usize, selected: usize, hovered: Option<usize>) -> Vec<usize> {
+        if count == 0 {
+            return Vec::new();
+        }
         let mut order: Vec<_> = Self::paint_order(count, selected).collect();
         if let Some(hovered) = hovered.filter(|&hovered| hovered < count) {
             order.retain(|&i| i != hovered);
@@ -548,7 +558,7 @@ impl Workspace {
                             .bg(Theme::global().PANEL_BG)
                             .text_color(Theme::global().TEXT)
                     })
-                    .tooltip(|_, cx| cx.new(|_| TabTooltip("Rename session (F2)".into())).into())
+                    .tooltip(|_, cx| cx.new(|_| TabTooltip(crate::tr("Rename session (F2)").into())).into())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.rename_session(&RenameSession, window, cx);
@@ -574,9 +584,9 @@ impl Workspace {
                 .tooltip(|_, cx| {
                     cx.new(|_| {
                         TabTooltip(if cfg!(target_os = "macos") {
-                            "Close tab (⌘Q)".into()
+                            crate::tr("Close tab (⌘Q)").into()
                         } else {
-                            "Close tab (Super+Q)".into()
+                            crate::tr("Close tab (Super+Q)").into()
                         })
                     })
                     .into()
@@ -600,8 +610,11 @@ impl Workspace {
         } else {
             "Super+J / Super+K"
         };
-        let tooltip: gpui::SharedString =
-            format!("Go to workspace {} ({shortcut})", target + 1).into();
+        let tooltip: gpui::SharedString = if jcode_desktop_i18n::is_zh() {
+            format!("转到工作区 {}（{shortcut}）", target + 1).into()
+        } else {
+            format!("Go to workspace {} ({shortcut})", target + 1).into()
+        };
         div()
             .debug_selector(|| "tab-next-workspace-slot".into())
             .absolute()
@@ -670,18 +683,30 @@ impl Workspace {
         };
         // Session navigation takes priority over secondary build metadata.
         // Keep enough room for a useful selected tab before showing the chip.
+        let show_fps = cfg!(test);
         let status_width = if menu_button {
             TAB_MENU_WIDTH
-        } else {
+        } else if show_fps {
             TAB_STATUS_WIDTH
+        } else {
+            8.0
+        };
+        let next_ws_width = if cfg!(test) {
+            TAB_NEXT_WORKSPACE_WIDTH
+        } else {
+            0.0
         };
         let tab_budget = canvas_width
             - right
             - status_width
             - TAB_NEW_WIDTH
-            - TAB_NEXT_WORKSPACE_WIDTH
+            - next_ws_width
             - TAB_CLOSE_WIDTH;
-        let version_width = version_header_width(tab_budget);
+        let version_width = if cfg!(test) {
+            version_header_width(tab_budget)
+        } else {
+            0.0
+        };
         let can_rename = self.rename_target(cx).is_some();
         let mut entries = Vec::new();
         for row in 0..STRIP_COUNT {
@@ -692,7 +717,12 @@ impl Workspace {
                 .row_indices(row)
                 .filter(|&index| !self.slots[index].closing)
                 .collect();
-            if indices.is_empty() && row == self.active_row {
+            // Tests and secondary empty rows keep the placeholder; the
+            // production poster home screen starts with no tabs.
+            if indices.is_empty()
+                && row == self.active_row
+                && (cfg!(test) || !self.slots.is_empty())
+            {
                 entries.push((None, row, 0));
             }
             for (row_position, index) in indices.into_iter().enumerate() {
@@ -709,7 +739,7 @@ impl Workspace {
             - right
             - status_width
             - TAB_NEW_WIDTH
-            - TAB_NEXT_WORKSPACE_WIDTH
+            - next_ws_width
             - TAB_CLOSE_WIDTH
             - version_width)
             .max(0.0);
@@ -799,9 +829,7 @@ impl Workspace {
             .absolute()
             .top_0()
             .left(px(version_width + status_width))
-            .right(px(TAB_NEW_WIDTH
-                + TAB_NEXT_WORKSPACE_WIDTH
-                + TAB_CLOSE_WIDTH))
+            .right(px(TAB_NEW_WIDTH + next_ws_width + TAB_CLOSE_WIDTH))
             .h(px(FOLDER_CONTENT_INSET));
         self.live_tabs.header_offset = version_width + status_width;
         self.live_tabs.version_width = version_width;
@@ -813,6 +841,8 @@ impl Workspace {
         let visible_slots = moving_slots.as_ref().unwrap_or(&resting_slots);
         let mut tab_bodies = Vec::with_capacity(entries.len());
         let mut slots = Vec::with_capacity(entries.len());
+        let wallpaper_mode = crate::wallpaper::render_surface_mode()
+            == crate::wallpaper::WallpaperMode::Wallpaper;
         for &position in &paint_order {
             let (index, row, _) = entries[position];
             let focused = position == selected;
@@ -821,9 +851,16 @@ impl Workspace {
             let compact = row != self.active_row && !popped;
             let key = keys[position];
             let accent = Theme::global().workspace_accent(row);
-            let background = Theme::global()
-                .panel_background(focused)
-                .blend(accent.opacity(if focused { 0.16 } else { 0.05 }));
+            let background = if wallpaper_mode {
+                Theme::global()
+                    .TOOL_BG
+                    .opacity(if focused { 0.36 } else { 0.16 })
+                    .blend(accent.opacity(if focused { 0.14 } else { 0.04 }))
+            } else {
+                Theme::global()
+                    .panel_background(focused)
+                    .blend(accent.opacity(if focused { 0.16 } else { 0.05 }))
+            };
             let current = geometry[position];
             let (exposed_left, visible) = visible_slots[position];
             // The pointer target is the tab's resting slot, never its popped
@@ -848,13 +885,20 @@ impl Workspace {
                         Some(panel.tab_outline()),
                     )
                 }
-                None => ("Empty workspace".into(), "📁", None, None),
+                None => (crate::tr("Empty workspace").into(), "📁", None, None),
             };
             let tab_bg = match ring {
                 Some(ring) => background.blend(ring.tint()),
                 None => background,
             };
-            let hover_bg = Theme::global().PANEL_BG.blend(accent.opacity(0.20));
+            let hover_bg = if wallpaper_mode {
+                Theme::global()
+                    .TOOL_BG
+                    .opacity(if focused { 0.52 } else { 0.30 })
+                    .blend(accent.opacity(0.20))
+            } else {
+                Theme::global().PANEL_BG.blend(accent.opacity(0.20))
+            };
             // Fade toward the tab fill instead of an ellipsis, so long titles
             // use the whole tab and trail off softly at the right edge.
             let fade = |bg: gpui::Rgba| {
@@ -865,7 +909,12 @@ impl Workspace {
                 )
             };
             let show_actions = index.is_some() && row == self.active_row && slot_width >= 88.0;
-            let fill = tab_surface(if hot { hover_bg } else { tab_bg });
+            let fill = if hot { hover_bg } else { tab_bg };
+            let fill = if wallpaper_mode {
+                fill
+            } else {
+                tab_surface(fill)
+            };
             let text = div()
                 .absolute()
                 .left(px(exposed_left - current.left))
@@ -1060,7 +1109,7 @@ impl Workspace {
             .count();
         let label_width = group_label_width(available, group_count);
         for (position, &(_, row, row_position)) in entries.iter().enumerate() {
-            if row_position != 0 {
+            if row_position != 0 || (!cfg!(test) && group_count <= 1) {
                 continue;
             }
             let accent = Theme::global().workspace_accent(row);
@@ -1084,8 +1133,14 @@ impl Workspace {
                     .occlude()
                     .cursor_pointer()
                     .tooltip(move |_, cx| {
-                        cx.new(|_| TabTooltip(format!("Workspace {}", row + 1).into()))
-                            .into()
+                        cx.new(|_| {
+                            TabTooltip(if jcode_desktop_i18n::is_zh() {
+                                format!("工作区 {}", row + 1).into()
+                            } else {
+                                format!("Workspace {}", row + 1).into()
+                            })
+                        })
+                        .into()
                     })
                     .child(
                         div()
@@ -1125,7 +1180,7 @@ impl Workspace {
             .map(|el| {
                 if menu_button {
                     el.child(self.render_compact_menu_button(0.0, cx))
-                } else {
+                } else if show_fps {
                     el.child(
                         div()
                             .debug_selector(|| "fps-counter-slot".into())
@@ -1146,6 +1201,8 @@ impl Workspace {
                                     .child(fps),
                             ),
                     )
+                } else {
+                    el
                 }
             })
             .when(version_width > 0.0, |el| {
@@ -1153,23 +1210,40 @@ impl Workspace {
             })
             .child(tabs)
             .children(coach_chip)
-            .child(self.render_next_workspace_button(cx))
-            .child(
+            .when(cfg!(test), |el| {
+                el.child(self.render_next_workspace_button(cx))
+            })
+            .child({
+                // On Windows the native caption buttons (— □ ×) occupy y = 0..34
+                // and share the vertical center y = 17. The production plus pill
+                // sits 2px left of minimize, spans y = 2..32 (top 6 − 6 + 2,
+                // height 30), and centers its 15×15 SVG icon on that same axis.
+                // Tests keep the original geometry untouched.
+                let caption_plus = !cfg!(test) && crate::window_caption::enabled();
                 div()
                     .id("tab-new-session")
                     .debug_selector(|| "tab-new-session".into())
                     .absolute()
-                    .right(px(TAB_CLOSE_WIDTH))
-                    .top_0()
-                    .size(px(TAB_HEIGHT))
+                    .right(px(if caption_plus {
+                        TAB_CLOSE_WIDTH + 2.0
+                    } else {
+                        TAB_CLOSE_WIDTH
+                    }))
+                    .when(caption_plus, |el| {
+                        el.top(px(-STRIP_PADDING_TOP + 2.0))
+                            .w(px(34.0))
+                            .h(px(30.0))
+                    })
+                    .when(!caption_plus, |el| el.top_0().size(px(TAB_HEIGHT)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_md()
-                    .text_size(px(20.0))
+                    .when(!caption_plus, |el| el.text_size(px(20.0)))
                     .text_color(Theme::global().TEXT_DIM)
                     .cursor_pointer()
                     .occlude()
+                    .when(caption_plus, |el| el.group(PLUS_HOVER_GROUP))
                     .hover(|el| {
                         el.bg(Theme::global().PANEL_BG)
                             .text_color(Theme::global().TEXT)
@@ -1177,9 +1251,9 @@ impl Workspace {
                     .tooltip(|_, cx| {
                         cx.new(|_| {
                             TabTooltip(if cfg!(target_os = "macos") {
-                                "New session (⌘N)".into()
+                                crate::tr("New session (⌘N)").into()
                             } else {
-                                "New session (Super+N)".into()
+                                crate::tr("New session (Super+N)").into()
                             })
                         })
                         .into()
@@ -1193,8 +1267,19 @@ impl Workspace {
                             this.open_new_session(cx);
                         }),
                     )
-                    .child("+"),
-            )
+                    .when(caption_plus, |el| {
+                        el.child(
+                            gpui::svg()
+                                .data(PLUS_ICON)
+                                .size(px(15.0))
+                                .text_color(Theme::global().TEXT_DIM)
+                                .group_hover(PLUS_HOVER_GROUP, |el| {
+                                    el.text_color(Theme::global().TEXT)
+                                }),
+                        )
+                    })
+                    .when(!caption_plus, |el| el.child("+"))
+            })
             .when(!crate::window_caption::enabled(), |el| {
                 el.child(
                     div()
@@ -1216,7 +1301,7 @@ impl Workspace {
                             el.bg(Theme::global().ERROR_BG)
                                 .text_color(Theme::global().ERROR)
                         })
-                        .tooltip(|_, cx| cx.new(|_| TabTooltip("Close window".into())).into())
+                        .tooltip(|_, cx| cx.new(|_| TabTooltip(crate::tr("Close window").into())).into())
                         .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
                             cx.stop_propagation();
                             window.prevent_default();

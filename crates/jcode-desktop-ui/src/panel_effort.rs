@@ -18,9 +18,39 @@ pub(super) struct PendingEffort {
 }
 
 impl Panel {
+    /// Antigravity's ACP route delegates tools to an external agent, so the
+    /// model's plain effort ladder does not mean Jcode orchestration runs.
+    pub(crate) fn is_acp_managed_agent(&self) -> bool {
+        if self
+            .auth_method
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("acp"))
+        {
+            return true;
+        }
+        if self.auth_method.as_deref().is_some_and(|m| !m.is_empty()) {
+            return false;
+        }
+        self.provider
+            .as_deref()
+            .is_some_and(|p| p.to_ascii_lowercase().contains("antigravity"))
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().starts_with("antigravity:"))
+    }
+
+    pub(crate) fn supports_swarm_orchestration(&self) -> bool {
+        !self.is_acp_managed_agent() && self.effort_ladder().contains(&"swarm")
+    }
+
     /// Levels the serving model accepts.
     pub(super) fn effort_ladder(&self) -> Vec<&'static str> {
-        effort::ladder(self.provider.as_deref(), self.model.as_deref())
+        effort::ladder_for_route(
+            self.provider.as_deref(),
+            self.auth_method.as_deref(),
+            self.model.as_deref(),
+        )
     }
 
     /// Keep the composer's `/effort` menu on the serving model's ladder.
@@ -68,6 +98,69 @@ impl Panel {
         self.sync_effort_menu(cx);
         cx.notify();
         true
+    }
+
+    /// Flip swarm orchestration from the composer pill. Models that offer a
+    /// `swarm` effort rung switch through the effort protocol and return true.
+    /// Models without that rung explain why and return false, so the caller can
+    /// open the model picker instead of sending a no-op runtime command.
+    pub(super) fn toggle_swarm_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_acp_managed_agent() {
+            let notice = if jcode_desktop_i18n::is_zh() {
+                "Antigravity ACP 通道由外部代理托管工具，不支持 Jcode 集群编排；请切换 OpenAI / Claude 等直连模型"
+                    .to_string()
+            } else {
+                "Antigravity ACP delegates tools to the external agent and cannot run Jcode Swarm. Switch to a direct model such as OpenAI or Claude."
+                    .to_string()
+            };
+            self.effort_notice(notice, cx);
+            return false;
+        }
+        if self.is_side_document() || self.preview_state.is_some() {
+            return false;
+        }
+        let ladder = self.effort_ladder();
+        if ladder.contains(&"swarm") {
+            if self.reasoning_effort.as_deref() == Some("swarm") {
+                let target = if ladder.contains(&"high") {
+                    "high"
+                } else if ladder.contains(&"medium") {
+                    "medium"
+                } else {
+                    ladder
+                        .iter()
+                        .copied()
+                        .find(|level| *level != "swarm")
+                        .unwrap_or("high")
+                };
+                if self.request_effort(target, cx) {
+                    let notice = if jcode_desktop_i18n::is_zh() {
+                        format!("已切回常规模式（{}）", effort::label(target))
+                    } else {
+                        format!("Effort: {}", effort::label(target))
+                    };
+                    self.effort_notice(notice, cx);
+                }
+            } else if self.request_effort("swarm", cx) {
+                let notice = if jcode_desktop_i18n::is_zh() {
+                    "已开启集群编排模式（Swarm）".to_string()
+                } else {
+                    "Swarm mode enabled".to_string()
+                };
+                self.effort_notice(notice, cx);
+            }
+            true
+        } else {
+            let notice = if jcode_desktop_i18n::is_zh() {
+                "当前模型不支持 Swarm 编排档，请先选择一个支持编排的模型（如 OpenAI / Claude）"
+                    .to_string()
+            } else {
+                "Current model does not support Swarm effort. Choose a model that supports effort levels."
+                    .to_string()
+            };
+            self.effort_notice(notice, cx);
+            false
+        }
     }
 
     /// One rung up (`direction > 0`) or down, from the fast effort keys.

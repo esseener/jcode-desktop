@@ -12,6 +12,7 @@ pub struct DesktopConfig {
     pub sounds: SoundsConfig,
     pub voice: VoiceConfig,
     pub display: DisplayConfig,
+    pub wallpaper: crate::wallpaper::WallpaperConfig,
 }
 
 /// Background microphone access and physical input devices require explicit opt-in.
@@ -45,6 +46,9 @@ pub struct AppearanceConfig {
     pub ai_font: Option<String>,
     /// Monospace font used by code and terminal panels.
     pub mono_font: Option<String>,
+    /// UI language tag (`"zh-CN"` or `"en"`). Unset uses the Chinese release
+    /// default; an empty value normalizes to unset.
+    pub language: Option<String>,
     /// Global text scale. Values outside 0.75..=2.0 fall back to 1.0.
     pub text_scale: f32,
     /// Disable non-essential workspace motion.
@@ -81,6 +85,14 @@ pub struct WorkspaceConfig {
     pub show_account_email: bool,
     /// Settle horizontal strip scrolling onto the nearest panel edge.
     pub snap_scroll: bool,
+    /// Custom project display names keyed by normalized project key.
+    pub project_aliases: BTreeMap<String, String>,
+    /// Project keys hidden from the sidebar.
+    pub hidden_projects: Vec<String>,
+    /// Session ids hidden from the sidebar.
+    pub hidden_sessions: Vec<String>,
+    /// Close the main window to the system tray instead of exiting.
+    pub close_to_tray: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -98,6 +110,7 @@ impl Default for DesktopConfig {
             sounds: SoundsConfig::default(),
             voice: VoiceConfig::default(),
             display: DisplayConfig::default(),
+            wallpaper: crate::wallpaper::WallpaperConfig::default(),
         }
     }
 }
@@ -110,6 +123,7 @@ impl Default for AppearanceConfig {
             ui_font: None,
             ai_font: None,
             mono_font: None,
+            language: None,
             text_scale: 1.0,
             reduce_motion: false,
             colors: BTreeMap::new(),
@@ -134,6 +148,10 @@ impl Default for WorkspaceConfig {
             session_refresh_seconds: 60,
             show_account_email: false,
             snap_scroll: true,
+            project_aliases: BTreeMap::new(),
+            hidden_projects: Vec::new(),
+            hidden_sessions: Vec::new(),
+            close_to_tray: cfg!(target_os = "windows"),
         }
     }
 }
@@ -148,6 +166,13 @@ impl Default for TerminalConfig {
 
 impl DesktopConfig {
     fn normalize(mut self) -> Self {
+        self.appearance.language = self
+            .appearance
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+            .map(str::to_owned);
         if !self.appearance.text_scale.is_finite()
             || !(0.75..=2.0).contains(&self.appearance.text_scale)
         {
@@ -161,7 +186,14 @@ impl DesktopConfig {
             .as_deref()
             .and_then(|host| jcode_desktop_harness::remote_targets::validate_host(host).ok());
         self.workspace.remote_hosts = normalized_remote_hosts(&self.workspace.remote_hosts);
+        self.workspace.project_aliases =
+            normalized_project_aliases(&self.workspace.project_aliases);
+        self.workspace.hidden_projects =
+            normalized_hidden_projects(&self.workspace.hidden_projects);
+        self.workspace.hidden_sessions =
+            normalized_hidden_projects(&self.workspace.hidden_sessions);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.clamp(100, 1_000_000);
+        self.wallpaper = self.wallpaper.normalize();
         self
     }
 
@@ -335,6 +367,349 @@ pub fn set_display(key: &str, value: &str) -> Result<DisplayConfig, String> {
     Ok(next)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkspacePrefs {
+    project_aliases: BTreeMap<String, String>,
+    hidden_projects: Vec<String>,
+    hidden_sessions: Vec<String>,
+    close_to_tray: bool,
+}
+
+fn workspace_prefs() -> &'static std::sync::RwLock<WorkspacePrefs> {
+    static WORKSPACE_PREFS: OnceLock<std::sync::RwLock<WorkspacePrefs>> = OnceLock::new();
+    WORKSPACE_PREFS.get_or_init(|| {
+        let workspace = &get().workspace;
+        std::sync::RwLock::new(WorkspacePrefs {
+            project_aliases: workspace.project_aliases.clone(),
+            hidden_projects: workspace.hidden_projects.clone(),
+            hidden_sessions: workspace.hidden_sessions.clone(),
+            close_to_tray: workspace.close_to_tray,
+        })
+    })
+}
+
+fn snapshot_workspace_prefs() -> WorkspacePrefs {
+    workspace_prefs()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+pub fn project_aliases() -> BTreeMap<String, String> {
+    snapshot_workspace_prefs().project_aliases
+}
+
+pub fn project_alias(key: &str) -> Option<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let lock = workspace_prefs();
+    let prefs = lock
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    prefs.project_aliases.get(key).cloned()
+}
+
+pub fn set_project_alias(key: &str, alias: Option<&str>) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Project key cannot be empty.".to_string());
+    }
+    let alias = alias
+        .map(str::trim)
+        .filter(|alias| !alias.is_empty())
+        .map(str::to_owned);
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut next = prefs.project_aliases.clone();
+    match alias {
+        Some(alias) => {
+            next.insert(key.to_owned(), alias);
+        }
+        None => {
+            next.remove(key);
+        }
+    }
+    if next == prefs.project_aliases {
+        return Ok(());
+    }
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop project aliases: {error}"))?;
+    persist_workspace_value("project_aliases", &value)?;
+    prefs.project_aliases = next;
+    Ok(())
+}
+
+pub fn hidden_projects() -> Vec<String> {
+    snapshot_workspace_prefs().hidden_projects
+}
+
+pub fn is_project_hidden(key: &str) -> bool {
+    let key = key.trim();
+    if key.is_empty() {
+        return false;
+    }
+    let lock = workspace_prefs();
+    let prefs = lock
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    prefs.hidden_projects.iter().any(|hidden| hidden == key)
+}
+
+pub fn hide_project(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Project key cannot be empty.".to_string());
+    }
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs.hidden_projects.iter().any(|hidden| hidden == key) {
+        return Ok(());
+    }
+    let mut next = prefs.hidden_projects.clone();
+    next.push(key.to_owned());
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop hidden projects: {error}"))?;
+    persist_workspace_value("hidden_projects", &value)?;
+    prefs.hidden_projects = next;
+    Ok(())
+}
+
+pub fn unhide_project(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(());
+    }
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !prefs.hidden_projects.iter().any(|hidden| hidden == key) {
+        return Ok(());
+    }
+    let next: Vec<String> = prefs
+        .hidden_projects
+        .iter()
+        .filter(|hidden| hidden.as_str() != key)
+        .cloned()
+        .collect();
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop hidden projects: {error}"))?;
+    persist_workspace_value("hidden_projects", &value)?;
+    prefs.hidden_projects = next;
+    Ok(())
+}
+
+pub fn restore_all_hidden_projects() -> Result<(), String> {
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs.hidden_projects.is_empty() {
+        return Ok(());
+    }
+    let value = toml_inline(&Vec::<String>::new())
+        .map_err(|error| format!("Could not encode Desktop hidden projects: {error}"))?;
+    persist_workspace_value("hidden_projects", &value)?;
+    prefs.hidden_projects.clear();
+    Ok(())
+}
+
+pub fn hidden_sessions() -> Vec<String> {
+    snapshot_workspace_prefs().hidden_sessions
+}
+
+pub fn is_session_hidden(session_id: &str) -> bool {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return false;
+    }
+    let lock = workspace_prefs();
+    let prefs = lock
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    prefs
+        .hidden_sessions
+        .iter()
+        .any(|hidden| hidden == session_id)
+}
+
+pub fn hide_session(session_id: &str) -> Result<(), String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("Session id cannot be empty.".to_string());
+    }
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs
+        .hidden_sessions
+        .iter()
+        .any(|hidden| hidden == session_id)
+    {
+        return Ok(());
+    }
+    let mut next = prefs.hidden_sessions.clone();
+    next.push(session_id.to_owned());
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop hidden sessions: {error}"))?;
+    persist_workspace_value("hidden_sessions", &value)?;
+    prefs.hidden_sessions = next;
+    Ok(())
+}
+
+pub fn unhide_session(session_id: &str) -> Result<(), String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Ok(());
+    }
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !prefs
+        .hidden_sessions
+        .iter()
+        .any(|hidden| hidden == session_id)
+    {
+        return Ok(());
+    }
+    let next: Vec<String> = prefs
+        .hidden_sessions
+        .iter()
+        .filter(|hidden| hidden.as_str() != session_id)
+        .cloned()
+        .collect();
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop hidden sessions: {error}"))?;
+    persist_workspace_value("hidden_sessions", &value)?;
+    prefs.hidden_sessions = next;
+    Ok(())
+}
+
+pub fn restore_all_hidden_sessions() -> Result<(), String> {
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs.hidden_sessions.is_empty() {
+        return Ok(());
+    }
+    let value = toml_inline(&Vec::<String>::new())
+        .map_err(|error| format!("Could not encode Desktop hidden sessions: {error}"))?;
+    persist_workspace_value("hidden_sessions", &value)?;
+    prefs.hidden_sessions.clear();
+    Ok(())
+}
+
+pub fn close_to_tray_enabled() -> bool {
+    snapshot_workspace_prefs().close_to_tray
+}
+
+pub fn close_to_tray_from_disk() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        close_to_tray_enabled()
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        let config_path = path();
+        if let Ok(text) = fs::read_to_string(&config_path) {
+            if let Ok(config) = parse(&text, standalone_config()) {
+                return config.workspace.close_to_tray;
+            }
+        }
+        close_to_tray_enabled()
+    }
+}
+
+pub fn set_close_to_tray(enabled: bool) -> Result<(), String> {
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs.close_to_tray == enabled {
+        return Ok(());
+    }
+    persist_workspace_value("close_to_tray", if enabled { "true" } else { "false" })?;
+    prefs.close_to_tray = enabled;
+    Ok(())
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn standalone_config() -> bool {
+    std::env::var_os("JCODE_DESKTOP_CONFIG").is_some()
+}
+
+fn persist_workspace_value(key: &str, value: &str) -> Result<(), String> {
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        persist_workspace_value_at(&path(), standalone_config(), key, value)
+            .map_err(|error| format!("Could not save Desktop workspace setting: {error}"))?;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    let _ = (key, value);
+    Ok(())
+}
+
+fn persist_workspace_value_at(
+    path: &std::path::Path,
+    standalone: bool,
+    key: &str,
+    value: &str,
+) -> std::io::Result<()> {
+    persist_value_at(path, standalone, "workspace", key, value)
+}
+
+fn toml_inline<T: Serialize>(value: &T) -> std::io::Result<String> {
+    toml::Value::try_from(value)
+        .map(|value| value.to_string())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// Persist only wallpaper fields into Jcode's own desktop config.
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) fn persist_wallpaper(config: &crate::wallpaper::WallpaperConfig) -> Result<(), String> {
+    persist_wallpaper_at(&path(), standalone_config(), config)
+        .map_err(|error| format!("Could not save Desktop wallpaper settings: {error}"))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn persist_wallpaper(_config: &crate::wallpaper::WallpaperConfig) -> Result<(), String> {
+    Ok(())
+}
+
+fn persist_wallpaper_at(
+    path: &std::path::Path,
+    standalone: bool,
+    config: &crate::wallpaper::WallpaperConfig,
+) -> std::io::Result<()> {
+    let mode = toml_inline(&config.mode)?;
+    let folders = toml_inline(&config.folders)?;
+    // An empty selection is normalized back to None when config loads.
+    let selected = config
+        .selected
+        .as_deref()
+        .map(|selected| toml::Value::String(selected.to_owned()).to_string())
+        .unwrap_or_else(|| "\"\"".to_owned());
+    let dim = config.dim.to_string();
+    let uniform_dim = config.uniform_dim.to_string();
+    let dims = toml_inline(&config.dims)?;
+    persist_value_at(path, standalone, "wallpaper", "mode", &mode)?;
+    persist_value_at(path, standalone, "wallpaper", "folders", &folders)?;
+    persist_value_at(path, standalone, "wallpaper", "selected", &selected)?;
+    persist_value_at(path, standalone, "wallpaper", "dim", &dim)?;
+    persist_value_at(path, standalone, "wallpaper", "uniform_dim", &uniform_dim)?;
+    persist_value_at(path, standalone, "wallpaper", "dims", &dims)?;
+    Ok(())
+}
+
 pub fn get() -> &'static DesktopConfig {
     CONFIG.get_or_init(load)
 }
@@ -401,6 +776,22 @@ pub fn persist_layout_mode(_layout_mode: LayoutMode) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn persist_language(language: &str) -> std::io::Result<()> {
+    let path = path();
+    let standalone = std::env::var_os("JCODE_DESKTOP_CONFIG").is_some();
+    persist_language_at(&path, standalone, language)?;
+    if let Some(locale) = jcode_desktop_i18n::Locale::parse(language) {
+        jcode_desktop_i18n::set_locale(locale);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn persist_language(_language: &str) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn persist_theme_at(path: &std::path::Path, standalone: bool, theme: &str) -> std::io::Result<()> {
     persist_appearance_value_at(path, standalone, "theme", &format!("{theme:?}"))
 }
@@ -414,6 +805,14 @@ fn persist_layout_mode_at(
         .expect("layout mode serializes")
         .to_string();
     persist_appearance_value_at(path, standalone, "layout_mode", &value)
+}
+
+fn persist_language_at(
+    path: &std::path::Path,
+    standalone: bool,
+    language: &str,
+) -> std::io::Result<()> {
+    persist_appearance_value_at(path, standalone, "language", &format!("{language:?}"))
 }
 
 fn persist_appearance_value_at(
@@ -500,6 +899,33 @@ fn normalized_remote_hosts(hosts: &[String]) -> Vec<String> {
                 result.push(host);
             }
         }
+    }
+    result
+}
+
+fn normalized_project_aliases(aliases: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    aliases
+        .iter()
+        .filter_map(|(key, alias)| {
+            let key = key.trim();
+            let alias = alias.trim();
+            if key.is_empty() || alias.is_empty() {
+                None
+            } else {
+                Some((key.to_owned(), alias.to_owned()))
+            }
+        })
+        .collect()
+}
+
+fn normalized_hidden_projects(projects: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    for project in projects {
+        let project = project.trim();
+        if project.is_empty() || result.iter().any(|hidden| hidden == project) {
+            continue;
+        }
+        result.push(project.to_owned());
     }
     result
 }
@@ -670,6 +1096,12 @@ fn persist_sounds_enabled_at(
 }
 
 fn load() -> DesktopConfig {
+    let config = load_config();
+    jcode_desktop_i18n::set_locale_from_config(config.appearance.language.as_deref());
+    config
+}
+
+fn load_config() -> DesktopConfig {
     // Unit tests must not depend on whoever runs them. Reading the developer's
     // ~/.jcode/config.toml made theme-colour assertions pass or fail with
     // their chosen theme. Tests that need a file set JCODE_DESKTOP_CONFIG.
@@ -1056,6 +1488,26 @@ mod tests {
     }
 
     #[test]
+    fn appearance_language_defaults_unset_and_normalizes_empty_values() {
+        assert!(DesktopConfig::default().appearance.language.is_none());
+        for standalone in [false, true] {
+            let prefix = if standalone { "appearance" } else { "desktop.appearance" };
+            for text in [String::new(), format!("[{prefix}]\n")] {
+                let config = parse(&text, standalone).unwrap().normalize();
+                assert!(config.appearance.language.is_none());
+            }
+            let config = parse(&format!("[{prefix}]\nlanguage = \"  en  \"\n"), standalone)
+                .unwrap()
+                .normalize();
+            assert_eq!(config.appearance.language.as_deref(), Some("en"));
+            let config = parse(&format!("[{prefix}]\nlanguage = \"   \"\n"), standalone)
+                .unwrap()
+                .normalize();
+            assert!(config.appearance.language.is_none());
+        }
+    }
+
+    #[test]
     fn ai_font_parses_in_shared_and_standalone_config_without_ui_override() {
         for (text, standalone) in [
             ("[desktop.appearance]\nai_font = \"Urbanist\"", false),
@@ -1187,6 +1639,36 @@ mod tests {
             LayoutMode::FolderTabs
         );
     }
+
+    #[test]
+    fn language_persists_in_shared_and_standalone_config() {
+        for standalone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, "# keep me\nmodel = \"openai:gpt-5\"\n").unwrap();
+
+            persist_language_at(&path, standalone, "zh-CN").unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("# keep me"));
+            let section = if standalone {
+                "[appearance]"
+            } else {
+                "[desktop.appearance]"
+            };
+            assert!(
+                text.contains(section),
+                "missing {section} in persisted language config"
+            );
+            let config = parse(&text, standalone).unwrap();
+            assert_eq!(config.appearance.language.as_deref(), Some("zh-CN"));
+
+            persist_language_at(&path, standalone, "en").unwrap();
+            let text = fs::read_to_string(path).unwrap();
+            assert_eq!(text.matches("language =").count(), 1);
+            let config = parse(&text, standalone).unwrap();
+            assert_eq!(config.appearance.language.as_deref(), Some("en"));
+        }
+    }
 }
 
 /// toml reports a repeated header as "invalid table header\nduplicate key ...".
@@ -1254,5 +1736,215 @@ mod persist_tolerance_tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(original));
         assert!(text.contains("[desktop.workspace]\npinned_working_dir = \"/tmp/project\""));
+    }
+}
+
+#[cfg(test)]
+mod workspace_preference_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_preferences_default_and_normalize_roundtrip() {
+        let defaults = WorkspaceConfig::default();
+        assert!(defaults.project_aliases.is_empty());
+        assert!(defaults.hidden_projects.is_empty());
+        assert_eq!(defaults.close_to_tray, cfg!(target_os = "windows"));
+        assert_eq!(
+            DesktopConfig::default().wallpaper,
+            crate::wallpaper::WallpaperConfig::default()
+        );
+
+        for standalone in [false, true] {
+            let prefix = if standalone {
+                "workspace"
+            } else {
+                "desktop.workspace"
+            };
+            let config = parse(&format!("[{prefix}]\n"), standalone)
+                .unwrap()
+                .normalize();
+            assert!(config.workspace.project_aliases.is_empty());
+            assert!(config.workspace.hidden_projects.is_empty());
+            assert_eq!(config.workspace.close_to_tray, cfg!(target_os = "windows"));
+            assert_eq!(
+                config.wallpaper,
+                crate::wallpaper::WallpaperConfig::default()
+            );
+        }
+
+        let config = parse(
+            r#"
+            [workspace]
+            project_aliases = { ' D:\repo\one ' = ' One ', ' ' = 'ignored', 'empty' = '  ' }
+            hidden_projects = [" a ", "b", "a", "", "  "]
+            close_to_tray = false
+            "#,
+            true,
+        )
+        .unwrap()
+        .normalize();
+        assert_eq!(config.workspace.project_aliases.len(), 1);
+        assert_eq!(
+            config
+                .workspace
+                .project_aliases
+                .get(r"D:\repo\one")
+                .map(String::as_str),
+            Some("One")
+        );
+        assert_eq!(config.workspace.hidden_projects, ["a", "b"]);
+        assert!(!config.workspace.close_to_tray);
+    }
+
+    #[test]
+    fn workspace_preferences_persist_preserving_shared_config() {
+        let aliases = BTreeMap::from([(r"D:\repo\one".to_string(), "One".to_string())]);
+        let hidden = vec!["a".to_string(), "b".to_string()];
+        for standalone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, "# keep me\nmodel = \"openai:gpt-5\"\n").unwrap();
+
+            persist_workspace_value_at(
+                &path,
+                standalone,
+                "project_aliases",
+                &toml_inline(&aliases).unwrap(),
+            )
+            .unwrap();
+            persist_workspace_value_at(
+                &path,
+                standalone,
+                "hidden_projects",
+                &toml_inline(&hidden).unwrap(),
+            )
+            .unwrap();
+            persist_workspace_value_at(&path, standalone, "close_to_tray", "false").unwrap();
+
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("# keep me"));
+            assert!(text.contains("model = \"openai:gpt-5\""));
+            let config = parse(&text, standalone).unwrap().normalize();
+            assert_eq!(config.workspace.project_aliases, aliases);
+            assert_eq!(config.workspace.hidden_projects, hidden);
+            assert!(!config.workspace.close_to_tray);
+
+            let updated = BTreeMap::from([(r"D:\repo\two".to_string(), "Two".to_string())]);
+            persist_workspace_value_at(
+                &path,
+                standalone,
+                "project_aliases",
+                &toml_inline(&updated).unwrap(),
+            )
+            .unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(text.matches("project_aliases =").count(), 1);
+            let config = parse(&text, standalone).unwrap().normalize();
+            assert_eq!(config.workspace.project_aliases, updated);
+            assert_eq!(config.workspace.hidden_projects, hidden);
+        }
+    }
+
+    #[test]
+    fn wallpaper_preferences_persist_preserving_shared_config() {
+        let wallpaper = crate::wallpaper::WallpaperConfig {
+            mode: crate::wallpaper::WallpaperMode::Wallpaper,
+            folders: vec![r"D:\walls".to_string()],
+            selected: Some(r"D:\walls\a.png".to_string()),
+            dim: 55,
+            uniform_dim: false,
+            dims: BTreeMap::from([(r"D:\walls\a.png".to_string(), 80)]),
+        };
+        for standalone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, "# keep me\nmodel = \"openai:gpt-5\"\n").unwrap();
+            persist_wallpaper_at(&path, standalone, &wallpaper).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("# keep me"));
+            assert!(text.contains("model = \"openai:gpt-5\""));
+            let config = parse(&text, standalone).unwrap().normalize();
+            assert_eq!(config.wallpaper, wallpaper);
+        }
+    }
+
+    #[test]
+    fn live_workspace_preferences_update_memory_only() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        assert!(set_project_alias("  ", Some("x")).is_err());
+        set_project_alias(" /repo/one ", Some(" One ")).unwrap();
+        assert_eq!(project_alias("/repo/one").as_deref(), Some("One"));
+        assert_eq!(
+            project_aliases().get("/repo/one").map(String::as_str),
+            Some("One")
+        );
+        set_project_alias("/repo/one", Some("   ")).unwrap();
+        assert!(project_alias("/repo/one").is_none());
+
+        assert!(!is_project_hidden(" /repo/two "));
+        hide_project(" /repo/two ").unwrap();
+        hide_project("/repo/two").unwrap();
+        assert!(is_project_hidden("/repo/two"));
+        assert_eq!(hidden_projects(), ["/repo/two"]);
+        unhide_project("/repo/two").unwrap();
+        assert!(!is_project_hidden("/repo/two"));
+        hide_project("/repo/one").unwrap();
+        hide_project("/repo/three").unwrap();
+        restore_all_hidden_projects().unwrap();
+        assert!(hidden_projects().is_empty());
+        assert!(hide_project("").is_err());
+
+        set_close_to_tray(true).unwrap();
+        assert!(close_to_tray_enabled());
+        assert!(close_to_tray_from_disk());
+        set_close_to_tray(false).unwrap();
+        assert!(!close_to_tray_enabled());
+        assert!(!close_to_tray_from_disk());
+        set_close_to_tray(cfg!(target_os = "windows")).unwrap();
+    }
+
+    #[test]
+    fn hidden_sessions_roundtrip_and_update_memory() {
+        let sessions = vec![
+            " s-1 ".to_string(),
+            "s-2".to_string(),
+            "s-1".to_string(),
+            "  ".to_string(),
+        ];
+        for standalone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, "# keep me\nmodel = \"openai:gpt-5\"\n").unwrap();
+            persist_workspace_value_at(
+                &path,
+                standalone,
+                "hidden_sessions",
+                &toml_inline(&sessions).unwrap(),
+            )
+            .unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("# keep me"));
+            assert_eq!(text.matches("hidden_sessions =").count(), 1);
+            let config = parse(&text, standalone).unwrap().normalize();
+            assert_eq!(config.workspace.hidden_sessions, ["s-1", "s-2"]);
+        }
+
+        restore_all_hidden_sessions().unwrap();
+        assert!(!is_session_hidden("s-1"));
+        hide_session(" s-1 ").unwrap();
+        hide_session("s-1").unwrap();
+        assert!(is_session_hidden("s-1"));
+        assert_eq!(hidden_sessions(), ["s-1"]);
+        assert!(hide_session("  ").is_err());
+        unhide_session("s-1").unwrap();
+        assert!(!is_session_hidden("s-1"));
+        hide_session("s-1").unwrap();
+        hide_session("s-2").unwrap();
+        restore_all_hidden_sessions().unwrap();
+        assert!(hidden_sessions().is_empty());
     }
 }

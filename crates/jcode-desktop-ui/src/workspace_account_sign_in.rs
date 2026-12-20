@@ -239,11 +239,11 @@ impl State {
 
     fn primary_label(&self) -> &'static str {
         match self.stage {
-            Stage::Welcome => "Sign in with email",
-            Stage::Sending => "Sending code…",
-            Stage::Code { .. } => "Verify",
-            Stage::Verifying { .. } => "Verifying…",
-            Stage::Complete { .. } => "Signed in",
+            Stage::Welcome => crate::tr("Sign in with email"),
+            Stage::Sending => crate::tr("Sending code…"),
+            Stage::Code { .. } => crate::tr("Verify"),
+            Stage::Verifying { .. } => crate::tr("Verifying…"),
+            Stage::Complete { .. } => crate::tr("Signed in"),
         }
     }
 }
@@ -255,7 +255,7 @@ fn network<T>(operation: impl std::future::Future<Output = T>) -> Result<T, Stri
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| "Could not start sign-in. Please try again.".to_string())
+        .map_err(|_| crate::tr("Could not start sign-in. Please try again.").to_string())
         .map(|runtime| runtime.block_on(operation))
 }
 
@@ -446,7 +446,14 @@ impl Workspace {
                     };
                     let showcase = samples
                         .into_iter()
-                        .map(|sample| (Some(format!("From {}", sample.source)), sample.turns))
+                        .map(|sample| {
+                            let title = if jcode_desktop_i18n::is_zh() {
+                                format!("来自 {}", sample.source)
+                            } else {
+                                format!("From {}", sample.source)
+                            };
+                            (Some(title), sample.turns)
+                        })
                         .collect();
                     demo._replay =
                         crate::panel::demo_replay::run_showcase(demo.panel.clone(), showcase, cx);
@@ -525,10 +532,14 @@ impl Workspace {
         let candidates = std::mem::take(&mut self.account_sign_in.candidates);
         if !selected.is_empty() && live() && rehearsal() {
             let count = selected.len();
-            self.status = format!(
-                "Rehearsal: would import {count} login{}",
-                if count == 1 { "" } else { "s" }
-            );
+            self.status = if jcode_desktop_i18n::is_zh() {
+                format!("演练：将导入 {count} 个登录")
+            } else {
+                format!(
+                    "Rehearsal: would import {count} login{}",
+                    if count == 1 { "" } else { "s" }
+                )
+            };
             self.finish_account_sign_in(window, cx);
             return;
         }
@@ -546,17 +557,45 @@ impl Workspace {
             self.account_sign_in.import_task = Some(cx.spawn(async move |this, cx| {
                 let result = import.await;
                 let _ = this.update(cx, |this, cx| {
+                    let zh = jcode_desktop_i18n::is_zh();
                     this.status = match result {
-                        Ok(Ok(outcome)) if outcome.imported == count => format!(
-                            "Imported {count} login{}",
-                            if count == 1 { "" } else { "s" }
-                        ),
-                        Ok(Ok(outcome)) => format!(
-                            "Imported {} of {count} logins. Check Accounts for details.",
-                            outcome.imported
-                        ),
-                        Ok(Err(error)) => format!("Could not import logins: {error}"),
-                        Err(error) => format!("Could not import logins: {error}"),
+                        Ok(Ok(outcome)) if outcome.imported == count => {
+                            if zh {
+                                format!("已导入 {count} 个登录")
+                            } else {
+                                format!(
+                                    "Imported {count} login{}",
+                                    if count == 1 { "" } else { "s" }
+                                )
+                            }
+                        }
+                        Ok(Ok(outcome)) => {
+                            if zh {
+                                format!(
+                                    "已导入 {}/{} 个登录，请在“账户”中查看详情。",
+                                    outcome.imported, count
+                                )
+                            } else {
+                                format!(
+                                    "Imported {} of {count} logins. Check Accounts for details.",
+                                    outcome.imported
+                                )
+                            }
+                        }
+                        Ok(Err(error)) => {
+                            if zh {
+                                format!("无法导入登录：{error}")
+                            } else {
+                                format!("Could not import logins: {error}")
+                            }
+                        }
+                        Err(error) => {
+                            if zh {
+                                format!("无法导入登录：{error}")
+                            } else {
+                                format!("Could not import logins: {error}")
+                            }
+                        }
                     };
                     this.account_sign_in.import_task = None;
                     accounts::request_refresh();
@@ -620,8 +659,11 @@ impl Workspace {
         // Skip always works, even if the preference cannot be written. Surface
         // the failure in the workspace rather than trapping the user here.
         if crate::config::persist_account_sign_in_handled().is_err() {
-            self.status =
-                "Could not save the welcome preference. Sign-in may be offered next launch.".into();
+            self.status = if jcode_desktop_i18n::is_zh() {
+                "无法保存欢迎设置，下次启动时可能会再次提示登录。".into()
+            } else {
+                "Could not save the welcome preference. Sign-in may be offered next launch.".into()
+            };
         }
         self.account_sign_in.visible = false;
         self.restore_account_theme(cx);
@@ -673,7 +715,7 @@ impl Workspace {
             let mut input = PromptInput::new(
                 cx,
                 if code {
-                    "6-digit code"
+                    crate::tr("6-digit code")
                 } else {
                     "you@example.com"
                 },
@@ -744,7 +786,7 @@ impl Workspace {
                     self.verify_account_code(digits, cx);
                 } else {
                     self.account_sign_in.error =
-                        Some("Enter the 6-digit code from the email.".into());
+                        Some(crate::tr("Enter the 6-digit code from the email.").into());
                     if let Some(input) = self.account_sign_in.input.clone() {
                         input.update(cx, |input, cx| input.set_content(text, cx));
                     }
@@ -782,9 +824,9 @@ impl Workspace {
         self.account_sign_in.keyboard_choice = None;
         if !looks_like_email(&email) {
             self.account_sign_in.error = Some(if email.is_empty() {
-                "Enter your email to sign in.".into()
+                crate::tr("Enter your email to sign in.").to_string()
             } else {
-                "Enter a valid email address.".into()
+                crate::tr("Enter a valid email address.").to_string()
             });
             if let Some(input) = self.account_sign_in.input.clone() {
                 input.update(cx, |input, cx| input.set_content(email, cx));
@@ -893,9 +935,15 @@ impl Workspace {
                     Ok(Ok(EmailCodeResult::Incorrect { attempts_remaining })) => retry(
                         this,
                         match attempts_remaining {
-                            Some(1) => "That code is not right. 1 try left.".into(),
-                            Some(n) => format!("That code is not right. {n} tries left."),
-                            None => "That code is not right.".into(),
+                            Some(1) => crate::tr("That code is not right. 1 try left.").into(),
+                            Some(n) => {
+                                if jcode_desktop_i18n::is_zh() {
+                                    format!("验证码不正确，还剩 {n} 次尝试机会。")
+                                } else {
+                                    format!("That code is not right. {n} tries left.")
+                                }
+                            }
+                            None => crate::tr("That code is not right.").into(),
                         },
                         cx,
                     ),
@@ -905,7 +953,8 @@ impl Workspace {
                         this.account_sign_in.input =
                             Some(this.new_account_input(email.clone(), cx));
                         this.account_sign_in_failed(
-                            "That code expired. Send a new one, or skip for now.".into(),
+                            crate::tr("That code expired. Send a new one, or skip for now.")
+                                .into(),
                             cx,
                         );
                     }
@@ -941,7 +990,9 @@ impl Workspace {
         self.account_sign_in.input = None;
         self.account_sign_in.error = crate::config::persist_account_sign_in_handled()
             .err()
-            .map(|_| "Signed in, but the welcome preference could not be saved.".into());
+            .map(|_| {
+                crate::tr("Signed in, but the welcome preference could not be saved.").to_string()
+            });
         self.account_sign_in.keyboard_choice = None;
         accounts::request_refresh();
         cx.notify();
@@ -957,14 +1008,18 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .py_3()
-            .child(div().text_size(px(12.0)).child("Jcode account"))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .child(crate::tr("Jcode account")),
+            )
             .child(
                 div()
                     .text_color(Theme::global().TEXT_DIM)
                     .child(if connected {
-                        "Account saved on this computer"
+                        crate::tr("Account saved on this computer")
                     } else {
-                        "Optional · Separate from your AI providers"
+                        crate::tr("Optional · Separate from your AI providers")
                     }),
             )
             .child(
@@ -1020,7 +1075,7 @@ impl Workspace {
                     div().w_full().max_w(px(LEFT_CONTENT_WIDTH)).flex().child(
                         account_button(
                             "account-sign-in-finish",
-                            "Finish onboarding",
+                            crate::tr("Finish onboarding"),
                             true,
                             self.account_sign_in.focused(Choice::Finish),
                         )
@@ -1169,9 +1224,9 @@ impl Workspace {
     fn account_onboarding_header(&self) -> gpui::Div {
         let theme = Theme::global();
         let title = match &self.account_sign_in.stage {
-            Stage::Code { .. } | Stage::Verifying { .. } => "Check your email",
-            Stage::Complete { .. } => "You're signed in",
-            _ => "Welcome to Jcode",
+            Stage::Code { .. } | Stage::Verifying { .. } => crate::tr("Check your email"),
+            Stage::Complete { .. } => crate::tr("You're signed in"),
+            _ => crate::tr("Welcome to Jcode"),
         };
         div()
             .flex()
@@ -1215,8 +1270,12 @@ impl Workspace {
         }
         let theme = Theme::global();
         let signed_in = match &state.stage {
-            Stage::Complete { email } => Some(format!("Signed in as {email}")),
-            _ if state.connected => Some("Signed in to Jcode".to_string()),
+            Stage::Complete { email } => Some(if jcode_desktop_i18n::is_zh() {
+                format!("已登录为 {email}")
+            } else {
+                format!("Signed in as {email}")
+            }),
+            _ if state.connected => Some(crate::tr("Signed in to Jcode").to_string()),
             _ => None,
         };
         let mut section =
@@ -1260,7 +1319,11 @@ impl Workspace {
                         .debug_selector(|| "account-sign-in-sent".into())
                         .text_size(px(12.0))
                         .text_color(theme.TEXT_DIM)
-                        .child(format!("We emailed a code to {email}")),
+                        .child(if jcode_desktop_i18n::is_zh() {
+                            format!("验证码已发送至 {email}")
+                        } else {
+                            format!("We emailed a code to {email}")
+                        }),
                 )
                 .child(
                     div()
@@ -1327,9 +1390,9 @@ impl Workspace {
             let picked = state.picked_email == Some(index);
             let focused = state.focused(Choice::Email(index));
             let action = if sending && picked {
-                "Sending…"
+                crate::tr("Sending…")
             } else {
-                "Send code"
+                crate::tr("Send code")
             };
             list = list.child(
                 div()
@@ -1372,7 +1435,7 @@ impl Workspace {
                                     .text_size(px(11.0))
                                     .text_color(theme.TEXT_DIM)
                                     .truncate()
-                                    .child(format!("from {}", detected.sources.join(", "))),
+                                    .child(from_label(&detected.sources.join(", "))),
                             ),
                     )
                     .child(
@@ -1549,7 +1612,7 @@ impl Workspace {
             let row = login_row(
                 candidate_logo(candidate.provider_summary()),
                 candidate.provider_summary().to_string(),
-                format!("from {}", candidate.source_name()),
+                from_label(candidate.source_name()),
                 div().child(toggle),
             )
             .id(("account-import", index))
@@ -1567,7 +1630,9 @@ impl Workspace {
         let active = Theme::active_preset();
         let expanded = state.theme_expanded;
         let label = if expanded {
-            "Hide themes".to_string()
+            crate::tr("Hide themes").to_string()
+        } else if jcode_desktop_i18n::is_zh() {
+            format!("主题：{}", active.label())
         } else {
             format!("Theme: {}", active.label())
         };
@@ -1722,7 +1787,7 @@ fn import_slider(importing: bool, focused: bool) -> gpui::Div {
             .justify_center()
             .text_size(px(12.0))
             .text_color(if active { theme.BG } else { theme.TEXT_DIM })
-            .child(text)
+            .child(crate::tr(text))
     };
     let (width, knob) = (px(116.0), px(58.0));
     div()
@@ -1771,7 +1836,7 @@ fn section(title: &'static str) -> gpui::Div {
         div()
             .text_size(px(15.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(title),
+            .child(crate::tr(title)),
     )
 }
 
@@ -1779,7 +1844,7 @@ fn subheading(text: &'static str) -> gpui::Div {
     div()
         .text_size(px(11.0))
         .text_color(Theme::global().TEXT_DIM)
-        .child(text)
+        .child(crate::tr(text))
 }
 
 fn empty_note(id: &'static str, text: &'static str) -> gpui::Div {
@@ -1787,7 +1852,15 @@ fn empty_note(id: &'static str, text: &'static str) -> gpui::Div {
         .debug_selector(move || id.into())
         .text_size(px(13.0))
         .text_color(Theme::global().TEXT_DIM)
-        .child(text)
+        .child(crate::tr(text))
+}
+
+fn from_label(source: &str) -> String {
+    if jcode_desktop_i18n::is_zh() {
+        format!("来自 {source}")
+    } else {
+        format!("from {source}")
+    }
 }
 
 fn login_row(logo: &str, name: String, detail: String, trailing: gpui::Div) -> gpui::Div {
@@ -1906,7 +1979,7 @@ fn account_button(
                 el.bg(theme.ACCENT.opacity(0.08))
             }
         })
-        .child(label)
+        .child(crate::tr(label))
 }
 
 #[cfg(test)]

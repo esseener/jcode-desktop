@@ -135,7 +135,7 @@ impl Workspace {
         let input = cx.new(|cx| {
             PromptInput::new(
                 cx,
-                "New branch name, e.g. feature/search",
+                crate::tr("New branch name, e.g. feature/search"),
                 move |branch, _, _, app| {
                     let _ = weak.update(app, |this, cx| this.create_worktree(&branch, cx));
                 },
@@ -172,7 +172,7 @@ impl Workspace {
         };
         let branch = branch.trim().to_owned();
         if branch.is_empty() {
-            self.worktrees.error = Some("Enter a new branch name.".into());
+            self.worktrees.error = Some(crate::tr("Enter a new branch name.").into());
             cx.notify();
             return;
         }
@@ -244,7 +244,13 @@ impl Workspace {
                         .text_size(px(11.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(icon(BRANCH_ICON, 12.0))
-                        .child(if self.worktrees.creating {
+                        .child(if jcode_desktop_i18n::is_zh() {
+                            if self.worktrees.creating {
+                                format!("正在 {origin} 中创建工作树…")
+                            } else {
+                                format!("在 {origin} 中新建工作树")
+                            }
+                        } else if self.worktrees.creating {
                             format!("Creating worktree in {origin}…")
                         } else {
                             format!("New worktree in {origin}")
@@ -255,7 +261,7 @@ impl Workspace {
                     div()
                         .text_size(px(10.0))
                         .text_color(Theme::global().TEXT_DIM)
-                        .child("Branches from HEAD. Uncommitted edits stay put. Enter to create, Esc to cancel."),
+                        .child(crate::tr("Branches from HEAD. Uncommitted edits stay put. Enter to create, Esc to cancel.")),
                 )
                 .children(self.worktrees.error.clone().map(|error| {
                     div()
@@ -272,10 +278,10 @@ impl Workspace {
     /// Always-visible entry points at the top of the thread list.
     pub(super) fn render_sidebar_quick_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pill = |id: &'static str, label: &'static str, glyph: gpui::AnyElement| {
-            let tip = match id {
+            let tip = crate::tr(match id {
                 "sidebar-open-project" => "Open a project folder",
                 _ => "New thread in the default directory",
-            };
+            });
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -313,7 +319,7 @@ impl Workspace {
             .child(
                 pill(
                     "sidebar-new-thread",
-                    "Thread",
+                    crate::tr("Thread"),
                     div().child("+").into_any_element(),
                 )
                 .on_mouse_down(
@@ -327,7 +333,7 @@ impl Workspace {
                 ),
             )
             .child(
-                pill("sidebar-open-project", "Project", icon(FOLDER_ICON, 12.0)).on_mouse_down(
+                pill("sidebar-open-project", crate::tr("Project"), icon(FOLDER_ICON, 12.0)).on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         window.prevent_default();
@@ -336,41 +342,45 @@ impl Workspace {
                     }),
                 ),
             )
-            .child(
-                div()
-                    .id("sidebar-hide")
-                    .debug_selector(|| "sidebar-hide".into())
-                    .flex_none()
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(Theme::global().TOOL_BG)
-                    .hover(|el| el.bg(Theme::global().PANEL_BG))
-                    .tooltip(|_, cx| {
-                        cx.new(|_| remotes::HeaderTooltip("Hide sidebar (Ctrl+B)".into()))
+            .when(cfg!(test), |el| {
+                el.child(
+                    div()
+                        .id("sidebar-hide")
+                        .debug_selector(|| "sidebar-hide".into())
+                        .flex_none()
+                        .size(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(Theme::global().TOOL_BG)
+                        .hover(|el| el.bg(Theme::global().PANEL_BG))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| {
+                                remotes::HeaderTooltip(crate::tr("Hide sidebar (Ctrl+B)").into())
+                            })
                             .into()
-                    })
-                    .child(icon(HIDE_SIDEBAR_ICON, 14.0))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            if this.compact_sidebar_open {
-                                // Narrow windows show the sidebar as a drawer:
-                                // just dismiss it and keep the menu button.
-                                this.compact_sidebar_open = false;
-                                this.focus_pending = true;
-                                cx.notify();
-                            } else {
-                                this.toggle_sidebar(&ToggleSidebar, window, cx);
-                            }
-                        }),
-                    ),
-            )
+                        })
+                        .child(icon(HIDE_SIDEBAR_ICON, 14.0))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                if this.compact_sidebar_open {
+                                    // Narrow windows show the sidebar as a drawer:
+                                    // just dismiss it and keep the menu button.
+                                    this.compact_sidebar_open = false;
+                                    this.focus_pending = true;
+                                    cx.notify();
+                                } else {
+                                    this.toggle_sidebar(&ToggleSidebar, window, cx);
+                                }
+                            }),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

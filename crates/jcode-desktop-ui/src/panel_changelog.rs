@@ -283,7 +283,7 @@ impl Panel {
                             el.child(
                                 div()
                                     .text_color(theme.TEXT_DIM)
-                                    .child("Git history wasn’t included in this build."),
+                                    .child(crate::tr("Git history wasn’t included in this build.")),
                             )
                             .when(!has_overview, |el| {
                                 el.child(markdown::render(
@@ -306,9 +306,13 @@ impl Panel {
                                         cx.notify();
                                     }))
                                     .child(if summary.remaining > 0 {
-                                        format!("See all changes · {} more", summary.remaining)
+                                        if jcode_desktop_i18n::is_zh() {
+                                            format!("查看全部变更 · 还有 {} 条", summary.remaining)
+                                        } else {
+                                            format!("See all changes · {} more", summary.remaining)
+                                        }
                                     } else {
-                                        "See all changes".into()
+                                        crate::tr("See all changes").to_string()
                                     }),
                             ),
                         ),
@@ -393,17 +397,17 @@ impl Panel {
                                 .mr_2()
                                 .text_size(px(14.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Changelog"),
+                                .child(crate::tr("Changelog")),
                         )
                         .child(self.update_view_button(
                             View::Latest,
-                            "Highlights",
+                            crate::tr("Highlights"),
                             "updates-latest",
                             cx,
                         ))
                         .child(self.update_view_button(
                             View::History,
-                            "All changes",
+                            crate::tr("All changes"),
                             "updates-history",
                             cx,
                         ))
@@ -418,7 +422,7 @@ impl Panel {
                                         cx,
                                     )
                                 })
-                                .child("Close"),
+                                .child(crate::tr("Close")),
                         ),
                 ),
             )

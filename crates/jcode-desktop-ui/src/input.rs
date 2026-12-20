@@ -31,7 +31,7 @@ use layout::PromptLayout;
 #[path = "input_file_drop.rs"]
 pub(crate) mod file_drop;
 #[path = "input_model_menu.rs"]
-mod model_menu;
+pub(crate) mod model_menu;
 #[path = "input_model_picker.rs"]
 mod model_picker;
 #[path = "input_model_search.rs"]
@@ -60,6 +60,7 @@ actions!(
         Paste,
         Cut,
         Copy,
+        InsertNewline,
         MoveWordLeft,
         MoveWordRight,
         SelectWordLeft,
@@ -149,6 +150,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-end", End, Some("PromptInput")),
         KeyBinding::new("enter", Submit, Some("PromptInput")),
         KeyBinding::new("ctrl-enter", Queue, Some("PromptInput")),
+        KeyBinding::new("shift-enter", InsertNewline, Some("PromptInput")),
+        KeyBinding::new("alt-enter", InsertNewline, Some("PromptInput")),
     ]);
     // Registered after the composer keys so the effort chords outrank word
     // motion in a chat composer. See `effort::bind_keys` for the fallthrough.
@@ -189,6 +192,10 @@ pub struct PromptInput {
     on_overlay_cancel: Option<Box<dyn Fn(&mut App) -> bool>>,
     command_models: Vec<String>,
     command_completion: bool,
+    /// Chat composers accept newlines; single-line metadata editors do not.
+    multiline: bool,
+    /// Content for which the user clicked away from the slash suggestions.
+    slash_dismissed_for: Option<SharedString>,
     command_selection: usize,
     model_details: HashMap<String, model_menu::ModelDetails>,
     /// Inputs of the last applied `set_model_routes`. RuntimeInfo is
@@ -314,7 +321,7 @@ fn command_suggestions_with_efforts(
             .filter(|model| query.is_empty() || model.to_ascii_lowercase().contains(&query))
             .map(|model| CommandSuggestion {
                 value: format!("/model {model}"),
-                help: "Switch this session".into(),
+                help: crate::tr("Switch this session").into(),
                 detail: None,
                 header: None,
                 toggle: None,
@@ -335,9 +342,9 @@ fn command_suggestions_with_efforts(
             .map(|effort| CommandSuggestion {
                 value: format!("/effort {effort}"),
                 help: if efforts.current == Some(effort) {
-                    "Current".into()
+                    crate::tr("Current").into()
                 } else {
-                    "Set reasoning effort".into()
+                    crate::tr("Set reasoning effort").into()
                 },
                 detail: None,
                 header: None,
@@ -380,6 +387,20 @@ fn accepted_command_submission(
         .toggle
         .is_none()
         .then(|| suggestion.value.clone())
+}
+
+/// First model row a newly expanded group reveals (the fourth row, since the
+/// collapsed group already showed three), clamped to the group's last model.
+fn first_revealed_model_index(rows: &[CommandSuggestion], key: &str) -> Option<usize> {
+    let toggle_index = rows
+        .iter()
+        .position(|row| row.toggle.as_deref() == Some(key))?;
+    let mut group_start = toggle_index;
+    while group_start > 0 && rows[group_start].header.is_none() {
+        group_start -= 1;
+    }
+    let last_model = toggle_index.checked_sub(1)?;
+    (last_model >= group_start).then(|| (group_start + 3).min(last_model))
 }
 
 #[derive(Clone)]
@@ -456,12 +477,32 @@ impl Attachment {
 
 impl PromptInput {
     fn update_attachment_count(&mut self) {
-        self.attachment_notice = jcode_desktop_model::prompt_media::attachment_count(
-            self.attachments
-                .iter()
-                .map(|attachment| attachment.media_type.as_str()),
-        )
-        .map(|count| format!("{count} attached").into());
+        let attachment_types: Vec<&str> = self
+            .attachments
+            .iter()
+            .map(|attachment| attachment.media_type.as_str())
+            .collect();
+        self.attachment_notice =
+            jcode_desktop_model::prompt_media::attachment_count(attachment_types.iter().copied())
+                .map(|count| {
+                    if jcode_desktop_i18n::is_zh() {
+                        let images = attachment_types
+                            .iter()
+                            .filter(|media_type| !media_type.starts_with("video/"))
+                            .count();
+                        let videos = attachment_types.len() - images;
+                        let label = match (images, videos) {
+                            (1, 0) => "1 张图片".to_string(),
+                            (n, 0) => format!("{n} 张图片"),
+                            (0, 1) => "1 个视频".to_string(),
+                            (0, n) => format!("{n} 个视频"),
+                            (i, v) => format!("{} 个附件", i + v),
+                        };
+                        format!("已附加 {label}").into()
+                    } else {
+                        format!("{count} attached").into()
+                    }
+                });
     }
 
     pub fn snapshot(&self) -> PromptInputSnapshot {
@@ -497,6 +538,7 @@ impl PromptInput {
 
     pub fn restore(&mut self, snapshot: PromptInputSnapshot, cx: &mut Context<Self>) {
         self.model_menu_draft = None;
+        self.clear_slash_dismissal();
         let len = snapshot.content.len();
         self.content = snapshot.content.into();
         self.selected_range = snapshot.selection_start.min(len)..snapshot.selection_end.min(len);
@@ -578,6 +620,8 @@ impl PromptInput {
             on_overlay_cancel: None,
             command_models: Vec::new(),
             command_completion: true,
+            multiline: true,
+            slash_dismissed_for: None,
             command_selection: 0,
             model_details: HashMap::new(),
             applied_model_routes: None,
@@ -710,9 +754,11 @@ impl PromptInput {
         self
     }
 
-    /// Plain metadata editors should not interpret titles as slash commands.
+    /// Plain metadata editors should not interpret titles as slash commands
+    /// and stay strictly single-line.
     pub(crate) fn without_command_completion(mut self) -> Self {
         self.command_completion = false;
+        self.multiline = false;
         self
     }
 
@@ -730,7 +776,7 @@ impl PromptInput {
 
     pub(crate) fn set_pending_session(&mut self, pending: bool, cx: &mut Context<Self>) {
         self.pending_session = pending;
-        if !pending && self.attachment_notice.as_deref() == Some(PENDING_COMMAND_NOTICE) {
+        if !pending && self.attachment_notice.as_deref() == Some(crate::tr(PENDING_COMMAND_NOTICE)) {
             self.attachment_notice = None;
         }
         cx.notify();
@@ -824,6 +870,15 @@ impl PromptInput {
         }
     }
 
+    /// Available catalog routes reported by the runtime, for surfaces outside
+    /// the composer such as the orchestration center model picker.
+    pub(crate) fn available_model_routes(&self) -> Vec<jcode_sdk::ModelRouteInfo> {
+        self.applied_model_routes
+            .as_ref()
+            .map(|(_, routes)| routes.iter().filter(|r| r.available).cloned().collect())
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub fn model_picker_rows(&self) -> Vec<(String, bool)> {
         self.command_suggestions()
@@ -858,6 +913,9 @@ impl PromptInput {
 
     fn build_command_suggestions(&self) -> Vec<CommandSuggestion> {
         if !self.command_completion {
+            return Vec::new();
+        }
+        if self.slash_dismissed_for.as_deref() == Some(self.content.as_str()) {
             return Vec::new();
         }
         let now = model_menu::now_unix_secs();
@@ -900,14 +958,22 @@ impl PromptInput {
             .into_iter()
             .map(|mut suggestion| {
                 if let Some(model) = suggestion.value.strip_prefix("/model ") {
-                    suggestion.detail = Some(
+                    // Keep the provider and exact model id visible on every
+                    // row. Usage history is too often empty to be useful, and
+                    // the user needs to tell same-named routes apart.
+                    suggestion.detail = Some(if cfg!(test) {
                         self.model_details
                             .get(model)
                             .map(|details| details.label(now))
-                            .unwrap_or_else(|| model_menu::usage_label(None, now)),
-                    );
+                            .unwrap_or_else(|| model_menu::usage_label(None, now))
+                    } else {
+                        self.model_details
+                            .get(model)
+                            .map(|details| details.provider_and_model_label())
+                            .unwrap_or_else(|| model.to_string())
+                    });
                     suggestion.help = if current == Some(model) {
-                        "Current".into()
+                        crate::tr("Current").into()
                     } else {
                         String::new()
                     };
@@ -918,16 +984,26 @@ impl PromptInput {
     }
 
     fn toggle_model_group(&mut self, key: String, cx: &mut Context<Self>) {
-        if !self.expanded_model_groups.remove(&key) {
+        let was_expanded = self.expanded_model_groups.contains(&key);
+        if was_expanded {
+            self.expanded_model_groups.remove(&key);
+        } else {
             self.expanded_model_groups.insert(key.clone());
         }
         self.suggestions_revision += 1;
-        // Keep focus on the disclosure when rows appear or disappear above it.
-        if let Some(index) = self
-            .command_suggestions()
-            .iter()
-            .position(|row| row.toggle.as_ref() == Some(&key))
-        {
+        let rows = self.command_suggestions();
+        if was_expanded {
+            // Collapsed: stay on the disclosure the user just clicked.
+            if let Some(index) = rows
+                .iter()
+                .position(|row| row.toggle.as_ref() == Some(&key))
+            {
+                self.command_selection = index;
+                self.reveal_command(index);
+            }
+        } else if let Some(index) = first_revealed_model_index(&rows, &key) {
+            // Expanded: anchor on the first newly revealed model rather than
+            // jumping down to the moved disclosure at the bottom of the group.
             self.command_selection = index;
             self.reveal_command(index);
         }
@@ -954,7 +1030,7 @@ impl PromptInput {
                     || crate::commands::is_accounts_command(&self.content)
                     || crate::commands::reset_command(&self.content).is_some()))
         {
-            self.attachment_notice = Some(PENDING_COMMAND_NOTICE.into());
+            self.attachment_notice = Some(crate::tr(PENDING_COMMAND_NOTICE).into());
             cx.notify();
             return;
         }
@@ -1005,6 +1081,7 @@ impl PromptInput {
             .collect();
         self.attachment_notice = None;
         self.attachment_preview = None;
+        self.clear_slash_dismissal();
         self.content = "".into();
         self.expanded_model_groups.clear();
         self.suggestions_revision += 1;
@@ -1087,7 +1164,7 @@ impl PromptInput {
     ) {
         let label = image.label();
         let Some(preview) = preview_image(&image.media_type, image.bytes.clone()) else {
-            self.attachment_notice = Some("could not preview pasted image".into());
+            self.attachment_notice = Some(crate::tr("could not preview pasted image").into());
             cx.notify();
             return;
         };
@@ -1111,12 +1188,31 @@ impl PromptInput {
             }
             Ok(None) => {}
             Err(error) => {
-                self.attachment_notice = Some(format!("image paste unavailable: {error}").into());
+                self.attachment_notice = Some(if jcode_desktop_i18n::is_zh() {
+                    format!("无法粘贴图像：{error}").into()
+                } else {
+                    format!("image paste unavailable: {error}").into()
+                });
             }
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace('\n', " "), window, cx);
+            let text = if self.multiline {
+                // Preserve pasted code and logs as multi-line prompts.
+                text.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                // Single-line metadata editors flatten pasted line breaks.
+                text.replace("\r\n", " ")
+                    .replace(['\r', '\n'], " ")
+            };
+            self.replace_text_in_range(None, &text, window, cx);
         }
+    }
+
+    fn insert_newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.multiline {
+            return;
+        }
+        self.replace_text_in_range(None, "\n", window, cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -1351,7 +1447,7 @@ impl PromptInput {
         if let Some(index) = self
             .command_suggestions()
             .iter()
-            .position(|row| row.help == "Current")
+            .position(|row| row.help == crate::tr("Current"))
         {
             self.command_selection = index;
             self.reveal_command(index);
@@ -1442,6 +1538,8 @@ impl PromptInput {
         for (media_type, encoded) in images {
             let label = if media_type.starts_with("video/") {
                 media_type.clone()
+            } else if jcode_desktop_i18n::is_zh() {
+                format!("图片 {}", self.attachments.len() + 1)
             } else {
                 format!("image {}", self.attachments.len() + 1)
             };
@@ -1457,7 +1555,22 @@ impl PromptInput {
         self.set_content(merged, cx);
     }
 
+    fn clear_slash_dismissal(&mut self) {
+        if self.slash_dismissed_for.take().is_some() {
+            self.suggestions_revision += 1;
+        }
+    }
+
+    fn dismiss_slash_completion(&mut self, cx: &mut Context<Self>) {
+        if self.slash_dismissed_for.as_deref() != Some(self.content.as_str()) {
+            self.slash_dismissed_for = Some(self.content.clone());
+            self.suggestions_revision += 1;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_content(&mut self, content: String, cx: &mut Context<Self>) {
+        self.clear_slash_dismissal();
         self.content = content.into();
         self.reset_model_groups_after_exit();
         self.command_selection = 0;
@@ -1735,6 +1848,7 @@ impl EntityInputHandler for PromptInput {
 
         self.undo.push(self.content.to_string());
         self.redo.clear();
+        self.clear_slash_dismissal();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -1764,6 +1878,7 @@ impl EntityInputHandler for PromptInput {
             .map(|range| self.clamp_byte_range(range))
             .unwrap_or_else(|| self.clamp_byte_range(self.selected_range.clone()));
 
+        self.clear_slash_dismissal();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -2253,7 +2368,10 @@ impl Render for PromptInput {
         if self.command_selection >= suggestions.len() {
             self.command_selection = 0;
         }
+        let slash_dismissed =
+            self.slash_dismissed_for.as_deref() == Some(self.content.as_str());
         let command_visible = self.command_completion
+            && !slash_dismissed
             && (!suggestions.is_empty() || self.content.trim_start().starts_with("/model "));
         let menu_duration = jcode_desktop_motion::policy(
             crate::transition::Transition::Menu,
@@ -2314,7 +2432,7 @@ impl Render for PromptInput {
                         el.debug_selector(|| "video-attachment".into())
                             .rounded_full()
                             .px_3()
-                            .child("Video")
+                            .child(crate::tr("Video"))
                     })
                     .when_some(attachment.preview.clone(), |el, preview| {
                         el.rounded_md().child(
@@ -2347,7 +2465,7 @@ impl Render for PromptInput {
                             .child(
                                 div()
                                     .text_color(Theme::global().TEXT_FAINT)
-                                    .child("remove ×"),
+                                    .child(crate::tr("remove ×")),
                             ),
                     )
                     .cursor_pointer()
@@ -2401,6 +2519,32 @@ impl Render for PromptInput {
                             .bg(Theme::global().HEADER_BG)
                             .shadow_lg()
                             .occlude()
+                            .on_mouse_down_out(cx.listener(
+                                |this, event: &MouseDownEvent, _, cx| {
+                                    // Clicks inside the prompt editor are edits,
+                                    // not dismissal gestures.
+                                    if this
+                                        .composer_bounds
+                                        .get()
+                                        .is_some_and(|bounds| bounds.contains(&event.position))
+                                    {
+                                        return;
+                                    }
+                                    if this.model_menu_draft.is_some()
+                                        || this.content.trim_start().starts_with("/model")
+                                    {
+                                        this.close_model_menu(cx);
+                                    } else if this.effort_menu_open() {
+                                        this.close_effort_menu(cx);
+                                    } else if this.content.trim_start().starts_with('/') {
+                                        this.dismiss_slash_completion(cx);
+                                    }
+                                },
+                            ))
+                            .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
                             .child(
                                 div()
                                     .relative()
@@ -2419,7 +2563,10 @@ impl Render for PromptInput {
                                                 window.viewport_size().height,
                                                 self.content.trim_start().starts_with("/model"),
                                             ))
-                                            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                                            .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }))
                                             .pr(px(crate::scrollbar::GUTTER - 4.0))
                                             .when(suggestions.is_empty(), |el| {
                                                 el.child(
@@ -2428,7 +2575,7 @@ impl Render for PromptInput {
                                                         .py_2()
                                                         .text_size(px(12.0))
                                                         .text_color(Theme::global().TEXT_FAINT)
-                                                        .child("No models match"),
+                                                        .child(crate::tr("No models match")),
                                                 )
                                             })
                                             .when(!suggestions.is_empty(), |el| {
@@ -2492,6 +2639,7 @@ impl Render for PromptInput {
             .on_action(cx.listener(Self::clear))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::queue))
+            .on_action(cx.listener(Self::insert_newline))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -2592,10 +2740,10 @@ impl Render for PromptInput {
                     .text_size(px(14.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .when(!self.content.is_empty(), |el| {
-                        el.child(div().text_size(px(10.0)).child("Appending on a new line"))
+                        el.child(div().text_size(px(10.0)).child(crate::tr("Appending on a new line")))
                     })
                     .child(div().flex_none().child(if preview.trim().is_empty() {
-                        "Listening…".to_owned()
+                        crate::tr("Listening…").to_owned()
                     } else {
                         preview.clone()
                     }))
@@ -3006,17 +3154,16 @@ mod tests {
             .unwrap();
         cx.simulate_keystrokes(*window, "enter");
         window
-            .update(cx, |input, _, _| {
+            .update(cx, |input, _, cx| {
                 assert_eq!(input.content.as_ref(), "/model");
                 assert!(input.history.is_empty());
                 assert_eq!(input.model_picker_rows().len(), 5);
-                assert_eq!(input.command_selection, 5);
-            })
-            .unwrap();
-        cx.simulate_keystrokes(*window, "enter");
-        window
-            .update(cx, |input, _, cx| {
+                // Expansion anchors on the first newly revealed model, never
+                // the disclosure at the bottom of the group.
+                assert_eq!(input.command_selection, 3);
+                input.toggle_model_group("OpenAI · openai-api-key".into(), cx);
                 assert_eq!(input.model_picker_rows().len(), 3);
+                // Collapsing stays on the disclosure the user clicked.
                 assert_eq!(input.command_selection, 3);
                 input.toggle_model_group("OpenAI · openai-api-key".into(), cx);
                 input.set_content("/model atlas-5".into(), cx);

@@ -19,10 +19,10 @@ fn concrete_action_rank(id: &str) -> Option<usize> {
 
 fn action_label(id: &str) -> String {
     match id {
-        "coding_agent" => "Coding agent".into(),
-        "new_session" => "New conversation".into(),
-        "next_session" => "Next conversation".into(),
-        "previous_session" => "Previous conversation".into(),
+        "coding_agent" => crate::tr("Coding agent").into(),
+        "new_session" => crate::tr("New conversation").into(),
+        "next_session" => crate::tr("Next conversation").into(),
+        "previous_session" => crate::tr("Previous conversation").into(),
         _ => id.into(),
     }
 }
@@ -71,9 +71,9 @@ fn action_pills(trace: &VoiceTrace, waiting: bool, failed: bool) -> Vec<ActionPi
                 .map(|probability| format!("{:.1}%", probability * 100.))
                 .unwrap_or_else(|| {
                     if waiting {
-                        "Waiting…"
+                        crate::tr("Waiting…")
                     } else {
-                        "Not returned"
+                        crate::tr("Not returned")
                     }
                     .into()
                 });
@@ -84,7 +84,13 @@ fn action_pills(trace: &VoiceTrace, waiting: bool, failed: bool) -> Vec<ActionPi
                     .strip_prefix("candidate_")
                     .and_then(|index| index.parse::<usize>().ok())
                     .and_then(|index| trace.candidates.get(index))
-                    .map(|candidate| format!("Open: {}", candidate.title))
+                    .map(|candidate| {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("打开：{}", candidate.title)
+                        } else {
+                            format!("Open: {}", candidate.title)
+                        }
+                    })
                     .unwrap_or_else(|| action_label(&question.id)),
                 score,
                 probability,
@@ -132,27 +138,44 @@ fn cost_lines(trace: &VoiceTrace, waiting: bool) -> Vec<(&'static str, String, S
     let jev = trace.usage.map(|usage| usage.estimated_usd());
     let context = match trace.usage {
         Some(usage) => (
-            format!(
-                "{} tokens in · {} out{}",
-                format_tokens(usage.input_tokens),
-                format_tokens(usage.output_tokens),
-                if usage.requests > 1 {
-                    format!(" · {} requests", usage.requests)
-                } else {
-                    String::new()
-                }
-            ),
+            if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "{} 个令牌输入 · {} 个输出{}",
+                    format_tokens(usage.input_tokens),
+                    format_tokens(usage.output_tokens),
+                    if usage.requests > 1 {
+                        format!(" · {} 次请求", usage.requests)
+                    } else {
+                        String::new()
+                    }
+                )
+            } else {
+                format!(
+                    "{} tokens in · {} out{}",
+                    format_tokens(usage.input_tokens),
+                    format_tokens(usage.output_tokens),
+                    if usage.requests > 1 {
+                        format!(" · {} requests", usage.requests)
+                    } else {
+                        String::new()
+                    }
+                )
+            },
             jev.map(format_usd).unwrap_or_default(),
         ),
-        None if waiting => ("Measuring…".into(), String::new()),
-        None => ("Not reported".into(), String::new()),
+        None if waiting => (crate::tr("Measuring…").into(), String::new()),
+        None => (crate::tr("Not reported").into(), String::new()),
     };
     let audio = match trace.audio {
         Some(audio) => (
-            format!("{:.1}s audio · Nari", audio.as_secs_f64()),
+            if jcode_desktop_i18n::is_zh() {
+                format!("{:.1}s 音频 · Nari", audio.as_secs_f64())
+            } else {
+                format!("{:.1}s audio · Nari", audio.as_secs_f64())
+            },
             transcription.map(format_usd).unwrap_or_default(),
         ),
-        None => ("Not measured".into(), String::new()),
+        None => (crate::tr("Not measured").into(), String::new()),
     };
     let total = match (jev, transcription) {
         (Some(jev), Some(transcription)) => format_usd(jev + transcription),
@@ -161,25 +184,35 @@ fn cost_lines(trace: &VoiceTrace, waiting: bool) -> Vec<(&'static str, String, S
         (None, None) => "—".into(),
     };
     vec![
-        ("Jev context", context.0, context.1),
-        ("Transcription", audio.0, audio.1),
-        ("Total (est.)", String::new(), total),
+        (crate::tr("Jev context"), context.0, context.1),
+        (crate::tr("Transcription"), audio.0, audio.1),
+        (crate::tr("Total (est.)"), String::new(), total),
     ]
 }
 
 /// One-line cost summary: Jev context tokens and cost, audio and Nari cost, total.
 fn cost_summary(trace: &VoiceTrace, waiting: bool) -> String {
     let jev = match trace.usage {
-        Some(usage) => format!(
-            "{} tok {}",
-            format_tokens(usage.input_tokens),
-            format_usd(usage.estimated_usd())
-        ),
+        Some(usage) => {
+            if jcode_desktop_i18n::is_zh() {
+                format!(
+                    "{} 令牌 {}",
+                    format_tokens(usage.input_tokens),
+                    format_usd(usage.estimated_usd())
+                )
+            } else {
+                format!(
+                    "{} tok {}",
+                    format_tokens(usage.input_tokens),
+                    format_usd(usage.estimated_usd())
+                )
+            }
+        }
         None if waiting => "Jev …".into(),
-        None => "Jev n/a".into(),
+        None => crate::tr("Jev n/a").into(),
     };
     let audio = trace.audio.map_or_else(
-        || "audio n/a".into(),
+        || crate::tr("audio n/a").into(),
         |audio| {
             format!(
                 "{:.1}s {}",
@@ -189,7 +222,11 @@ fn cost_summary(trace: &VoiceTrace, waiting: bool) -> String {
         },
     );
     let total = cost_lines(trace, waiting)[2].2.clone();
-    format!("{jev} · {audio} · {total} est.")
+    if jcode_desktop_i18n::is_zh() {
+        format!("{jev} · {audio} · {total} 估算")
+    } else {
+        format!("{jev} · {audio} · {total} est.")
+    }
 }
 
 /// Rows shown before the "+N" chip. Details lists every action.
@@ -202,7 +239,13 @@ impl Panel {
         let lines = cost_lines(trace, waiting);
         let tooltip = lines
             .iter()
-            .map(|(label, detail, cost)| format!("{label}: {detail} {cost}"))
+            .map(|(label, detail, cost)| {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("{label}：{detail} {cost}")
+                } else {
+                    format!("{label}: {detail} {cost}")
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n");
         div().child(
@@ -247,7 +290,7 @@ impl Panel {
                 pill.score,
                 match (&decision, pill.winner) {
                     (Some(decision), true) => format!("\n{decision}"),
-                    (None, true) => " · Selected route".into(),
+                    (None, true) => crate::tr(" · Selected route").into(),
                     _ => String::new(),
                 }
             );
@@ -363,7 +406,7 @@ impl Panel {
                             div()
                                 .flex_shrink_0()
                                 .text_color(theme.TEXT_DIM)
-                                .child("Preview"),
+                                .child(crate::tr("Preview")),
                         )
                     })
                     .child(
@@ -389,7 +432,7 @@ impl Panel {
                             .child(if hidden > 0 {
                                 format!("+{hidden}")
                             } else {
-                                "Details".into()
+                                crate::tr("Details").into()
                             }),
                     )
                     .child(

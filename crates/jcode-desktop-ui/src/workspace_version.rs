@@ -2,27 +2,69 @@
 use super::*;
 use crate::updates::{ReleaseStatus, UpdateState};
 
+fn is_zh() -> bool {
+    jcode_desktop_i18n::is_zh()
+}
+
+/// English preserves the upstream copy verbatim; Chinese returns the translation.
+fn zh_text(en: &'static str, zh: &'static str) -> &'static str {
+    if is_zh() { zh } else { en }
+}
+
 fn status_label(
     release: &ReleaseStatus,
     update: &UpdateState,
     source: bool,
 ) -> (String, Option<&'static str>) {
     match update {
-        UpdateState::Checking => ("Updating…".into(), None),
-        UpdateState::Available { version } => (format!("Downloading {version}…"), None),
-        UpdateState::ReadyToRestart { .. } => ("Update ready".into(), Some("Restart")),
-        UpdateState::Finished { .. } => ("Update result".into(), None),
-        UpdateState::Failed { .. } => ("Update failed".into(), Some("Retry")),
+        UpdateState::Checking => (zh_text("Updating…", "正在更新…").to_owned(), None),
+        UpdateState::Available { version } => (
+            if is_zh() {
+                format!("正在下载 {version}…")
+            } else {
+                format!("Downloading {version}…")
+            },
+            None,
+        ),
+        UpdateState::ReadyToRestart { .. } => (
+            zh_text("Update ready", "更新已就绪").to_owned(),
+            Some(zh_text("Restart", "重启")),
+        ),
+        UpdateState::Finished { .. } => (zh_text("Update result", "更新结果").to_owned(), None),
+        UpdateState::Failed { .. } => (
+            zh_text("Update failed", "更新失败").to_owned(),
+            Some(zh_text("Retry", "重试")),
+        ),
         UpdateState::Idle => match release {
-            ReleaseStatus::Unknown | ReleaseStatus::Checking => {
-                ("Checking for updates…".into(), None)
-            }
-            ReleaseStatus::Current { .. } => ("No channel update".into(), None),
+            ReleaseStatus::Unknown | ReleaseStatus::Checking => (
+                zh_text("Checking for updates…", "正在检查更新…").to_owned(),
+                None,
+            ),
+            ReleaseStatus::Current { .. } => (
+                zh_text("No channel update", "当前渠道已是最新版本").to_owned(),
+                None,
+            ),
             // A source checkout cannot install a release in place.
-            ReleaseStatus::Newer { version } if source => (format!("{version} released"), None),
-            ReleaseStatus::Newer { version } => (format!("{version} available"), Some("Update")),
-            ReleaseStatus::Error { .. } => ("Unable to check".into(), None),
-            ReleaseStatus::Source => ("Development build".into(), None),
+            ReleaseStatus::Newer { version } if source => (
+                if is_zh() {
+                    format!("{version} 已发布")
+                } else {
+                    format!("{version} released")
+                },
+                None,
+            ),
+            ReleaseStatus::Newer { version } => (
+                if is_zh() {
+                    format!("{version} 可用")
+                } else {
+                    format!("{version} available")
+                },
+                Some(zh_text("Update", "更新")),
+            ),
+            ReleaseStatus::Error { .. } => {
+                (zh_text("Unable to check", "无法检查更新").to_owned(), None)
+            }
+            ReleaseStatus::Source => (zh_text("Development build", "开发版本").to_owned(), None),
         },
     }
 }
@@ -39,15 +81,36 @@ enum Tone {
 /// `None` when the Restart or Update action already says it.
 fn check_feedback(release: &ReleaseStatus, update: &UpdateState) -> Option<(String, Tone)> {
     Some(match update {
-        UpdateState::Checking => ("Checking…".into(), Tone::Busy),
-        UpdateState::Available { version } => (format!("Downloading {version}…"), Tone::Busy),
+        UpdateState::Checking => (zh_text("Checking…", "正在检查…").into(), Tone::Busy),
+        UpdateState::Available { version } => (
+            if is_zh() {
+                format!("正在下载 {version}…")
+            } else {
+                format!("Downloading {version}…")
+            },
+            Tone::Busy,
+        ),
         UpdateState::ReadyToRestart { .. } => return None,
-        UpdateState::Failed { .. } => ("Update failed".into(), Tone::Bad),
+        UpdateState::Failed { .. } => (zh_text("Update failed", "更新失败").into(), Tone::Bad),
         UpdateState::Finished { .. } | UpdateState::Idle => match release {
-            ReleaseStatus::Unknown | ReleaseStatus::Checking => ("Checking…".into(), Tone::Busy),
-            ReleaseStatus::Current { .. } => ("No channel update".into(), Tone::Good),
-            ReleaseStatus::Newer { version } => (format!("v{version} out"), Tone::News),
-            ReleaseStatus::Error { .. } => ("Couldn't check".into(), Tone::Bad),
+            ReleaseStatus::Unknown | ReleaseStatus::Checking => {
+                (zh_text("Checking…", "正在检查…").into(), Tone::Busy)
+            }
+            ReleaseStatus::Current { .. } => (
+                zh_text("No channel update", "当前渠道已是最新版本").into(),
+                Tone::Good,
+            ),
+            ReleaseStatus::Newer { version } => (
+                if is_zh() {
+                    format!("v{version} 已发布")
+                } else {
+                    format!("v{version} out")
+                },
+                Tone::News,
+            ),
+            ReleaseStatus::Error { .. } => {
+                (zh_text("Couldn't check", "无法检查").into(), Tone::Bad)
+            }
             ReleaseStatus::Source => return None,
         },
     })
@@ -61,6 +124,12 @@ fn visible_feedback() -> Option<(String, Tone)> {
 
 const CHAR_WIDTH: f32 = 5.4;
 
+fn label_width(text: &str) -> f32 {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { CHAR_WIDTH } else { CHAR_WIDTH * 1.8 })
+        .sum()
+}
+
 /// Size the pill to its short version string, with room for an optional action
 /// and the result of a check the user asked for.
 pub(super) fn pill_width() -> f32 {
@@ -71,10 +140,8 @@ pub(super) fn pill_width() -> f32 {
     );
     let version =
         ((crate::build_info::VERSION.len() + 1) as f32 * CHAR_WIDTH + 16.0).clamp(64.0, 132.0);
-    let feedback = visible_feedback().map_or(0.0, |(text, _)| {
-        text.chars().count() as f32 * CHAR_WIDTH + 8.0
-    });
-    (version + feedback + action.map_or(0.0, |label| label.len() as f32 * CHAR_WIDTH + 12.0)).ceil()
+    let feedback = visible_feedback().map_or(0.0, |(text, _)| label_width(&text) + 8.0);
+    (version + feedback + action.map_or(0.0, |label| label_width(label) + 12.0)).ceil()
 }
 
 impl Workspace {
@@ -90,7 +157,11 @@ impl Workspace {
         }
         if updates::request_now() == updates::UpdateRequest::Unavailable {
             updates::set(UpdateState::Failed {
-                message: "Automatic updates are unavailable in this build. Install the latest Desktop release manually.".into(),
+                message: zh_text(
+                    "Automatic updates are unavailable in this build. Install the latest Desktop release manually.",
+                    "此版本不支持自动更新。请手动安装最新的 Desktop 发行版。",
+                )
+                .into(),
             });
         }
     }
@@ -139,13 +210,35 @@ impl Workspace {
             self.version_pulse.retain(|_| false);
         }
         let detail = match &update {
-            UpdateState::Finished { message } if matches!(&release, ReleaseStatus::Current { .. }) => format!("{message} Betas published separately are not offered by this check."),
+            UpdateState::Finished { message } if matches!(&release, ReleaseStatus::Current { .. }) => {
+                if is_zh() {
+                    format!("{message} 单独发布的测试版不在此检查范围内。")
+                } else {
+                    format!("{message} Betas published separately are not offered by this check.")
+                }
+            }
             UpdateState::Finished { message } | UpdateState::Failed { message } => message.clone(),
             _ => match &release {
                 ReleaseStatus::Error { message } => message.clone(),
-                ReleaseStatus::Source => "Local source build. Release status cannot establish whether this checkout is current. Use Ctrl+R to rebuild local changes.".into(),
-                ReleaseStatus::Current { latest } => format!("Update channel: v{latest}. Betas published separately are not offered by this check."),
-                ReleaseStatus::Newer { version } if updates::is_source_build() => format!("v{version} is released. This source build updates through Git and Ctrl+R."),
+                ReleaseStatus::Source => zh_text(
+                    "Local source build. Release status cannot establish whether this checkout is current. Use Ctrl+R to rebuild local changes.",
+                    "本地源码构建。发布状态无法判断此检出是否为最新版本。使用 Ctrl+R 重新构建本地更改。",
+                )
+                .into(),
+                ReleaseStatus::Current { latest } => {
+                    if is_zh() {
+                        format!("更新渠道：v{latest}。单独发布的测试版不在此检查范围内。")
+                    } else {
+                        format!("Update channel: v{latest}. Betas published separately are not offered by this check.")
+                    }
+                }
+                ReleaseStatus::Newer { version } if updates::is_source_build() => {
+                    if is_zh() {
+                        format!("v{version} 已发布。此源码构建通过 Git 和 Ctrl+R 更新。")
+                    } else {
+                        format!("v{version} is released. This source build updates through Git and Ctrl+R.")
+                    }
+                }
                 _ => label.clone(),
             },
         };
@@ -175,14 +268,25 @@ impl Workspace {
             .tooltip(move |_, cx| {
                 cx.new(|_| {
                     live_tabs::TabTooltip(
-                        format!(
-                            "{}\nClick to check for updates",
-                            if detail == label {
-                                label.clone()
-                            } else {
-                                format!("{label}\n{detail}")
-                            }
-                        )
+                        if is_zh() {
+                            format!(
+                                "{}\n点击检查更新",
+                                if detail == label {
+                                    label.clone()
+                                } else {
+                                    format!("{label}\n{detail}")
+                                }
+                            )
+                        } else {
+                            format!(
+                                "{}\nClick to check for updates",
+                                if detail == label {
+                                    label.clone()
+                                } else {
+                                    format!("{label}\n{detail}")
+                                }
+                            )
+                        }
                         .into(),
                     )
                 })

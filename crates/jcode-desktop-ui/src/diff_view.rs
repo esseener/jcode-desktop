@@ -253,11 +253,11 @@ impl DiffView {
 
     fn status(&self) -> &'static str {
         if self.failed {
-            "Apply failed · proposed changes"
+            crate::tr("Apply failed · proposed changes")
         } else if self.done {
-            "Completed · requested changes"
+            crate::tr("Completed · requested changes")
         } else {
-            "Proposed changes"
+            crate::tr("Proposed changes")
         }
     }
 
@@ -328,7 +328,7 @@ impl DiffView {
         let id = id.into();
         let selector = id.clone();
         let label = if self.copied.as_ref() == Some(&id) {
-            "Copied!".to_owned()
+            crate::tr("Copied!").to_owned()
         } else {
             label.into()
         };
@@ -463,7 +463,7 @@ impl DiffView {
                     .when(clipped, |el| el.child(div()
                         .debug_selector(move || notice_selector.clone())
                         .py_1().text_size(px(10.)).text_color(theme.TEXT_DIM)
-                        .child("Long line preview: first 4096 characters. Copy diff retains the full line."))),
+                        .child(crate::tr("Long line preview: first 4096 characters. Copy diff retains the full line.")))),
             )
             .into_any_element()
     }
@@ -513,9 +513,9 @@ impl DiffView {
                             .child(self.control(
                                 format!("diff-collapse-{index}"),
                                 if state.collapsed {
-                                    "▸ Expand"
+                                    crate::tr("▸ Expand")
                                 } else {
-                                    "▾ Collapse"
+                                    crate::tr("▾ Collapse")
                                 },
                                 false,
                                 Control::Collapse(index),
@@ -537,7 +537,11 @@ impl DiffView {
                             div()
                                 .px_2()
                                 .text_color(theme.TEXT_DIM)
-                                .child(format!("From {old}")),
+                                .child(if jcode_desktop_i18n::is_zh() {
+                                    format!("原路径 {old}")
+                                } else {
+                                    format!("From {old}")
+                                }),
                         )
                     })
                     .child(
@@ -549,7 +553,7 @@ impl DiffView {
                             .when(self.files.len() > 1, |el| {
                                 el.child(self.control(
                                     format!("diff-copy-file-{index}"),
-                                    "Copy diff",
+                                    crate::tr("Copy diff"),
                                     false,
                                     Control::CopyDiff(Some(index)),
                                     cx,
@@ -557,7 +561,7 @@ impl DiffView {
                             })
                             .child(self.control(
                                 format!("diff-copy-path-{index}"),
-                                "Copy path",
+                                crate::tr("Copy path"),
                                 false,
                                 Control::CopyPath(index),
                                 cx,
@@ -591,7 +595,7 @@ impl DiffView {
                     .when(state.page > 0, |el| {
                         el.child(self.control(
                             format!("diff-prev-{index}"),
-                            "Previous 80 lines",
+                            crate::tr("Previous 80 lines"),
                             false,
                             Control::Page {
                                 file: index,
@@ -600,16 +604,17 @@ impl DiffView {
                             cx,
                         ))
                     })
-                    .child(div().px_2().text_color(theme.TEXT_DIM).child(format!(
-                        "Rows {}–{} of {}",
-                        start + 1,
-                        end,
-                        state.rows.len()
-                    )))
+                    .child(div().px_2().text_color(theme.TEXT_DIM).child(
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("第 {}–{} 行，共 {} 行", start + 1, end, state.rows.len())
+                        } else {
+                            format!("Rows {}–{} of {}", start + 1, end, state.rows.len())
+                        },
+                    ))
                     .when(end < state.rows.len(), |el| {
                         el.child(self.control(
                             format!("diff-more-{index}"),
-                            "Show next 80 lines",
+                            crate::tr("Show next 80 lines"),
                             false,
                             Control::Page {
                                 file: index,
@@ -626,8 +631,8 @@ impl DiffView {
                     .flex()
                     .flex_row()
                     .text_color(theme.TEXT_DIM)
-                    .child(div().flex_1().px_2().child("Old"))
-                    .child(div().flex_1().px_2().child("New")),
+                    .child(div().flex_1().px_2().child(crate::tr("Old")))
+                    .child(div().flex_1().px_2().child(crate::tr("New"))),
             );
         }
         // Give the scroll viewport a genuinely wide child. Text overflow alone
@@ -675,7 +680,11 @@ impl DiffView {
                         .into_any_element(),
                     Row::Fold { hunk, start, end } => self.control(
                         format!("diff-reveal-{index}-{hunk}-{start}"),
-                        format!("↕ Show {} unchanged lines", end - start - CONTEXT_EDGE * 2),
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("↕ 显示 {} 行未更改内容", end - start - CONTEXT_EDGE * 2)
+                        } else {
+                            format!("↕ Show {} unchanged lines", end - start - CONTEXT_EDGE * 2)
+                        },
                         false,
                         Control::Reveal {
                             file: index,
@@ -827,11 +836,15 @@ impl Render for DiffView {
                             })
                             .child(self.status()),
                     )
-                    .child(format!(
-                        "{} file{}",
-                        self.files.len(),
-                        if self.files.len() == 1 { "" } else { "s" }
-                    ))
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("{} 个文件", self.files.len())
+                    } else {
+                        format!(
+                            "{} file{}",
+                            self.files.len(),
+                            if self.files.len() == 1 { "" } else { "s" }
+                        )
+                    })
                     .child(stats(self.counts)),
             )
             .child(
@@ -842,18 +855,24 @@ impl Render for DiffView {
                     .gap_1()
                     .child(self.control(
                         "diff-unified",
-                        "Unified",
+                        crate::tr("Unified"),
                         !self.split,
                         Control::Unified,
                         cx,
                     ))
-                    .child(self.control("diff-split", "Split", self.split, Control::Split, cx))
+                    .child(self.control(
+                        "diff-split",
+                        crate::tr("Split"),
+                        self.split,
+                        Control::Split,
+                        cx,
+                    ))
                     .child(self.control(
                         "diff-wrap",
                         if self.wrap {
-                            "Wrap: on"
+                            crate::tr("Wrap: on")
                         } else {
-                            "Wrap: off ↔"
+                            crate::tr("Wrap: off ↔")
                         },
                         self.wrap,
                         Control::Wrap,
@@ -861,7 +880,7 @@ impl Render for DiffView {
                     ))
                     .child(self.control(
                         "diff-copy",
-                        "Copy diff",
+                        crate::tr("Copy diff"),
                         false,
                         Control::CopyDiff(None),
                         cx,
@@ -879,22 +898,21 @@ impl Render for DiffView {
                     .when(start > 0, |el| {
                         el.child(self.control(
                             "diff-files-prev",
-                            "Previous files",
+                            crate::tr("Previous files"),
                             false,
                             Control::Files(false),
                             cx,
                         ))
                     })
-                    .child(format!(
-                        "Files {}–{} of {}",
-                        start + 1,
-                        end,
-                        self.files.len()
-                    ))
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("第 {}–{} 个文件，共 {} 个", start + 1, end, self.files.len())
+                    } else {
+                        format!("Files {}–{} of {}", start + 1, end, self.files.len())
+                    })
                     .when(end < self.files.len(), |el| {
                         el.child(self.control(
                             "diff-files-next",
-                            "Show next files",
+                            crate::tr("Show next files"),
                             false,
                             Control::Files(true),
                             cx,

@@ -23,3 +23,8 @@ pub mod scrollbar;
 pub mod text_selection;
 pub mod theme;
 pub mod transition;
+pub mod wallpaper;
+
+// Zero-dependency translation catalog, shared with UI and feature crates.
+pub use jcode_desktop_i18n as i18n;
+pub use jcode_desktop_i18n::{tr, tr_owned, tr_str};

@@ -254,7 +254,7 @@ pub(crate) fn registered_command_entries() -> impl Iterator<Item = (&'static str
     REGISTERED_COMMANDS
         .iter()
         .filter(|command| !command.hidden)
-        .map(|command| (command.name, command.help))
+        .map(|command| (command.name, crate::tr(command.help)))
 }
 
 pub(crate) fn registered_command(name: &str) -> Option<RegisteredCommand> {
@@ -262,10 +262,14 @@ pub(crate) fn registered_command(name: &str) -> Option<RegisteredCommand> {
         .iter()
         .copied()
         .find(|command| command.name == name)
+        .map(|command| RegisteredCommand {
+            help: crate::tr(command.help),
+            ..command
+        })
 }
 
 pub(crate) fn help_markdown() -> String {
-    let mut help = String::from("**Commands**\n\n");
+    let mut help = format!("**{}**\n\n", crate::tr("Commands"));
     for (name, description) in registered_command_entries() {
         help.push_str(&format!("- `{name}` — {description}\n"));
     }

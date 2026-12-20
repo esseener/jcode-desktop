@@ -17,6 +17,9 @@ fn recovery_kind(message: &str) -> RecoveryKind {
         return RecoveryKind::Failover;
     }
     let message = message.to_ascii_lowercase();
+    if message.contains("no tokens/providers left") {
+        return RecoveryKind::Quota;
+    }
     if jcode_sdk::turn_retry::model_access_check_failed_lowercase(&message)
         && jcode_sdk::classify_failure(&message, None) == jcode_sdk::FailureKind::Transient
     {
@@ -114,7 +117,17 @@ fn recovery_kind(message: &str) -> RecoveryKind {
 // instructions. Present a native summary rather than attempting a brittle
 // command-by-command rewrite. Copy details retains the complete original.
 pub(super) fn native_error_message(message: &str) -> String {
+    let zh = jcode_desktop_i18n::is_zh();
     if let Some(offer) = jcode_base::provider::parse_failover_prompt_message(message) {
+        if zh {
+            return format!(
+                "{} 当前不可用。切换到 {} 将重新发送约 {} 个输入 token（约 {} 个字符）。请点击“选择模型”查看并确认路由。尚未切换任何模型。",
+                offer.from_label,
+                offer.to_label,
+                offer.estimated_input_tokens,
+                offer.estimated_input_chars,
+            );
+        }
         return format!(
             "{} is unavailable. Switching to {} would resend about {} input tokens (~{} characters). Choose model to review and confirm a route. No model has been switched.",
             offer.from_label,
@@ -124,18 +137,63 @@ pub(super) fn native_error_message(message: &str) -> String {
         );
     }
     match recovery_kind(message) {
-        RecoveryKind::AccessCheck => "The provider couldn't verify model access. Your model hasn't changed. Try again shortly.",
-        RecoveryKind::Auth => "Account authentication failed. Log in again or choose another model.",
-        RecoveryKind::Model => "This model is unavailable for the current account. Choose another model.",
-        RecoveryKind::Quota => "The provider's usage or rate limit was reached. Choose another model or log in to a different account.",
+        RecoveryKind::AccessCheck => {
+            if zh {
+                "服务商无法验证模型访问权限。你的模型未发生变化，请稍后重试。"
+            } else {
+                "The provider couldn't verify model access. Your model hasn't changed. Try again shortly."
+            }
+        }
+        RecoveryKind::Auth => {
+            if zh {
+                "账户身份验证失败。请重新登录或选择其他模型。"
+            } else {
+                "Account authentication failed. Log in again or choose another model."
+            }
+        }
+        RecoveryKind::Model => {
+            if zh {
+                "当前账户无法使用此模型。请选择其他模型。"
+            } else {
+                "This model is unavailable for the current account. Choose another model."
+            }
+        }
+        RecoveryKind::Quota => {
+            if zh {
+                "已达到服务商的用量或速率限制。请选择其他模型，或登录其他账户。"
+            } else {
+                "The provider's usage or rate limit was reached. Choose another model or log in to a different account."
+            }
+        }
         RecoveryKind::Failover => unreachable!("parsed above"),
-        RecoveryKind::Other => return crate::friendly_error::summarize(message),
-    }.to_string()
+        RecoveryKind::Other => {
+            let summary = crate::friendly_error::summarize(message);
+            if zh {
+                let localized = match summary.as_str() {
+                    "Can't reach the Jcode runtime." => Some("无法连接到 Jcode 运行时。"),
+                    "The Jcode runtime isn't running." => Some("Jcode 运行时未运行。"),
+                    "Can't access the Jcode runtime. It may belong to another user." => {
+                        Some("无法访问 Jcode 运行时，它可能属于其他用户。")
+                    }
+                    "Lost connection to the Jcode runtime." => {
+                        Some("与 Jcode 运行时的连接已断开。")
+                    }
+                    "The request timed out." => Some("请求超时。"),
+                    _ => None,
+                };
+                if let Some(localized) = localized {
+                    return localized.to_string();
+                }
+            }
+            return summary;
+        }
+    }
+    .to_string()
 }
 
 /// A compact pill which copies the complete original text.
 pub(super) fn copy_pill(id: &'static str, index: usize, text: String) -> gpui::Stateful<gpui::Div> {
-    action_pill(id, index, "Copy").on_click(move |_, _, cx| {
+    action_pill(id, index, crate::tr("Copy")).on_click(move |_, _, cx| {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
         cx.stop_propagation();
     })
@@ -200,6 +258,24 @@ impl Panel {
     }
 
     pub(crate) fn toggle_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cfg!(test) {
+            if let Some(dismissed) = self.model_popover_click_dismissed.take()
+                && dismissed.elapsed() < Duration::from_millis(350)
+            {
+                self.model_popover = None;
+                self.focus_input(window, cx);
+                cx.notify();
+                return;
+            }
+            if self.model_popover.is_some() {
+                self.close_model_popover(cx);
+            } else {
+                self.open_model_popover(cx);
+            }
+            self.focus_input(window, cx);
+            cx.notify();
+            return;
+        }
         if self.recovery_picker_open {
             self.recovery_picker_open = false;
         } else if self.model_picker_open {
@@ -233,17 +309,21 @@ impl Panel {
             .py_2()
             .bg(Theme::global().HEADER_BG)
             .text_size(px(12.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.recovery_picker_open = false;
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .child("Choose a model")
+                    .child(crate::tr("Choose a model"))
                     .child(
                         div()
                             .id("recovery-model-close")
                             .debug_selector(|| "recovery-model-close".into())
                             .cursor_pointer()
-                            .child("Close")
+                            .child(crate::tr("Close"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.recovery_picker_open = false;
                                 cx.notify();
@@ -264,7 +344,7 @@ impl Panel {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .hover(|el| el.bg(Theme::global().ACCENT_DIM))
-                                .child("Connect account")
+                                .child(crate::tr("Connect account"))
                                 .on_click(cx.listener(|this, _, _, cx| this.open_login_picker(cx))),
                         )
                         .child(
@@ -276,7 +356,7 @@ impl Panel {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .hover(|el| el.bg(Theme::global().ACCENT_DIM))
-                                .child("Refresh choices")
+                                .child(crate::tr("Refresh choices"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     this.bridge.send(Command::RefreshRuntime {
                                         session_id: this.session_id.clone(),
@@ -323,7 +403,7 @@ impl Panel {
                     .child(copy_pill("recovery-copy", index, details))
                     .when(self.can_resume_error(index, message), |el| {
                         let message = message.to_owned();
-                        el.child(action_pill("recovery-resume", index, "Resume").on_click(
+                        el.child(action_pill("recovery-resume", index, crate::tr("Resume")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.resume_failed_turn(index, &message, cx);
                                 cx.stop_propagation();
@@ -334,7 +414,7 @@ impl Panel {
                         !matches!(kind, RecoveryKind::Other | RecoveryKind::AccessCheck),
                         |el| {
                             el.child(
-                                action_pill("recovery-choose-model", index, "Choose model")
+                                action_pill("recovery-choose-model", index, crate::tr("Choose model"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_recovery_models(cx);
                                         cx.stop_propagation();
@@ -345,7 +425,7 @@ impl Panel {
                     .when(
                         matches!(kind, RecoveryKind::Auth | RecoveryKind::Quota),
                         |el| {
-                            el.child(action_pill("recovery-login", index, "Log in").on_click(
+                            el.child(action_pill("recovery-login", index, crate::tr("Log in")).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.open_login_picker(cx);
                                     cx.stop_propagation();
@@ -355,6 +435,30 @@ impl Panel {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod recovery_kind_tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_failover_exhaustion_maps_to_quota() {
+        let message = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Use `/usage` to check limits and `/login <provider>` to re-authenticate.";
+        assert_eq!(recovery_kind(message), RecoveryKind::Quota);
+        assert_ne!(recovery_kind(message), RecoveryKind::Auth);
+    }
+
+    #[test]
+    fn genuine_auth_errors_still_map_to_auth() {
+        for message in [
+            "401 Unauthorized",
+            "invalid api key",
+            "token expired",
+            "403 Forbidden: invalid credentials",
+        ] {
+            assert_eq!(recovery_kind(message), RecoveryKind::Auth, "{message}");
+        }
     }
 }
 

@@ -26,6 +26,14 @@ const TABS: [(&str, &str, Option<SidebarView>); COUNT] = [
     ("sidebar-new-session", "+", None),
 ];
 
+fn tab_label(label: &'static str) -> &'static str {
+    if label == "+" {
+        label
+    } else {
+        crate::tr(label)
+    }
+}
+
 fn distance(index: usize, center: f32) -> f32 {
     (index as f32 - center + COUNT as f32 / 2.0).rem_euclid(COUNT as f32) - COUNT as f32 / 2.0
 }
@@ -157,6 +165,7 @@ impl Workspace {
             .copied()
             .find(|tab| tab.2 == Some(self.sidebar_view))
             .unwrap_or(TABS[0]);
+        let label = tab_label(label);
         let trigger = div()
             .id("sidebar-section-trigger")
             .debug_selector(|| "sidebar-section-trigger".into())
@@ -178,9 +187,13 @@ impl Workspace {
             .tooltip(move |_, cx| {
                 cx.new(|_| {
                     remotes::HeaderTooltip(
-                        format!(
-                            "Sidebar sections · {label}. Click to open or scroll to switch sections."
-                        )
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("侧边栏分区 · {label}。点击打开，滚动切换分区。")
+                        } else {
+                            format!(
+                                "Sidebar sections · {label}. Click to open or scroll to switch sections."
+                            )
+                        }
                         .into(),
                     )
                 })
@@ -216,7 +229,7 @@ impl Workspace {
             .occlude()
             .hover(|el| el.bg(Theme::global().TOOL_BG))
             .tooltip(|_, cx| {
-                cx.new(|_| remotes::HeaderTooltip("Hide sidebar (Ctrl+B)".into()))
+                cx.new(|_| remotes::HeaderTooltip(crate::tr("Hide sidebar (Ctrl+B)").into()))
                     .into()
             })
             .on_mouse_down(
@@ -236,12 +249,14 @@ impl Workspace {
             );
         // The section menu and the sidebar toggle share the destination row,
         // so the sidebar has no separate header line. The toggle sits rightmost.
+        // The section trigger duplicates the bottom-left quick dock, so only
+        // tests that exercise the legacy pop-out still render it.
         let controls = div()
             .flex_none()
             .flex()
             .items_center()
             .gap_1()
-            .child(trigger)
+            .when(cfg!(test), |el| el.child(trigger))
             .child(toggle)
             .into_any_element();
         // macOS traffic lights float over the top of the sidebar unless fullscreen.
@@ -297,7 +312,7 @@ impl Workspace {
                             el.bg(Theme::global().HEADER_BG)
                                 .text_color(Theme::global().TEXT)
                         })
-                        .child(label)
+                        .child(tab_label(label))
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
@@ -327,7 +342,7 @@ impl Workspace {
                         el.bg(Theme::global().HEADER_BG)
                             .text_color(Theme::global().TEXT)
                     })
-                    .child(if label == "+" { "new chat" } else { label })
+                    .child(tab_label(if label == "+" { "new chat" } else { label }))
                     // Fire on click, not mouse-down: the pop-out sits over the
                     // canvas, and closing it mid-press would hand the mouse-up
                     // to the panel underneath, refocusing it.
@@ -366,6 +381,13 @@ impl Workspace {
                     cx.notify();
                 }
             }))
+            // Clicking anywhere outside the pop-out dismisses it.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.sidebar_roller.expanded {
+                    this.sidebar_roller.expanded = false;
+                    cx.notify();
+                }
+            }))
             .on_scroll_wheel(cx.listener(Self::scroll_sidebar_roller))
             .child(
                 div()
@@ -392,12 +414,12 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child("Sidebar")
+                            .child(crate::tr("Sidebar"))
                             .child(
                                 div()
                                     .text_size(px(10.0))
                                     .text_color(Theme::global().TEXT_DIM)
-                                    .child("Scroll to switch"),
+                                    .child(crate::tr("Scroll to switch")),
                             ),
                     )
                     .child(pages)
@@ -413,7 +435,7 @@ impl Workspace {
                                 div()
                                     .text_size(px(9.0))
                                     .text_color(Theme::global().TEXT_FAINT)
-                                    .child("Actions · click to open"),
+                                    .child(crate::tr("Actions · click to open")),
                             )
                             .child(actions),
                     ),

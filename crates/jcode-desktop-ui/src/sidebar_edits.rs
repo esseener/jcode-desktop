@@ -45,14 +45,25 @@ pub(super) fn render(
     approximate: bool,
 ) -> gpui::AnyElement {
     let selector = format!("sidebar-edits-{session_id}");
-    let detail = format!(
-        "{added} lines added, {removed} lines removed by this session's recorded file edits. Cumulative edits, not the repository's uncommitted diff. Shell commands and external edits are not included.{}",
-        if approximate {
-            " Some historical edits are incomplete, so these counts are approximate."
-        } else {
-            ""
-        }
-    );
+    let detail = if jcode_desktop_i18n::is_zh() {
+        format!(
+            "{added} 行新增，{removed} 行删除（本会话记录的文件编辑）。累计编辑量，并非仓库未提交的差异。不包含 Shell 命令和外部编辑。{}",
+            if approximate {
+                "部分历史编辑不完整，因此这些计数为近似值。"
+            } else {
+                ""
+            }
+        )
+    } else {
+        format!(
+            "{added} lines added, {removed} lines removed by this session's recorded file edits. Cumulative edits, not the repository's uncommitted diff. Shell commands and external edits are not included.{}",
+            if approximate {
+                " Some historical edits are incomplete, so these counts are approximate."
+            } else {
+                ""
+            }
+        )
+    };
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())

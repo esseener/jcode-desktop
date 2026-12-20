@@ -6,12 +6,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use jcode_sdk::{ModelRouteInfo, ModelUsage, compare_model_usage};
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct ModelDetails {
-    pub model: String,
-    pub recommended: bool,
-    pub provider: String,
-    pub api_method: String,
-    pub usage: Option<ModelUsage>,
+pub(crate) struct ModelDetails {
+    pub(crate) model: String,
+    pub(crate) recommended: bool,
+    pub(crate) provider: String,
+    pub(crate) api_method: String,
+    pub(crate) usage: Option<ModelUsage>,
 }
 
 /// Route identity: everything that decides its spec and recommendation.
@@ -58,7 +58,7 @@ fn route_identity(route: &ModelRouteInfo) -> (String, bool) {
     })
 }
 
-pub(super) fn from_routes(routes: &[ModelRouteInfo]) -> HashMap<String, ModelDetails> {
+pub(crate) fn from_routes(routes: &[ModelRouteInfo]) -> HashMap<String, ModelDetails> {
     let mut details = HashMap::<String, ModelDetails>::with_capacity(routes.len());
     for route in routes.iter().filter(|route| route.available) {
         let (spec, recommended) = route_identity(route);
@@ -82,7 +82,7 @@ pub(super) fn from_routes(routes: &[ModelRouteInfo]) -> HashMap<String, ModelDet
 }
 
 /// Use the same routing policy as the daemon and TUI, never infer auth from a label.
-fn route_spec(route: &ModelRouteInfo) -> String {
+pub(crate) fn route_spec(route: &ModelRouteInfo) -> String {
     use jcode_provider_core::{ModelRoute, RouteSelection, explicit_model_provider_prefix};
     let bare = explicit_model_provider_prefix(&route.model)
         .map_or(route.model.as_str(), |(_, _, bare)| bare);
@@ -105,7 +105,7 @@ fn route_spec(route: &ModelRouteInfo) -> String {
     }
 }
 
-pub(super) fn current_spec<'a>(
+pub(crate) fn current_spec<'a>(
     current: Option<&str>,
     models: &'a [String],
     details: &HashMap<String, ModelDetails>,
@@ -128,7 +128,7 @@ pub(super) fn current_spec<'a>(
 /// runs often on the UI thread. Looking each route up once, instead of four
 /// SipHash lookups per comparison, took it from the top live-profile hotspot
 /// to noise.
-pub(super) fn rank(models: &mut Vec<String>, details: &HashMap<String, ModelDetails>) {
+pub(crate) fn rank(models: &mut Vec<String>, details: &HashMap<String, ModelDetails>) {
     let mut keyed: Vec<_> = std::mem::take(models)
         .into_iter()
         .map(|model| {
@@ -156,44 +156,80 @@ pub(super) fn now_unix_secs() -> u64 {
 fn relative_time(timestamp: u64, now: u64) -> String {
     let age = now.saturating_sub(timestamp);
     match age {
-        0..60 => "just now".into(),
-        60..3600 => format!("{}m ago", age / 60),
-        3600..86400 => format!("{}h ago", age / 3600),
-        _ => format!("{}d ago", age / 86400),
+        0..60 => crate::tr("just now").into(),
+        60..3600 => {
+            if jcode_desktop_i18n::is_zh() {
+                format!("{} 分钟前", age / 60)
+            } else {
+                format!("{}m ago", age / 60)
+            }
+        }
+        3600..86400 => {
+            if jcode_desktop_i18n::is_zh() {
+                format!("{} 小时前", age / 3600)
+            } else {
+                format!("{}h ago", age / 3600)
+            }
+        }
+        _ => {
+            if jcode_desktop_i18n::is_zh() {
+                format!("{} 天前", age / 86400)
+            } else {
+                format!("{}d ago", age / 86400)
+            }
+        }
     }
 }
 
 pub(super) fn usage_label(usage: Option<&ModelUsage>, now: u64) -> String {
     let Some(usage) = usage else {
-        return "Usage history unavailable".into();
+        return crate::tr("Usage history unavailable").into();
     };
     if usage.count > 0 {
         let count = usage.count;
         let unit = if count == 1 {
-            "tracked turn"
+            crate::tr("tracked turn")
         } else {
-            "tracked turns"
+            crate::tr("tracked turns")
         };
         let last = usage
             .last_used_unix_secs
-            .map(|timestamp| format!("Last used {}", relative_time(timestamp, now)))
-            .unwrap_or_else(|| "Last use unknown".into());
+            .map(|timestamp| {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("上次使用于 {}", relative_time(timestamp, now))
+                } else {
+                    format!("Last used {}", relative_time(timestamp, now))
+                }
+            })
+            .unwrap_or_else(|| crate::tr("Last use unknown").into());
+        if jcode_desktop_i18n::is_zh() {
+            return format!("{count} 个{unit} · {last}");
+        }
         return format!("{count} {unit} · {last}");
     }
     if usage.selection_count > 0 {
         let count = usage.selection_count;
         let unit = if count == 1 {
-            "prior selection"
+            crate::tr("prior selection")
         } else {
-            "prior selections"
+            crate::tr("prior selections")
         };
         let last = usage
             .last_selected_unix_secs
-            .map(|timestamp| format!("Selected {}", relative_time(timestamp, now)))
-            .unwrap_or_else(|| "Selection time unknown".into());
+            .map(|timestamp| {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("选择于 {}", relative_time(timestamp, now))
+                } else {
+                    format!("Selected {}", relative_time(timestamp, now))
+                }
+            })
+            .unwrap_or_else(|| crate::tr("Selection time unknown").into());
+        if jcode_desktop_i18n::is_zh() {
+            return format!("{count} 次{unit} · {last} · 暂无已跟踪轮次");
+        }
         return format!("{count} {unit} · {last} · No tracked turns");
     }
-    "No recorded usage yet".into()
+    crate::tr("No recorded usage yet").into()
 }
 
 impl ModelDetails {
@@ -203,11 +239,26 @@ impl ModelDetails {
     pub(super) fn label(&self, now: u64) -> String {
         usage_label(self.usage.as_ref(), now)
     }
+
+    /// Provider plus the exact model id, so every `/model` row is identifiable
+    /// even when no usage history has been recorded.
+    pub(crate) fn provider_and_model_label(&self) -> String {
+        let provider = if self.provider.trim().is_empty() {
+            crate::accounts::pretty_provider_name(&self.api_method)
+        } else {
+            crate::accounts::pretty_provider_name(&self.provider)
+        };
+        if provider.trim().is_empty() {
+            self.model.clone()
+        } else {
+            format!("{provider} · {}", self.model)
+        }
+    }
 }
 
 /// How a route authenticates, phrased and iconed for the group header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AuthKind {
+pub(crate) enum AuthKind {
     /// Signed in with a provider account (ChatGPT, Claude, GitHub, Google).
     Account,
     ApiKey,
@@ -217,7 +268,7 @@ pub(super) enum AuthKind {
 }
 
 impl AuthKind {
-    pub(super) fn of(api_method: &str) -> Self {
+    pub(crate) fn of(api_method: &str) -> Self {
         use jcode_provider_core::ModelRouteApiMethod as M;
         match M::parse(api_method) {
             M::ClaudeOAuth
@@ -246,17 +297,17 @@ impl AuthKind {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Account => "Signed in",
-            Self::ApiKey => "API key",
-            Self::Subscription => "Subscription",
-            Self::CloudCredentials => "Cloud credentials",
-            Self::Other => "Connected",
+            Self::Account => crate::tr("Signed in"),
+            Self::ApiKey => crate::tr("API key"),
+            Self::Subscription => crate::tr("Subscription"),
+            Self::CloudCredentials => crate::tr("Cloud credentials"),
+            Self::Other => crate::tr("Connected"),
         }
     }
 
-    pub(super) fn icon(self) -> &'static [u8] {
+    pub(crate) fn icon(self) -> &'static [u8] {
         match self {
             Self::Account => include_bytes!("../../../assets/icons/account.svg"),
             Self::ApiKey | Self::CloudCredentials => {
@@ -269,16 +320,16 @@ impl AuthKind {
 }
 
 /// Group header parts: provider brand, its logo id, and the auth method.
-pub(super) struct HeaderParts {
-    pub provider: String,
-    pub logo: &'static str,
-    pub auth: AuthKind,
+pub(crate) struct HeaderParts {
+    pub(crate) provider: String,
+    pub(crate) logo: &'static str,
+    pub(crate) auth: AuthKind,
 }
 
-pub(super) fn header_parts(model: &str, details: &HashMap<String, ModelDetails>) -> HeaderParts {
+pub(crate) fn header_parts(model: &str, details: &HashMap<String, ModelDetails>) -> HeaderParts {
     let Some(detail) = details.get(model) else {
         return HeaderParts {
-            provider: "Other models".into(),
+            provider: crate::tr("Other models").into(),
             logo: "",
             auth: AuthKind::Other,
         };
@@ -331,7 +382,7 @@ fn provider_logo(provider: &str, api_method: &str) -> &'static str {
 /// Logo id for the model's own family, so an OpenAI model reads as OpenAI
 /// whether it is served directly or through OpenRouter. Unknown families
 /// fall back to the serving provider's logo.
-pub(super) fn model_logo(model: &str, details: &HashMap<String, ModelDetails>) -> &'static str {
+pub(crate) fn model_logo(model: &str, details: &HashMap<String, ModelDetails>) -> &'static str {
     let detail = details.get(model);
     let raw = detail.map_or(model, |detail| detail.model.as_str());
     let raw = jcode_provider_core::explicit_model_provider_prefix(raw)
@@ -617,10 +668,10 @@ pub(super) fn group_key(model: &str, details: &HashMap<String, ModelDetails>) ->
     details
         .get(model)
         .map(|d| format!("{} · {}", d.provider, d.api_method))
-        .unwrap_or_else(|| "Other models".into())
+        .unwrap_or_else(|| crate::tr("Other models").into())
 }
 
-fn group_label(model: &str, details: &HashMap<String, ModelDetails>) -> String {
+pub(crate) fn group_label(model: &str, details: &HashMap<String, ModelDetails>) -> String {
     let parts = header_parts(model, details);
     if details.get(model).is_none() {
         return parts.provider;
@@ -630,7 +681,7 @@ fn group_label(model: &str, details: &HashMap<String, ModelDetails>) -> String {
 
 /// Friendly picker title for a route spec (`claude-oauth:claude-opus-4-8`
 /// reads `Claude Opus 4.8`). The exact id stays visible in the detail line.
-pub(super) fn pretty_title(model: &str, details: &HashMap<String, ModelDetails>) -> String {
+pub(crate) fn pretty_title(model: &str, details: &HashMap<String, ModelDetails>) -> String {
     let raw = details
         .get(model)
         .map_or(model, |detail| detail.model.as_str());
@@ -734,7 +785,9 @@ pub(super) fn grouped_rows(
         if count > 3 {
             rows.push(GroupRow {
                 value: if open {
-                    "Show fewer models".into()
+                    crate::tr("Show fewer models").into()
+                } else if jcode_desktop_i18n::is_zh() {
+                    format!("显示另外 {} 个模型", count - 3)
                 } else {
                     format!("Show {} more models", count - 3)
                 },

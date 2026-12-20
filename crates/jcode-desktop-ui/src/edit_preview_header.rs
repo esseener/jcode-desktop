@@ -100,11 +100,15 @@ impl TimedPreview {
                 cx.stop_propagation();
             });
         let status = if self.header.review.failed {
-            "Failed".to_owned()
+            crate::tr("Failed").to_owned()
         } else if !self.done {
-            "Editing…".to_owned()
+            crate::tr("Editing…").to_owned()
         } else if countdown {
-            format!("{}s", (self.timer.remaining_fraction() * 5.).ceil() as u32)
+            if jcode_desktop_i18n::is_zh() {
+                format!("{} 秒", (self.timer.remaining_fraction() * 5.).ceil() as u32)
+            } else {
+                format!("{}s", (self.timer.remaining_fraction() * 5.).ceil() as u32)
+            }
         } else {
             String::new()
         };
@@ -176,7 +180,7 @@ impl TimedPreview {
                                     self.header
                                         .intent
                                         .clone()
-                                        .unwrap_or_else(|| "Edit file".into()),
+                                        .unwrap_or_else(|| crate::tr("Edit file").into()),
                                     window,
                                     cx,
                                 ),

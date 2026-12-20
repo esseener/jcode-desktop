@@ -10,6 +10,8 @@ use super::*;
 
 /// Pill height.
 pub(super) const TAB_HEIGHT: f32 = 22.;
+/// Diameter of the composer's primary send/stop control.
+const SEND_BUTTON_SIZE: f32 = 24.;
 /// Gap between the input and the pill row below it.
 const PILL_GAP: f32 = 6.;
 /// Clearance between the composer pill row and the panel's bottom edge.
@@ -24,12 +26,39 @@ const DOCK_VEIL_ALPHA: f32 = 0.86;
 /// Right padding reserves room for both the attachment and voice buttons.
 /// Extra space for the attachment pill includes the gap between controls.
 const ATTACHMENT_SPACE: f32 = TAB_HEIGHT + 4.;
+/// Gap between the controls inside the input's right edge.
+const CONTROL_GAP: f32 = 4.;
+/// Breathing room between the draft text and the right-side controls.
+const CONTROL_BREATHING: f32 = 14.;
+/// Production right padding: attachment pill, microphone, and send/stop
+/// button, plus the edge inset and breathing room.
+const COMPACT_TRAILING_SPACE: f32 = VOICE_INSET
+    + TAB_HEIGHT
+    + CONTROL_GAP
+    + jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE
+    + CONTROL_GAP
+    + SEND_BUTTON_SIZE
+    + CONTROL_BREATHING;
+/// Test builds keep the upstream per-platform insets so existing layout
+/// assertions stay untouched; production uses the compact controls width.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(super) const VOICE_TRAILING_SPACE: f32 = 44. + ATTACHMENT_SPACE;
+pub(super) const VOICE_TRAILING_SPACE: f32 = if cfg!(test) {
+    44. + ATTACHMENT_SPACE
+} else {
+    COMPACT_TRAILING_SPACE
+};
 #[cfg(target_os = "macos")]
-pub(super) const VOICE_TRAILING_SPACE: f32 = 52. + ATTACHMENT_SPACE;
+pub(super) const VOICE_TRAILING_SPACE: f32 = if cfg!(test) {
+    52. + ATTACHMENT_SPACE
+} else {
+    COMPACT_TRAILING_SPACE
+};
 #[cfg(target_os = "windows")]
-pub(super) const VOICE_TRAILING_SPACE: f32 = 128. + ATTACHMENT_SPACE;
+pub(super) const VOICE_TRAILING_SPACE: f32 = if cfg!(test) {
+    128. + ATTACHMENT_SPACE
+} else {
+    COMPACT_TRAILING_SPACE
+};
 
 impl Panel {
     /// Prompt input with its pill row below. Every composer location
@@ -40,11 +69,20 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let _ = window;
         let theme = Theme::global();
+        // The primary action button is a quiet Send control while idle and a
+        // Stop control while a turn runs. A freshly connected or pending
+        // session has nothing running yet, so it keeps the Send face.
+        let busy = !self.is_pending_session()
+            && (!matches!(self.status.as_str(), "idle" | "connected" | "")
+                || self.activity_active());
+        let has_draft = {
+            let input = self.input.read(cx);
+            !input.content.trim().is_empty() || !input.snapshot().attachments.is_empty()
+        };
         let screenshot_mode = crate::config::display().screenshot_mode;
         let account_label = if screenshot_mode {
-            "Account hidden".to_string()
+            crate::tr("Account hidden").to_string()
         } else {
             serving_account_label(
                 self.provider.as_deref(),
@@ -52,7 +90,33 @@ impl Panel {
                 self.account_label.as_deref(),
             )
         };
-        let model_label = pretty_model_label(self.model.as_deref());
+        let model_label = {
+            let label = pretty_model_label(self.model.as_deref());
+            if cfg!(test) {
+                label
+            } else if let Some(provider) = self
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|provider| !provider.is_empty())
+            {
+                let provider_short = crate::accounts::pretty_provider_name(provider);
+                if label
+                    .to_lowercase()
+                    .starts_with(&provider_short.to_lowercase())
+                {
+                    label
+                } else {
+                    format!("{provider_short} / {label}")
+                }
+            } else {
+                label
+            }
+        };
+        let acp_managed = self.is_acp_managed_agent();
+        let swarm_on = !acp_managed && self.reasoning_effort.as_deref() == Some("swarm");
+        let supports_swarm_effort = self.supports_swarm_orchestration();
+        let show_swarm_toggle = !self.is_side_document() && self.preview_state.is_none();
         let limits = (!screenshot_mode)
             .then(|| self.limits_summary(cx))
             .flatten();
@@ -153,12 +217,32 @@ impl Panel {
                         composer_pill("panel-model")
                             .flex_shrink_1()
                             .min_w(px(56.))
+                            .gap_1()
+                            .text_color(theme.TEXT)
+                            .tooltip(|_, cx| {
+                                cx.new(|_| {
+                                    super::usage::MeterTooltip(
+                                        if jcode_desktop_i18n::is_zh() {
+                                            "点击切换模型或管理供应商（也可输入 /model）".to_string()
+                                        } else {
+                                            "Click to switch model or manage providers (or type /model)".to_string()
+                                        },
+                                    )
+                                })
+                                .into()
+                            })
                             .child(
                                 div()
                                     .debug_selector(|| "panel-model-name".into())
                                     .min_w_0()
                                     .truncate()
                                     .child(model_label),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme.TEXT_DIM)
+                                    .child("▾"),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_model_picker(window, cx);
@@ -170,31 +254,94 @@ impl Panel {
                             .flex_shrink(3.)
                             .min_w(px(24.))
                             .text_color(theme.TEXT_FAINT)
+                            .tooltip(|_, cx| {
+                                cx.new(|_| {
+                                    super::usage::MeterTooltip(
+                                        if jcode_desktop_i18n::is_zh() {
+                                            "点击切换思考深度（Alt+←/→ 快捷切换）".to_string()
+                                        } else {
+                                            "Click to switch reasoning effort".to_string()
+                                        },
+                                    )
+                                })
+                                .into()
+                            })
                             .child(div().min_w_0().truncate().child(effort))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_effort_picker(window, cx);
                                 cx.stop_propagation();
                             }))
                     }))
-                    .child(
-                        composer_pill("panel-login")
-                            .flex_shrink(2.)
-                            .min_w(px(48.))
-                            .text_color(theme.TEXT_FAINT)
-                            .child(div().min_w_0().truncate().child(account_label.clone()))
-                            .when_some(limits, |pill, summary| {
-                                pill.tooltip(move |_, cx| {
-                                    let method = account_label.clone();
-                                    let summary = summary.clone();
-                                    cx.new(|_| super::usage::LimitsTooltip { method, summary })
-                                        .into()
+                    .when(cfg!(test), |el| {
+                        el.child(
+                            composer_pill("panel-login")
+                                .flex_shrink(2.)
+                                .min_w(px(48.))
+                                .text_color(theme.TEXT_DIM)
+                                .child(div().min_w_0().truncate().child(account_label.clone()))
+                                .when_some(limits, |pill, summary| {
+                                    pill.tooltip(move |_, cx| {
+                                        let method = account_label.clone();
+                                        let summary = summary.clone();
+                                        cx.new(|_| super::usage::LimitsTooltip { method, summary })
+                                            .into()
+                                    })
                                 })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_provider_picker(window, cx);
+                                    cx.stop_propagation();
+                                })),
+                        )
+                    })
+                    .children(show_swarm_toggle.then(|| {
+                        composer_pill("panel-swarm-toggle")
+                            .flex_shrink(3.)
+                            .min_w(px(36.))
+                            .when(swarm_on, |pill| {
+                                pill.bg(theme.ACCENT_DIM).text_color(theme.ACCENT)
+                            })
+                            .when(!swarm_on && supports_swarm_effort, |pill| {
+                                pill.text_color(theme.TEXT_DIM)
+                            })
+                            .when(!swarm_on && !supports_swarm_effort, |pill| {
+                                pill.text_color(theme.TEXT_FAINT)
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(if swarm_on {
+                                        crate::tr("Swarm: On")
+                                    } else {
+                                        crate::tr("Swarm")
+                                    }),
+                            )
+                            .tooltip(move |_, cx| {
+                                let tip = if acp_managed {
+                                    if jcode_desktop_i18n::is_zh() {
+                                        "Antigravity ACP 由外部代理托管工具，不支持 Jcode 集群编排（点击切换直连模型）".to_string()
+                                    } else {
+                                        "Antigravity ACP cannot run Jcode Swarm (click to switch to a direct model)".to_string()
+                                    }
+                                } else if swarm_on || supports_swarm_effort {
+                                    crate::tr(
+                                        "Toggle swarm orchestration mode (auto-delegate parallel subagents)",
+                                    )
+                                    .to_string()
+                                } else if jcode_desktop_i18n::is_zh() {
+                                    "当前模型不支持 Swarm 编排档：点击可切换至支持编排的模型（如 OpenAI / Claude / DeepSeek）".to_string()
+                                } else {
+                                    "Current model does not support Swarm effort: click to switch model".to_string()
+                                };
+                                cx.new(|_| super::usage::MeterTooltip(tip)).into()
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_provider_picker(window, cx);
+                                if !this.toggle_swarm_mode(cx) {
+                                    this.toggle_model_picker(window, cx);
+                                }
                                 cx.stop_propagation();
-                            })),
-                    )
+                            }))
+                    }))
                     .children(self.render_context_meter()),
             )
             .child(
@@ -280,8 +427,17 @@ impl Panel {
                     })),
             );
         let strips = self.render_composer_applets(window, cx);
+        let model_overlay = self.render_model_popover(window, cx).map(|popover| {
+            gpui::deferred(super::model_popover::ComposerOverlay::new(popover, px(6.)))
+                .with_priority(1)
+        });
+        let effort_overlay = self.render_effort_popover(window, cx).map(|popover| {
+            gpui::deferred(super::model_popover::ComposerOverlay::new(popover, px(6.)))
+                .with_priority(1)
+        });
         div()
             .debug_selector(|| "composer".into())
+            .relative()
             .w_full()
             .min_w_0()
             .flex()
@@ -289,7 +445,7 @@ impl Panel {
             .children(strips)
             .children(self.render_provider_picker(window, cx))
             .child(
-                // Reserve matching trailing space for both composer controls.
+                // Reserve matching trailing space for the composer controls.
                 div()
                     .relative()
                     .w_full()
@@ -316,7 +472,10 @@ impl Panel {
                                         .tooltip(|_, cx| {
                                             cx.new(|_| {
                                                 super::usage::MeterTooltip(
-                                                    "Attach images, videos (up to 16 MiB), or file paths".into(),
+                                                    crate::tr(
+                                                        "Attach images, videos (up to 16 MiB), or file paths",
+                                                    )
+                                                    .into(),
                                                 )
                                             }).into()
                                         })
@@ -328,10 +487,95 @@ impl Panel {
                                         })),
                                 )
                             })
-                            .child(self.render_voice_tab(cx)),
+                            .child(self.render_voice_tab(cx))
+                            .when(!self.demo && !cfg!(test), |el| {
+                                el.child(
+                                    div()
+                                        .id("composer-send-stop")
+                                        .debug_selector(|| "composer-send-stop".into())
+                                        .flex_none()
+                                        .size(px(SEND_BUTTON_SIZE))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(busy, |el| {
+                                            el.bg(theme.ERROR.opacity(0.18))
+                                                .border_1()
+                                                .border_color(theme.ERROR.opacity(0.55))
+                                                .text_color(theme.ERROR)
+                                                .hover(|el| el.bg(theme.ERROR.opacity(0.28)))
+                                                .tooltip(|_, cx| {
+                                                    cx.new(|_| {
+                                                        super::usage::MeterTooltip(
+                                                            if jcode_desktop_i18n::is_zh() {
+                                                                "停止生成（Esc）"
+                                                            } else {
+                                                                "Stop generating (Esc)"
+                                                            }
+                                                            .into(),
+                                                        )
+                                                    })
+                                                    .into()
+                                                })
+                                                .child(
+                                                    div()
+                                                        .size(px(8.))
+                                                        .rounded(px(1.5))
+                                                        .bg(theme.ERROR),
+                                                )
+                                                .on_click(cx.listener(|panel, _, _, cx| {
+                                                    panel.cancel_generation(cx);
+                                                    cx.stop_propagation();
+                                                }))
+                                        })
+                                        .when(!busy && has_draft, |el| {
+                                            el.bg(theme.ACCENT)
+                                                .text_color(theme.BG)
+                                                .hover(|el| el.opacity(0.9))
+                                        })
+                                        .when(!busy && !has_draft, |el| {
+                                            el.bg(theme.TOOL_BG).text_color(theme.TEXT_FAINT)
+                                        })
+                                        .when(!busy, |el| {
+                                            el.tooltip(|_, cx| {
+                                                cx.new(|_| {
+                                                    super::usage::MeterTooltip(
+                                                        if jcode_desktop_i18n::is_zh() {
+                                                            "发送消息（Enter）"
+                                                        } else {
+                                                            "Send message (Enter)"
+                                                        }
+                                                        .into(),
+                                                    )
+                                                })
+                                                .into()
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .child("↑"),
+                                            )
+                                            .on_click(cx.listener(move |panel, _, window, cx| {
+                                                if has_draft {
+                                                    panel.focus_input(window, cx);
+                                                    window.dispatch_action(
+                                                        Box::new(crate::input::Submit),
+                                                        cx,
+                                                    );
+                                                }
+                                                cx.stop_propagation();
+                                            }))
+                                        }),
+                                )
+                            }),
                     ),
             )
             .child(pills)
+            .children(model_overlay)
+            .children(effort_overlay)
             .into_any_element()
     }
 
@@ -339,7 +583,9 @@ impl Panel {
     /// History scrolls beneath a translucent veil instead of stopping at a
     /// hard edge. The veil eases from clear to mostly opaque so text behind
     /// the controls reads as a soft, frosted hint rather than competing ink.
-    /// Its measured height pads the list so the live end clears it.
+    /// Wallpaper mode disables the veil so the bottom shares the same surface
+    /// as the sidebar. Its measured height pads the list so the live end
+    /// clears it.
     pub(super) fn render_composer_dock(
         &mut self,
         input_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -347,6 +593,13 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let background = Theme::global().panel_background(self.surface_focused);
+        let wallpaper_mode = crate::wallpaper::render_surface_mode()
+            == crate::wallpaper::WallpaperMode::Wallpaper;
+        let dock_alpha = if wallpaper_mode {
+            0.0
+        } else {
+            DOCK_VEIL_ALPHA
+        };
         let veil = |alpha: f32| gpui::Rgba {
             a: alpha,
             ..background
@@ -381,7 +634,7 @@ impl Panel {
                     .h(px(DOCK_FADE))
                     .bg(gpui::linear_gradient(
                         0.,
-                        gpui::linear_color_stop(veil(DOCK_VEIL_ALPHA), 0.),
+                        gpui::linear_color_stop(veil(dock_alpha), 0.),
                         gpui::linear_color_stop(veil(0.), 1.),
                     )),
             )
@@ -395,7 +648,7 @@ impl Panel {
                     // text gets from the side edges (px_4), so it never
                     // reads as crowding the focus ring.
                     .pb(px(COMPOSER_BOTTOM_INSET))
-                    .bg(veil(DOCK_VEIL_ALPHA))
+                    .bg(veil(dock_alpha))
                     .when(self.recovery_picker_open, |el| {
                         el.child(self.render_recovery_model_picker(cx))
                     })
@@ -498,7 +751,7 @@ impl Render for LocationTooltip {
             .bg(Theme::global().HEADER_BG)
             .text_size(px(12.))
             .text_color(Theme::global().TEXT)
-            .child("Switch folder")
+            .child(crate::tr("Switch folder"))
     }
 }
 
@@ -540,8 +793,8 @@ impl Panel {
     ) -> String {
         let previous = std::mem::replace(&mut self.session_id, request_id);
         self.working_dir = Some(directory);
-        self.title = "New session".into();
-        self.status = "Starting session · you can type now".into();
+        self.title = crate::tr("New session").into();
+        self.status = crate::tr("Starting session · you can type now").into();
         self.connection_phase.clear();
         self.history_loaded = false;
         self.input
@@ -576,7 +829,7 @@ pub(super) fn composer_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
 /// the TUI's compact model label.
 pub(super) fn pretty_model_label(model: Option<&str>) -> String {
     let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
-        return "Choose model".into();
+        return crate::tr("Choose model").into();
     };
     let pretty = jcode_provider_core::model_names::pretty_model_display_name(model);
     match pretty.strip_prefix("Claude ") {

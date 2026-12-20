@@ -69,7 +69,7 @@ pub(super) fn background(frame: SharedFrame) -> impl IntoElement {
                     // change, and software renderers paid for it on each
                     // click-driven repaint (#5).
                     if let Some(tab) = frame.selected_tab {
-                        regions.push((Rect::from_bounds(tab), Theme::global().PANEL_BG));
+                        regions.push((Rect::from_bounds(tab), Theme::global().sheet_background()));
                     }
                     // Paint separately: disconnected navigation should never
                     // require a bridge across the header or another panel.

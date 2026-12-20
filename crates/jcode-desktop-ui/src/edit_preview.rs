@@ -202,7 +202,7 @@ impl TimedPreview {
             .line_height(px(LINE_HEIGHT));
         if line.starts_with("@@") || line.starts_with('\\') {
             let label = if line.starts_with("@@") && line.matches('@').count() == 2 {
-                "Change".to_owned()
+                crate::tr("Change").to_owned()
             } else {
                 line.trim_start_matches("\\ ").to_owned()
             };
@@ -381,7 +381,7 @@ impl Render for TimedPreview {
                     .py_2()
                     .text_size(px(11.))
                     .text_color(theme.TEXT_DIM)
-                    .child("No changed lines to preview."),
+                    .child(crate::tr("No changed lines to preview.")),
             );
         }
         // GPUI clips overflow to a rectangle. Only an expanded diff needs

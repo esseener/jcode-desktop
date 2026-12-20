@@ -109,7 +109,9 @@ fn run<T>(operation: impl std::future::Future<Output = T>) -> Result<T, String> 
         .enable_all()
         .build()
         .map(|runtime| runtime.block_on(operation))
-        .map_err(|_| "Could not start a network request. Please try again.".to_string())
+        .map_err(|_| {
+            crate::tr("Could not start a network request. Please try again.").to_string()
+        })
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -123,7 +125,9 @@ fn credentials() -> Result<(String, String), String> {
     let key = subscription::configured_api_key()
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty())
-        .ok_or_else(|| "You are signed out. Sign in to manage your account.".to_string())?;
+        .ok_or_else(|| {
+            crate::tr("You are signed out. Sign in to manage your account.").to_string()
+        })?;
     Ok((api::configured_api_base(), key))
 }
 
@@ -132,24 +136,28 @@ const SIGN_IN_EXPIRED: &str = "Your Jcode sign-in has expired.";
 
 fn describe(error: AccountApiError) -> String {
     match error {
-        AccountApiError::Unauthorized => SIGN_IN_EXPIRED.into(),
-        AccountApiError::Offline(_) => "Could not reach Jcode. Check your connection.".into(),
+        AccountApiError::Unauthorized => crate::tr(SIGN_IN_EXPIRED).into(),
+        AccountApiError::Offline(_) => {
+            crate::tr("Could not reach Jcode. Check your connection.").into()
+        }
         AccountApiError::Http {
             code: Some(code), ..
         } if code == "no_billing_account" => {
-            "No billing is set up yet. Choose a plan first.".into()
+            crate::tr("No billing is set up yet. Choose a plan first.").into()
         }
         AccountApiError::Http {
             code: Some(code), ..
-        } if code == "invalid_hard_cap" => "That limit is not allowed.".into(),
+        } if code == "invalid_hard_cap" => crate::tr("That limit is not allowed.").into(),
         AccountApiError::Http {
             code: Some(code), ..
         } if code == "already_activated" => {
-            "You already have a plan. Pick a new one to switch.".into()
+            crate::tr("You already have a plan. Pick a new one to switch.").into()
         }
         AccountApiError::Http {
             code: Some(code), ..
-        } if code == "not_subscribed" => "Choose a plan to subscribe first.".into(),
+        } if code == "not_subscribed" => {
+            crate::tr("Choose a plan to subscribe first.").into()
+        }
         other => other.to_string(),
     }
 }
@@ -175,7 +183,11 @@ fn load_snapshot() -> Result<Snapshot, String> {
 }
 
 fn checkout_notice(plan_usd: u64) -> String {
-    format!("Finish the ${plan_usd}/month plan in your browser. This updates by itself.")
+    if jcode_desktop_i18n::is_zh() {
+        format!("请在浏览器中完成 ${plan_usd}/月套餐的付款，本页面会自动更新。")
+    } else {
+        format!("Finish the ${plan_usd}/month plan in your browser. This updates by itself.")
+    }
 }
 
 /// "Nov 1" from an RFC 3339 timestamp. Falls back to nothing on bad input.
@@ -185,7 +197,11 @@ fn short_date(timestamp: &str) -> Option<String> {
     ];
     let month: usize = timestamp.get(5..7)?.parse().ok()?;
     let day: u32 = timestamp.get(8..10)?.parse().ok()?;
-    Some(format!("{} {day}", MONTHS.get(month.checked_sub(1)?)?))
+    let month = month.checked_sub(1)?;
+    if jcode_desktop_i18n::is_zh() {
+        return Some(format!("{}月{day}日", month + 1));
+    }
+    Some(format!("{} {day}", MONTHS.get(month)?))
 }
 
 fn dollars(amount: f64) -> String {
@@ -210,8 +226,20 @@ impl Snapshot {
 
     fn usage_line(&self) -> String {
         match self.spend() {
-            (used, Some(limit)) => format!("{} of {} limit", dollars(used), dollars(limit)),
-            (used, None) => format!("{} used", dollars(used)),
+            (used, Some(limit)) => {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("{} / {} 上限", dollars(used), dollars(limit))
+                } else {
+                    format!("{} of {} limit", dollars(used), dollars(limit))
+                }
+            }
+            (used, None) => {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("已用 {}", dollars(used))
+                } else {
+                    format!("{} used", dollars(used))
+                }
+            }
         }
     }
 
@@ -226,7 +254,13 @@ impl Snapshot {
         let billing = self.billing.as_ref()?;
         let date = short_date(billing.period.resets_at.as_deref()?)?;
         let credit = billing.promotional_credit_usd();
-        Some(if credit > 0.0 {
+        Some(if jcode_desktop_i18n::is_zh() {
+            if credit > 0.0 {
+                format!("{date}重置 · 剩余 {} 赠送额度", dollars(credit))
+            } else {
+                format!("{date}重置")
+            }
+        } else if credit > 0.0 {
             format!("Resets {date} · {} credit left", dollars(credit))
         } else {
             format!("Resets {date}")
@@ -256,17 +290,30 @@ impl Snapshot {
     }
 
     fn plan_label(&self) -> String {
+        let zh = jcode_desktop_i18n::is_zh();
         match (self.plan_usd(), self.plan) {
-            (Some(usd), _) => format!("${usd}/month plan"),
-            (None, Some(tier)) => format!("{tier} plan"),
-            (None, None) => "No plan yet".into(),
+            (Some(usd), _) => {
+                if zh {
+                    format!("${usd}/月套餐")
+                } else {
+                    format!("${usd}/month plan")
+                }
+            }
+            (None, Some(tier)) => {
+                if zh {
+                    format!("{tier} 套餐")
+                } else {
+                    format!("{tier} plan")
+                }
+            }
+            (None, None) => crate::tr("No plan yet").into(),
         }
     }
 }
 
 impl State {
     fn fail(&mut self, error: String) {
-        self.needs_sign_in = error == SIGN_IN_EXPIRED;
+        self.needs_sign_in = error == SIGN_IN_EXPIRED || error == crate::tr(SIGN_IN_EXPIRED);
         self.error = Some(error);
     }
 }
@@ -360,7 +407,11 @@ impl Workspace {
                         if let Some(snapshot) = menu.snapshot.as_mut() {
                             snapshot.billing = Some(billing);
                         }
-                        menu.notice = Some(format!("Monthly limit set to ${dollars_limit}"));
+                        menu.notice = Some(if jcode_desktop_i18n::is_zh() {
+                            format!("每月上限已设为 ${dollars_limit}")
+                        } else {
+                            format!("Monthly limit set to ${dollars_limit}")
+                        });
                     }
                     Err(error) => menu.fail(error),
                 }
@@ -410,7 +461,11 @@ impl Workspace {
                 billing.plan_usd = Some(plan_usd);
                 billing.monthly_hard_cap_cents = plan_usd * 1_000;
             }
-            self.account_menu.notice = Some(format!("Switched to ${plan_usd}/month"));
+            self.account_menu.notice = Some(if jcode_desktop_i18n::is_zh() {
+                format!("已切换为 ${plan_usd}/月")
+            } else {
+                format!("Switched to ${plan_usd}/month")
+            });
             cx.notify();
             return;
         }
@@ -428,13 +483,21 @@ impl Workspace {
                 this.account_menu.busy = None;
                 match result {
                     Ok(change) => {
+                        let zh = jcode_desktop_i18n::is_zh();
                         let when = if change.effective == "next_invoice" {
-                            " from your next bill"
+                            if zh {
+                                "，自下期账单起生效"
+                            } else {
+                                " from your next bill"
+                            }
                         } else {
                             ""
                         };
-                        this.account_menu.notice =
-                            Some(format!("Switched to ${}/month{when}", change.plan_usd));
+                        this.account_menu.notice = Some(if zh {
+                            format!("已切换为 ${}/月{when}", change.plan_usd)
+                        } else {
+                            format!("Switched to ${}/month{when}", change.plan_usd)
+                        });
                         this.refresh_account_menu(cx);
                     }
                     Err(error) => this.account_menu.fail(error),
@@ -503,7 +566,11 @@ impl Workspace {
                             menu.snapshot = Some(snapshot);
                             menu.awaiting_checkout = None;
                             menu.error = None;
-                            menu.notice = Some(format!("You're on the ${plan}/month plan"));
+                            menu.notice = Some(if jcode_desktop_i18n::is_zh() {
+                                format!("你已订阅 ${plan}/月套餐")
+                            } else {
+                                format!("You're on the ${plan}/month plan")
+                            });
                             sidebar_account::JcodeAccount::invalidate();
                             accounts::request_refresh();
                             cx.notify();
@@ -518,8 +585,13 @@ impl Workspace {
             }
             let _ = this.update(cx, |this, cx| {
                 if this.account_menu.awaiting_checkout.take().is_some() {
-                    this.account_menu.notice =
-                        Some("Checkout not finished yet. Tap a plan to try again.".into());
+                    this.account_menu.notice = Some(
+                        if jcode_desktop_i18n::is_zh() {
+                            "结账尚未完成，点击套餐可重试。".to_string()
+                        } else {
+                            "Checkout not finished yet. Tap a plan to try again.".to_string()
+                        },
+                    );
                     cx.notify();
                 }
             });
@@ -564,7 +636,9 @@ impl Workspace {
                 match result {
                     Ok(url) => {
                         cx.open_url(&url);
-                        this.account_menu.notice = Some("Billing opened in your browser".into());
+                        this.account_menu.notice = Some(
+                            crate::tr("Billing opened in your browser").into(),
+                        );
                     }
                     Err(error) => this.account_menu.fail(error),
                 }
@@ -599,17 +673,32 @@ impl Workspace {
                     Ok(outcome) => {
                         menu.open = false;
                         menu.snapshot = None;
-                        this.status = match outcome {
-                            api::SignOutOutcome::LocalOnly(_) => {
-                                "Signed out on this computer. The key could not be revoked online."
-                                    .into()
+                        this.status = if jcode_desktop_i18n::is_zh() {
+                            match outcome {
+                                api::SignOutOutcome::LocalOnly(_) => {
+                                    "已在此电脑上退出登录，但无法在线吊销密钥。".to_string()
+                                }
+                                _ => "已退出 Jcode 登录".to_string(),
                             }
-                            _ => "Signed out of Jcode".into(),
+                        } else {
+                            match outcome {
+                                api::SignOutOutcome::LocalOnly(_) => {
+                                    "Signed out on this computer. The key could not be revoked online."
+                                        .to_string()
+                                }
+                                _ => "Signed out of Jcode".to_string(),
+                            }
                         };
                         sidebar_account::JcodeAccount::invalidate();
                         accounts::request_refresh();
                     }
-                    Err(error) => menu.error = Some(format!("Could not sign out: {error}")),
+                    Err(error) => {
+                        menu.error = Some(if jcode_desktop_i18n::is_zh() {
+                            format!("无法退出登录：{error}")
+                        } else {
+                            format!("Could not sign out: {error}")
+                        })
+                    }
                 }
                 cx.notify();
             });
@@ -627,13 +716,19 @@ impl Workspace {
             .map(|s| s.email.clone())
             .or(account.email.clone())
             .filter(|_| show_email)
-            .unwrap_or_else(|| "Jcode account".into());
+            .unwrap_or_else(|| crate::tr("Jcode account").into());
         let plan = match snapshot {
             Some(snapshot) => snapshot.plan_label(),
             None => account
                 .plan
-                .map(|plan| format!("{plan} plan"))
-                .unwrap_or_else(|| "Jcode account".into()),
+                .map(|plan| {
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("{plan} 套餐")
+                    } else {
+                        format!("{plan} plan")
+                    }
+                })
+                .unwrap_or_else(|| crate::tr("Jcode account").into()),
         };
         let status = snapshot
             .map(|s| s.status.as_str())
@@ -682,7 +777,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_color(theme.TEXT_DIM).child("This month"))
+                    .child(div().text_color(theme.TEXT_DIM).child(crate::tr("This month")))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -718,9 +813,9 @@ impl Workspace {
             None => div()
                 .text_color(theme.TEXT_DIM)
                 .child(if menu.busy == Some(Busy::Loading) {
-                    "Loading account…"
+                    crate::tr("Loading account…")
                 } else {
-                    "Account details unavailable"
+                    crate::tr("Account details unavailable")
                 }),
         });
 
@@ -764,18 +859,26 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, _, cx| this.choose_plan(amount, cx))),
                 );
             }
+            let zh = jcode_desktop_i18n::is_zh();
             let heading = if current.is_some() {
-                "Plan · per month"
+                crate::tr("Plan · per month")
             } else {
-                "Upgrade · per month"
+                crate::tr("Upgrade · per month")
             };
             let hint = match (menu.confirm_plan, current) {
-                (Some(next), Some(_)) => Some(format!(
-                    "Tap ${next} again to switch. Your card on file is used from the next bill."
-                )),
-                (_, None) if menu.awaiting_checkout.is_none() => {
-                    Some("Each $10 includes $20 of usage. Pay with Link or a saved card.".into())
-                }
+                (Some(next), Some(_)) => Some(if zh {
+                    format!("再次点击 ${next} 确认切换，将使用已保存的银行卡并从下期账单开始计费。")
+                } else {
+                    format!(
+                        "Tap ${next} again to switch. Your card on file is used from the next bill."
+                    )
+                }),
+                (_, None) if menu.awaiting_checkout.is_none() => Some(
+                    crate::tr(
+                        "Each $10 includes $20 of usage. Pay with Link or a saved card.",
+                    )
+                    .to_string(),
+                ),
                 _ => None,
             };
             let mut section = div()
@@ -831,7 +934,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_color(theme.TEXT_DIM).child("Monthly limit"))
+                    .child(div().text_color(theme.TEXT_DIM).child(crate::tr("Monthly limit")))
                     .child(chips),
             );
         }
@@ -880,10 +983,15 @@ impl Workspace {
         let mut actions = div().flex().flex_col().gap_1();
         if menu.needs_sign_in {
             actions = actions.child(
-                action("account-menu-sign-in-again", "Sign in again".into(), false)
-                    .on_click(cx.listener(|this, _, window, cx| this.sign_in_again(window, cx))),
+                action(
+                    "account-menu-sign-in-again",
+                    crate::tr("Sign in again").into(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.sign_in_again(window, cx))),
             );
         }
+        let zh = jcode_desktop_i18n::is_zh();
         body = body.child(
             actions
                 .when(subscribed, |el| {
@@ -891,7 +999,9 @@ impl Workspace {
                         action(
                             "account-menu-billing",
                             if busy == Some(Busy::Portal) {
-                                "Opening billing…".into()
+                                crate::tr("Opening billing…").into()
+                            } else if zh {
+                                "支付与发票 ↗".into()
                             } else {
                                 "Payment & invoices ↗".into()
                             },
@@ -904,9 +1014,9 @@ impl Workspace {
                     action(
                         "account-menu-refresh",
                         if busy == Some(Busy::Loading) {
-                            "Refreshing…".into()
+                            crate::tr("Refreshing…").into()
                         } else {
-                            "Refresh".into()
+                            crate::tr("Refresh").into()
                         },
                         false,
                     )
@@ -916,9 +1026,9 @@ impl Workspace {
                     action(
                         "account-menu-sign-out",
                         match (busy, menu.confirm_sign_out) {
-                            (Some(Busy::SigningOut), _) => "Signing out…".into(),
-                            (_, true) => "Confirm sign out".into(),
-                            _ => "Sign out".into(),
+                            (Some(Busy::SigningOut), _) => crate::tr("Signing out…").into(),
+                            (_, true) => crate::tr("Confirm sign out").into(),
+                            _ => crate::tr("Sign out").into(),
                         },
                         true,
                     )

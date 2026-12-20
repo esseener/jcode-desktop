@@ -174,7 +174,29 @@ fn dollars(text: &str) -> Option<String> {
     Some(format!("${value:.2}"))
 }
 
+fn localize_spend_summary(spend: &str) -> String {
+    if !jcode_desktop_i18n::is_zh() {
+        return spend.to_owned();
+    }
+    spend
+        .split(" · ")
+        .map(|part| {
+            if let Some(amount) = part.strip_suffix(" today") {
+                format!("今日 {amount}")
+            } else if let Some(amount) = part.strip_suffix(" this month") {
+                format!("本月 {amount}")
+            } else if let Some(amount) = part.strip_suffix(" all-time") {
+                format!("累计 {amount}")
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn usage_summary(report: &UsageReport) -> (Option<String>, Option<String>) {
+    let zh = jcode_desktop_i18n::is_zh();
     let value = |key: &str| {
         report
             .extra_info
@@ -184,23 +206,40 @@ fn usage_summary(report: &UsageReport) -> (Option<String>, Option<String>) {
     };
     let plan = value("Plan").map(str::to_owned);
     if let Some(spend) = value("Local spend (this machine)") {
-        return (Some(spend.to_owned()), plan);
+        return (Some(localize_spend_summary(spend)), plan);
     }
     let period = |key: &str| {
         value(key).map(|text| {
             let amount = if text.starts_with("No recorded usage") {
                 "$0.00".to_owned()
             } else {
-                dollars(text).unwrap_or_else(|| "n/a".into())
+                dollars(text).unwrap_or_else(|| {
+                    if zh {
+                        "无数据".into()
+                    } else {
+                        "n/a".into()
+                    }
+                })
             };
-            format!("{} {amount}", key.to_lowercase())
+            if zh {
+                let label = if key == "Today" { "今日" } else { "累计" };
+                format!("{label} {amount}")
+            } else {
+                format!("{} {amount}", key.to_lowercase())
+            }
         })
     };
     let parts: Vec<String> = [period("Today"), period("Lifetime")]
         .into_iter()
         .flatten()
         .collect();
-    let usage = (!parts.is_empty()).then(|| format!("{} (est.)", parts.join(" · ")));
+    let usage = (!parts.is_empty()).then(|| {
+        if zh {
+            format!("{}（估算）", parts.join(" · "))
+        } else {
+            format!("{} (est.)", parts.join(" · "))
+        }
+    });
     (usage, plan)
 }
 
@@ -255,9 +294,9 @@ pub(super) fn build_rows(
                         .iter()
                         .any(|(key, value)| key == "Session resets" && value == "Not eligible")
                 }) {
-                    "Resets not eligible".to_owned()
+                    crate::tr("Resets not eligible").to_owned()
                 } else {
-                    "Reset availability unavailable".to_owned()
+                    crate::tr("Reset availability unavailable").to_owned()
                 }
             });
             AccountRow {
@@ -506,9 +545,17 @@ fn httpdate_rfc3339(at: std::time::SystemTime) -> String {
 fn short_limit_name(name: &str) -> String {
     let lower = name.to_lowercase();
     if lower.starts_with("5-hour") || lower.starts_with("5 hour") {
-        "5h".into()
+        if jcode_desktop_i18n::is_zh() {
+            "5 小时".into()
+        } else {
+            "5h".into()
+        }
     } else if lower.starts_with("7-day") || lower.starts_with("7 day") || lower.contains("week") {
-        "7d".into()
+        if jcode_desktop_i18n::is_zh() {
+            "7 天".into()
+        } else {
+            "7d".into()
+        }
     } else {
         name.split_whitespace().next().unwrap_or(name).to_owned()
     }
@@ -575,16 +622,27 @@ fn icon_reset(color: gpui::Rgba) -> gpui::Div {
 
 /// Caption for a login's banked resets, e.g. "2 resets banked".
 pub(super) fn banked_reset_label(reset: &BankedReset) -> String {
+    let zh = jcode_desktop_i18n::is_zh();
     match (reset.provider, reset.available_count) {
-        (ResetProvider::OpenAi, 1) => "1 reset banked".into(),
-        (ResetProvider::OpenAi, n) if n > 1 => format!("{n} resets banked"),
-        (ResetProvider::Claude, n) if n > 0 => "Session reset ready".into(),
+        (ResetProvider::OpenAi, 1) => crate::tr("1 reset banked").into(),
+        (ResetProvider::OpenAi, n) if n > 1 => {
+            if zh {
+                format!("已存 {n} 次重置")
+            } else {
+                format!("{n} resets banked")
+            }
+        }
+        (ResetProvider::Claude, n) if n > 0 => crate::tr("Session reset ready").into(),
         _ => match reset.next_available_at.as_deref() {
-            Some(at) => format!(
-                "0 banked resets · next in {}",
-                jcode_base::usage::format_reset_time(at)
-            ),
-            None => "0 banked resets".into(),
+            Some(at) => {
+                let when = jcode_base::usage::format_reset_time(at);
+                if zh {
+                    format!("已存 0 次重置 · 下次在 {when} 后")
+                } else {
+                    format!("0 banked resets · next in {when}")
+                }
+            }
+            None => crate::tr("0 banked resets").into(),
         },
     }
 }
@@ -786,11 +844,12 @@ impl Panel {
             .as_ref()
             .is_some_and(|state| state.selection_only);
         if row.active && !selecting {
-            name_line = name_line.child(chip("In use", theme.ACCENT));
+            name_line = name_line.child(chip(crate::tr("In use"), theme.ACCENT));
         }
         if !selecting && self.is_default_account(&row.key, position) {
             name_line = name_line.child(
-                chip("Default", theme.ACCENT).debug_selector(|| "login-default-account".into()),
+                chip(crate::tr("Default"), theme.ACCENT)
+                    .debug_selector(|| "login-default-account".into()),
             );
         }
         if let Some(plan) = &row.plan {
@@ -909,7 +968,10 @@ impl Panel {
                     .tooltip(|_, cx| {
                         cx.new(|_| {
                             super::usage::MeterTooltip(
-                                "Drag to reorder or move between Auto-switch and Manual".into(),
+                                crate::tr(
+                                    "Drag to reorder or move between Auto-switch and Manual",
+                                )
+                                .into(),
                             )
                         })
                         .into()
@@ -953,10 +1015,14 @@ impl Panel {
                         .when(!enabled, |el| el.opacity(0.3))
                         .child(label)
                         .tooltip(move |_, cx| {
-                            cx.new(|_| {
-                                super::usage::MeterTooltip(format!(
-                                    "Move {direction} in auto-switch order"
-                                ))
+                            cx.new(move |_| {
+                                let text = if jcode_desktop_i18n::is_zh() {
+                                    let direction = if direction == "up" { "上移" } else { "下移" };
+                                    format!("在自动切换顺序中{direction}")
+                                } else {
+                                    format!("Move {direction} in auto-switch order")
+                                };
+                                super::usage::MeterTooltip(text)
                             })
                             .into()
                         })
@@ -1021,7 +1087,7 @@ impl Panel {
             element = element.child(
                 chip_base(theme.ACCENT)
                     .debug_selector(move || status_selector.clone())
-                    .child("Connect"),
+                    .child(crate::tr("Connect")),
             );
         }
         if connected {
@@ -1047,11 +1113,14 @@ impl Panel {
                             .hover(|el| el.bg(theme.ACCENT_DIM).text_color(theme.TEXT))
                     })
                     .when(busy, |el| el.opacity(0.5))
-                    .child("Test")
+                    .child(crate::tr("Test"))
                     .tooltip(|_, cx| {
                         cx.new(|_| {
                             super::usage::MeterTooltip(
-                                "Send one small live request through this account to confirm it works. Uses a little quota or credit.".into(),
+                                crate::tr(
+                                    "Send one small live request through this account to confirm it works. Uses a little quota or credit.",
+                                )
+                                .into(),
                             )
                         })
                         .into()
@@ -1065,7 +1134,7 @@ impl Panel {
         }
         let label = row.label.clone();
         if selecting {
-            element = element.child(chip("Select provider", theme.ACCENT));
+            element = element.child(chip(crate::tr("Select provider"), theme.ACCENT));
         }
         element = element.on_click(cx.listener(move |this, _, window, cx| {
             if selecting {
@@ -1141,7 +1210,7 @@ impl Panel {
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.TEXT)
-                                    .child(title),
+                                    .child(crate::tr(title)),
                             )
                             .child(chip(rows.len().to_string(), theme.TEXT_DIM)),
                     )
@@ -1149,7 +1218,7 @@ impl Panel {
                         div()
                             .text_size(px(11.))
                             .text_color(theme.TEXT_DIM)
-                            .child(hint),
+                            .child(crate::tr(hint)),
                     ),
             );
         if rows.is_empty() {
@@ -1161,7 +1230,7 @@ impl Panel {
                     .bg(theme.HEADER_BG.opacity(0.5))
                     .text_size(px(12.))
                     .text_color(theme.TEXT_DIM)
-                    .child("Drag an account here"),
+                    .child(crate::tr("Drag an account here")),
             );
         }
         for (index, row) in rows.iter().enumerate() {
@@ -1227,7 +1296,7 @@ impl Panel {
                         .px_2()
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Connect an account"),
+                        .child(crate::tr("Connect an account")),
                 );
             if !groups.addable.is_empty() {
                 let mut adds = div().flex().flex_wrap().gap_2().px_1();
@@ -1248,7 +1317,11 @@ impl Panel {
                             .text_size(px(12.))
                             .cursor_pointer()
                             .hover(|el| el.bg(theme.ACCENT.opacity(0.26)))
-                            .child(format!("+ Another {} account", provider.display_name))
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("+ 添加另一个 {} 账户", provider.display_name)
+                            } else {
+                                format!("+ Another {} account", provider.display_name)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_login_provider_for(
                                     provider,

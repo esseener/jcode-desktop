@@ -111,11 +111,68 @@ impl Theme {
     /// Recessed backing for the active pane, raised paper for its neighbors.
     /// Use palette roles rather than dimming the entire pane so transcript text,
     /// code, images, and controls retain their original contrast and opacity.
+    /// Wallpaper mode leaves the focused pane transparent over the shared
+    /// wallpaper and keeps only a faint wash on inactive split panes.
     pub fn panel_background(&self, focused: bool) -> Rgba {
-        if focused {
-            self.HEADER_BG
-        } else {
-            self.PANEL_BG
+        match crate::wallpaper::render_surface_mode() {
+            crate::wallpaper::WallpaperMode::Default => {
+                if focused {
+                    self.HEADER_BG
+                } else {
+                    self.PANEL_BG
+                }
+            }
+            crate::wallpaper::WallpaperMode::PureBlack => rgb(0x000000),
+            crate::wallpaper::WallpaperMode::Wallpaper => {
+                let mut bg = if focused {
+                    self.HEADER_BG
+                } else {
+                    self.PANEL_BG
+                };
+                bg.a = if focused { 0.0 } else { 0.14 };
+                bg
+            }
+        }
+    }
+
+    /// Window canvas beneath the workspace. Wallpaper mode stays transparent
+    /// so the GPU wallpaper image and its dim scrim shine through.
+    pub fn root_background(&self, lone_panel: bool) -> Rgba {
+        match crate::wallpaper::render_surface_mode() {
+            crate::wallpaper::WallpaperMode::Wallpaper => Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            },
+            crate::wallpaper::WallpaperMode::PureBlack => rgb(0x000000),
+            crate::wallpaper::WallpaperMode::Default => self.panel_background(lone_panel),
+        }
+    }
+
+    /// Floating chrome such as title bars and toolbars.
+    pub fn chrome_background(&self) -> Rgba {
+        match crate::wallpaper::render_surface_mode() {
+            crate::wallpaper::WallpaperMode::Wallpaper => {
+                let mut bg = self.HEADER_BG;
+                bg.a = 0.0;
+                bg
+            }
+            crate::wallpaper::WallpaperMode::PureBlack => rgb(0x000000),
+            crate::wallpaper::WallpaperMode::Default => self.HEADER_BG,
+        }
+    }
+
+    /// Sheet surfaces that open over workspace content.
+    pub fn sheet_background(&self) -> Rgba {
+        match crate::wallpaper::render_surface_mode() {
+            crate::wallpaper::WallpaperMode::Wallpaper => {
+                let mut bg = self.PANEL_BG;
+                bg.a = 0.18;
+                bg
+            }
+            crate::wallpaper::WallpaperMode::PureBlack => rgb(0x000000),
+            crate::wallpaper::WallpaperMode::Default => self.PANEL_BG,
         }
     }
 
@@ -288,8 +345,8 @@ impl Theme {
             MINIMAP_PANEL: rgb_c(0x554c43),
             MINIMAP_PANEL_BUSY: rgb_c(0x786a5d),
             MINIMAP_BG: rgba_c(0x302b27e6),
-            FONT_UI: platform_font(),
-            FONT_AI: platform_font(),
+            FONT_UI: platform_ui_font(),
+            FONT_AI: platform_ui_font(),
             FONT_MONO: platform_font(),
         }
     }
@@ -727,6 +784,18 @@ const fn platform_font() -> &'static str {
 #[cfg(not(target_os = "macos"))]
 const fn platform_font() -> &'static str {
     "JetBrainsMono Nerd Font"
+}
+
+/// Windows ships Microsoft YaHei UI natively, so Chinese UI text renders with
+/// sharp hinted glyphs and zero bundled font weight. Code and terminal keep
+/// `platform_font()` for monospaced alignment.
+#[cfg(target_os = "windows")]
+const fn platform_ui_font() -> &'static str {
+    "Microsoft YaHei UI"
+}
+#[cfg(not(target_os = "windows"))]
+const fn platform_ui_font() -> &'static str {
+    platform_font()
 }
 
 fn parse_color(value: &str) -> Option<Rgba> {
@@ -1410,6 +1479,7 @@ mod tests {
 
     #[test]
     fn every_preset_distinguishes_pane_focus_without_dimming_text() {
+        let _wallpaper_guard = crate::wallpaper::test_state_lock();
         for (preset, theme) in ThemePreset::ALL.into_iter().zip(themes()) {
             assert_eq!(theme.panel_background(true), theme.HEADER_BG);
             assert_eq!(theme.panel_background(false), theme.PANEL_BG);

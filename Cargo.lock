@@ -4193,9 +4193,11 @@ dependencies = [
  "handterm-common",
  "jcode-desktop-api",
  "jcode-desktop-harness",
+ "jcode-desktop-i18n",
  "jcode-desktop-model",
  "jcode-desktop-sys",
  "jcode-desktop-ui",
+ "jcode-desktop-ui-core",
  "libc",
  "libloading",
  "log",
@@ -4210,6 +4212,7 @@ version = "0.8.2"
 dependencies = [
  "gpui",
  "jcode-desktop-harness",
+ "jcode-desktop-i18n",
  "jcode-desktop-ui-core",
  "jcode-sdk",
  "serde_json",
@@ -4241,6 +4244,10 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
 ]
+
+[[package]]
+name = "jcode-desktop-i18n"
+version = "0.8.2"
 
 [[package]]
 name = "jcode-desktop-model"
@@ -4290,6 +4297,7 @@ dependencies = [
  "jcode-desktop-accounts-ui",
  "jcode-desktop-api",
  "jcode-desktop-harness",
+ "jcode-desktop-i18n",
  "jcode-desktop-model",
  "jcode-desktop-motion",
  "jcode-desktop-sys",
@@ -4333,6 +4341,7 @@ dependencies = [
  "image",
  "jcode-desktop-api",
  "jcode-desktop-harness",
+ "jcode-desktop-i18n",
  "jcode-desktop-model",
  "jcode-desktop-motion",
  "serde",
@@ -4364,6 +4373,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "gpui",
+ "jcode-desktop-i18n",
  "jcode-desktop-sys",
  "jcode-desktop-ui-core",
  "libc",
@@ -4833,6 +4843,22 @@ dependencies = [
  "tokio-tungstenite",
  "webpki-roots",
  "zbus",
+]
+
+[[package]]
+name = "jcode-weixin-bridge"
+version = "0.8.2"
+dependencies = [
+ "aes",
+ "anyhow",
+ "base64",
+ "jcode-sdk",
+ "md-5",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -114,14 +114,16 @@ impl Workspace {
                             .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
-                            .child("Jcode Desktop is in beta testing"),
+                            .child(crate::tr("Jcode Desktop is in beta testing")),
                     )
                     .child(
                         div()
                             .debug_selector(|| "desktop-beta-message".into())
                             .text_size(px(12.0))
                             .text_color(theme.TEXT_DIM)
-                            .child("Expect bugs. Please report anything that goes wrong."),
+                            .child(crate::tr(
+                                "Expect bugs. Please report anything that goes wrong.",
+                            )),
                     ),
             )
             .child(
@@ -133,8 +135,12 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.ACCENT.opacity(0.15)))
                     .tooltip(|_, cx| {
-                        cx.new(|_| super::remotes::HeaderTooltip("Dismiss notification".into()))
-                            .into()
+                        cx.new(|_| {
+                            super::remotes::HeaderTooltip(
+                                crate::tr("Dismiss notification").into(),
+                            )
+                        })
+                        .into()
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.dismiss_beta_notice(window, cx);

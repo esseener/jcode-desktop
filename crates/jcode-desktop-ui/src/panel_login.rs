@@ -110,13 +110,13 @@ impl Panel {
                 LoginProvider {
                     id: "openai",
                     display_name: "OpenAI",
-                    detail: "Offline OAuth preview",
+                    detail: crate::tr("Offline OAuth preview"),
                     method: LoginMethod::OAuth,
                 },
                 LoginProvider {
                     id: "openai-api",
                     display_name: "OpenAI API key",
-                    detail: "Offline credential preview",
+                    detail: crate::tr("Offline credential preview"),
                     method: LoginMethod::ApiKey,
                 },
             ]
@@ -126,7 +126,7 @@ impl Panel {
         let change = cx.weak_entity();
         let cancel = change.clone();
         let search = cx.new(|cx| {
-            let mut search = PromptInput::new(cx, "Search accounts…", |_, _, _, _| {})
+            let mut search = PromptInput::new(cx, crate::tr("Search accounts…"), |_, _, _, _| {})
                 .without_command_completion()
                 .with_on_overlay_cancel(move |app| {
                     let restored = cancel.update(app, |panel, cx| {
@@ -163,7 +163,7 @@ impl Panel {
             provider: None,
             flow: None,
             prompt: None,
-            input: cx.new(|cx| LoginInput::new(cx, "Paste the code or callback URL")),
+            input: cx.new(|cx| LoginInput::new(cx, crate::tr("Paste the code or callback URL"))),
             busy: false,
             browser_opened: false,
             scroll: ScrollHandle::new(),
@@ -190,7 +190,11 @@ impl Panel {
         // Local credentials cannot authenticate an SSH-hosted session.
         if self.login_is_remote() {
             self.login.as_mut().unwrap().error = Some(
-                "This session runs on another machine. Desktop login currently connects accounts on this computer only. Your remote credentials have not been changed.".into());
+                crate::tr(
+                    "This session runs on another machine. Desktop login currently connects accounts on this computer only. Your remote credentials have not been changed.",
+                )
+                .into(),
+            );
         } else {
             self.refresh_login_status(cx);
         }
@@ -361,8 +365,10 @@ impl Panel {
                     }
                     None if !offline => {
                         state.error = Some(
-                            "The live test did not finish. Check your network and try again."
-                                .into(),
+                            crate::tr(
+                                "The live test did not finish. Check your network and try again.",
+                            )
+                            .into(),
                         );
                     }
                     None => {}
@@ -375,7 +381,12 @@ impl Panel {
 
     pub(super) fn set_preview_login_error(&mut self, cx: &mut Context<Self>) {
         if let Some(state) = self.login.as_mut() {
-            state.error = Some("Sign-in failed: the authorization code has expired. Offline preview: no browser was opened and no credentials were changed.".into());
+            state.error = Some(
+                crate::tr(
+                    "Sign-in failed: the authorization code has expired. Offline preview: no browser was opened and no credentials were changed.",
+                )
+                .into(),
+            );
             state.busy = false;
         }
         cx.notify();
@@ -395,7 +406,7 @@ impl Panel {
         if let Some(provider) = words.next() {
             if words.next().is_some() {
                 self.login.as_mut().unwrap().error =
-                    Some("Choose a provider below to sign in.".into());
+                    Some(crate::tr("Choose a provider below to sign in.").into());
             } else if let Some(provider) = {
                 let state = self.login.as_ref().unwrap();
                 if self.preview_state.is_some() {
@@ -411,7 +422,7 @@ impl Panel {
                 self.select_login_provider(provider, cx);
             } else {
                 self.login.as_mut().unwrap().error =
-                    Some("That provider is not available here. Choose one below.".into());
+                    Some(crate::tr("That provider is not available here. Choose one below.").into());
             }
         }
         true
@@ -450,10 +461,10 @@ impl Panel {
         state.browser_opened = false;
         state.focus_pending = true;
         state.scroll.set_offset(point(px(0.), px(0.)));
-        state.input = cx.new(|cx| LoginInput::new(cx, "Paste the code or callback URL"));
+        state.input = cx.new(|cx| LoginInput::new(cx, crate::tr("Paste the code or callback URL")));
         if self.preview_state.is_some() {
             if provider.method == LoginMethod::ApiKey {
-                state.input = cx.new(|cx| LoginInput::new(cx, "Paste your API key"));
+                state.input = cx.new(|cx| LoginInput::new(cx, crate::tr("Paste your API key")));
             }
             self.set_preview_login_error(cx);
             return;
@@ -464,7 +475,7 @@ impl Panel {
                     let _ = flow.cancel();
                 });
             }
-            state.input = cx.new(|cx| LoginInput::new(cx, "Paste your API key"));
+            state.input = cx.new(|cx| LoginInput::new(cx, crate::tr("Paste your API key")));
         } else {
             match state.client.begin(provider.id, account.as_deref()) {
                 Ok(flow) => {
@@ -505,8 +516,10 @@ impl Panel {
         let task = cx.background_executor().spawn(async move {
             if crate::harness::screenshot_mode() {
                 return Err(
-                    "Sign-in is disabled in the offline preview. No credentials were changed."
-                        .into(),
+                    crate::tr(
+                        "Sign-in is disabled in the offline preview. No credentials were changed.",
+                    )
+                    .into(),
                 );
             }
             work()
@@ -564,7 +577,12 @@ impl Panel {
         state.flow = None;
         state.prompt = None;
         state.input.update(cx, |input, cx| input.clear(cx));
-        state.error = validation_warning.then(|| "Credentials were saved, but the provider could not be verified. If this session does not switch, choose another model. You do not need to reuse the sign-in code.".into());
+        state.error = validation_warning.then(|| {
+            crate::tr(
+                "Credentials were saved, but the provider could not be verified. If this session does not switch, choose another model. You do not need to reuse the sign-in code.",
+            )
+            .into()
+        });
         let provider = state.provider.map(|provider| provider.id.to_string());
         // The CLI and API-key paths notify the daemon on a throwaway
         // connection. That refreshes credentials everywhere, but the automatic
@@ -693,7 +711,7 @@ impl Panel {
         let secret = state.input.update(cx, |input, cx| input.take(cx));
         if provider.method == LoginMethod::ApiKey {
             if secret.trim().is_empty() {
-                state.error = Some("Paste an API key first.".into());
+                state.error = Some(crate::tr("Paste an API key first.").into());
                 cx.notify();
                 return;
             }
@@ -705,13 +723,16 @@ impl Panel {
                         ..Default::default()
                     })
                     .map_err(|_| {
-                        "Could not connect to Jcode. Try again when the connection is restored."
-                            .to_string()
+                        crate::tr(
+                            "Could not connect to Jcode. Try again when the connection is restored.",
+                        )
+                        .to_string()
                     })?;
                     client
                         .set_api_key(provider.id, secret.trim())
                         .map_err(|_| {
-                            "Could not save this API key. Check the key and try again.".to_string()
+                            crate::tr("Could not save this API key. Check the key and try again.")
+                                .to_string()
                         })?;
                     Ok(LoginUpdate::Complete {
                         validation_warning: false,
@@ -726,7 +747,8 @@ impl Panel {
         };
         let kind = prompt.input_kind.clone();
         if kind != AuthInputKind::DeviceCode && secret.trim().is_empty() {
-            state.error = Some("Paste the code or callback URL from your browser first.".into());
+            state.error =
+                Some(crate::tr("Paste the code or callback URL from your browser first.").into());
             cx.notify();
             return;
         }
@@ -825,9 +847,9 @@ impl Panel {
                             theme.OK
                         })
                         .child(if self.login_target_session().is_some() {
-                            "Account connected. This session now uses it."
+                            crate::tr("Account connected. This session now uses it.")
                         } else {
-                            "Account connected."
+                            crate::tr("Account connected.")
                         }),
                 )
                 .child(
@@ -868,7 +890,11 @@ impl Panel {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Sign in to {}", provider.display_name)),
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                format!("登录 {}", provider.display_name)
+                            } else {
+                                format!("Sign in to {}", provider.display_name)
+                            }),
                     ),
             );
             let status =
@@ -895,7 +921,7 @@ impl Panel {
                     div()
                         .debug_selector(|| "login-search-empty".into())
                         .text_color(theme.TEXT_DIM)
-                        .child("No accounts match your search."),
+                        .child(crate::tr("No accounts match your search.")),
                 );
             }
             let rows = self.render_account_catalog(&providers, cx);
@@ -944,7 +970,7 @@ impl Panel {
                             div()
                                 .flex_1()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Accounts"),
+                                .child(crate::tr("Accounts")),
                         )
                         .when(
                             state.provider.is_none() && !state.complete && !remote,
@@ -959,7 +985,10 @@ impl Panel {
                                     .tooltip(|_, cx| {
                                         cx.new(|_| {
                                             super::usage::MeterTooltip(
-                                                "Send one small live request through every connected account to confirm each one works. Uses a little quota or credit.".into(),
+                                                crate::tr(
+                                                    "Send one small live request through every connected account to confirm each one works. Uses a little quota or credit.",
+                                                )
+                                                .into(),
                                             )
                                         })
                                         .into()
@@ -1078,7 +1107,7 @@ fn login_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::D
         .text_color(Theme::global().TEXT)
         .cursor_pointer()
         .hover(|el| el.bg(Theme::global().PANEL_BORDER))
-        .child(label)
+        .child(crate::tr(label))
 }
 
 #[cfg(test)]

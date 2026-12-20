@@ -71,7 +71,13 @@ struct Ready {
 
 impl Receipt {
     fn parse(json: &str) -> Result<Self, String> {
-        serde_json::from_str(json).map_err(|e| format!("Invalid cloud readiness receipt: {e}"))
+        serde_json::from_str(json).map_err(|e| {
+            if jcode_desktop_i18n::is_zh() {
+                format!("无效的云端就绪回执：{e}")
+            } else {
+                format!("Invalid cloud readiness receipt: {e}")
+            }
+        })
     }
 
     fn into_ready(
@@ -81,7 +87,9 @@ impl Receipt {
         now: Instant,
         wall: SystemTime,
     ) -> Result<Ready, String> {
-        let invalid = || "Cloud readiness receipt is stale or unsafe.".to_owned();
+        let invalid = || {
+            crate::tr("Cloud readiness receipt is stale or unsafe.").to_owned()
+        };
         let wall = wall
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| invalid())?;
@@ -314,11 +322,13 @@ struct Status {
 
 fn helper_paths(home: &Path) -> Result<PathBuf, String> {
     if !home.join(".config/jcode/cloud-alpha.json").is_file() {
-        return Err("Personal cloud is not configured: ~/.config/jcode/cloud-alpha.json is required. No local session was opened.".into());
+        return Err(crate::tr("Personal cloud is not configured: ~/.config/jcode/cloud-alpha.json is required. No local session was opened.").into());
     }
     let helper = home.join(".local/bin/jcode-cloud-alpha");
     if !helper.is_file() {
-        return Err("Personal cloud helper is missing: ~/.local/bin/jcode-cloud-alpha".into());
+        return Err(
+            crate::tr("Personal cloud helper is missing: ~/.local/bin/jcode-cloud-alpha").into(),
+        );
     }
     Ok(helper)
 }
@@ -341,7 +351,13 @@ fn drain_output(
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(format!("Cannot read cloud helper output: {error}")),
+            Err(error) => {
+                return Err(if jcode_desktop_i18n::is_zh() {
+                    format!("无法读取云端辅助程序输出：{error}")
+                } else {
+                    format!("Cannot read cloud helper output: {error}")
+                });
+            }
         };
         let retain = count.min(OUTPUT_LIMIT - output.len());
         output.extend_from_slice(&buffer[..retain]);
@@ -361,7 +377,7 @@ fn drain_output(
     }
     // Status JSON must never be silently truncated and treated as complete.
     if overflow && progress.is_none() {
-        Err("Cloud helper output exceeded the safety limit.".into())
+        Err(crate::tr("Cloud helper output exceeded the safety limit.").into())
     } else {
         Ok(output)
     }
@@ -414,7 +430,9 @@ fn run_helper_with_progress(
     progress: impl FnMut(String),
 ) -> Result<String, String> {
     if harness::screenshot_mode() || cfg!(test) {
-        return Err("Cloud operations are disabled in offline tests and screenshots.".into());
+        return Err(
+            crate::tr("Cloud operations are disabled in offline tests and screenshots.").into(),
+        );
     }
     run_platform_helper(action, progress)
 }
@@ -427,7 +445,7 @@ fn run_platform_helper(
     _action: &'static str,
     _progress: impl FnMut(String),
 ) -> Result<String, String> {
-    Err("Personal cloud alpha is unsupported on this platform: the helper requires Unix process-group cancellation. No cloud helper or session was started.".into())
+    Err(crate::tr("Personal cloud alpha is unsupported on this platform: the helper requires Unix process-group cancellation. No cloud helper or session was started.").into())
 }
 
 #[cfg(unix)]
@@ -435,7 +453,8 @@ fn run_platform_helper(
     action: &'static str,
     mut progress: impl FnMut(String),
 ) -> Result<String, String> {
-    let home = std::env::var_os("HOME").ok_or("Cannot find home directory")?;
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| crate::tr("Cannot find home directory").to_string())?;
     let helper = helper_paths(Path::new(&home))?;
     let mut child = std::process::Command::new(helper)
         .arg(action)
@@ -444,7 +463,13 @@ fn run_platform_helper(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Cannot run cloud helper: {e}"))?;
+        .map_err(|e| {
+            if jcode_desktop_i18n::is_zh() {
+                format!("无法运行云端辅助程序：{e}")
+            } else {
+                format!("Cannot run cloud helper: {e}")
+            }
+        })?;
     let (progress_tx, progress_rx) = mpsc::sync_channel(16);
     let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
     let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
@@ -472,8 +497,17 @@ fn run_platform_helper(
             }
             result => {
                 return Err(match result {
-                    Err(e) => format!("Cloud helper failed: {e}"),
-                    _ => "Cloud helper timed out. Check cloud status before retrying.".into(),
+                    Err(e) => {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("云端辅助程序失败：{e}")
+                        } else {
+                            format!("Cloud helper failed: {e}")
+                        }
+                    }
+                    _ => crate::tr(
+                        "Cloud helper timed out. Check cloud status before retrying.",
+                    )
+                    .into(),
                 });
             }
         }
@@ -481,23 +515,30 @@ fn run_platform_helper(
     // Also bound the wait for EOF if a helper descendant inherited its pipes.
     let stdout = stdout_rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| "Cloud helper output timed out.".to_owned())?;
+        .map_err(|_| crate::tr("Cloud helper output timed out.").to_owned())?;
     let stderr = stderr_rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| "Cloud helper output timed out.".to_owned())??;
+        .map_err(|_| crate::tr("Cloud helper output timed out.").to_owned())??;
     for line in progress_rx.try_iter().take(16) {
         if matches!(action, "wake" | "wake-ready") {
             progress(line);
         }
     }
-    let status = group
-        .finish()
-        .map_err(|e| format!("Cannot reap cloud helper: {e}"))?;
+    let status = group.finish().map_err(|e| {
+        if jcode_desktop_i18n::is_zh() {
+            format!("无法回收云端辅助程序：{e}")
+        } else {
+            format!("Cannot reap cloud helper: {e}")
+        }
+    })?;
     if !status.success() {
-        return Err(format!(
-            "Cloud {action} failed: {}",
-            String::from_utf8_lossy(&stderr).trim()
-        ));
+        let stderr = String::from_utf8_lossy(&stderr);
+        let stderr = stderr.trim();
+        return Err(if jcode_desktop_i18n::is_zh() {
+            format!("云端 {action} 操作失败：{stderr}")
+        } else {
+            format!("Cloud {action} failed: {stderr}")
+        });
     }
     let output = String::from_utf8(stdout?).map_err(|e| e.to_string())?;
     Ok(output)
@@ -549,7 +590,7 @@ impl Lifecycle {
             let mut state = self.state.lock().unwrap();
             if !state.recently_ready(identity.as_ref(), Instant::now()) {
                 state.invalidate_ready();
-                return Err("Cloud readiness expired or changed during model synchronization. Retry Connect.".into());
+                return Err(crate::tr("Cloud readiness expired or changed during model synchronization. Retry Connect.").into());
             }
         }
         Ok(())
@@ -569,7 +610,7 @@ impl Lifecycle {
             let mut state = self.state.lock().unwrap();
             if state.recently_ready(before.as_ref(), Instant::now()) {
                 drop(state);
-                progress(REUSING_READY.into());
+                progress(crate::tr(REUSING_READY).into());
                 return Ok(true);
             }
             state.invalidate_ready();
@@ -581,9 +622,10 @@ impl Lifecycle {
         let mut state = self.state.lock().unwrap();
         let result = result.and_then(|receipt| {
             if state.ready_generation != generation || before != after {
-                return Err("Cloud readiness changed while waking. Retry Connect.".into());
+                return Err(crate::tr("Cloud readiness changed while waking. Retry Connect.").into());
             }
-            let identity = after.ok_or("Cloud readiness identity unavailable.")?;
+            let identity = after
+                .ok_or_else(|| crate::tr("Cloud readiness identity unavailable.").to_string())?;
             receipt.into_ready(identity, Instant::now(), Instant::now(), SystemTime::now())
         });
         state.waking = false;
@@ -632,7 +674,11 @@ impl Lifecycle {
         let lifecycle = self.clone();
         let update_request_id = request_id.clone();
         self.state.lock().unwrap().updates.push((
-            format!("Waiting for shared VM {HOST}…"),
+            if jcode_desktop_i18n::is_zh() {
+                format!("正在等待共享虚拟机 {HOST}…")
+            } else {
+                format!("Waiting for shared VM {HOST}…")
+            },
             false,
             update_request_id.clone(),
         ));
@@ -670,10 +716,21 @@ impl Lifecycle {
             });
             let mut state = lifecycle.state.lock().unwrap();
             let (message, failed) = match result {
-                Ok(()) if reused => (REUSING_READY.into(), false),
-                Ok(()) => (format!("{HOST} is awake. Connecting…"), false),
+                Ok(()) if reused => (crate::tr(REUSING_READY).into(), false),
+                Ok(()) => (
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("{HOST} 已唤醒，正在连接…")
+                    } else {
+                        format!("{HOST} is awake. Connecting…")
+                    },
+                    false,
+                ),
                 Err(error) => (
-                    format!("{error} No local fallback. Retry Connect when ready."),
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("{error} 无本地回退方案，就绪后请重试连接。")
+                    } else {
+                        format!("{error} No local fallback. Retry Connect when ready.")
+                    },
                     true,
                 ),
             };
@@ -705,8 +762,13 @@ impl Lifecycle {
         let lifecycle = self.clone();
         std::thread::spawn(move || {
             let result = run_helper("status").and_then(|json| {
-                serde_json::from_str::<Status>(&json)
-                    .map_err(|e| format!("Invalid cloud status: {e}"))
+                serde_json::from_str::<Status>(&json).map_err(|e| {
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("无效的云端状态：{e}")
+                    } else {
+                        format!("Invalid cloud status: {e}")
+                    }
+                })
             });
             let mut state = lifecycle.state.lock().unwrap();
             state.refreshing = false;
@@ -724,10 +786,21 @@ impl Lifecycle {
         }
         let monthly = status.allowance_minutes.saturating_sub(status.used_minutes);
         if monthly <= 10 {
-            return Some(format!("Cloud allowance ≤{monthly}m. Save work!"));
+            return Some(if jcode_desktop_i18n::is_zh() {
+                format!("云端额度剩余 ≤{monthly} 分钟，请保存工作！")
+            } else {
+                format!("Cloud allowance ≤{monthly}m. Save work!")
+            });
         }
         let seconds = status.remaining_lease(fetched.elapsed())?;
-        (seconds <= 600).then(|| format!("Cloud cutoff ≤{}m. Save work!", seconds.div_ceil(60)))
+        (seconds <= 600).then(|| {
+            let minutes = seconds.div_ceil(60);
+            if jcode_desktop_i18n::is_zh() {
+                format!("云端连续运行上限剩余 ≤{minutes} 分钟，请保存工作！")
+            } else {
+                format!("Cloud cutoff ≤{minutes}m. Save work!")
+            }
+        })
     }
 
     pub(super) fn summary(&self) -> String {
@@ -736,9 +809,19 @@ impl Lifecycle {
             .status
             .as_ref()
             .map(|(status, fetched)| status.summary(fetched.elapsed()))
-            .unwrap_or_else(|| format!("Cloud status not yet available. {CUTOFF}"));
+            .unwrap_or_else(|| {
+                if jcode_desktop_i18n::is_zh() {
+                    format!("云端状态暂不可用。{}", crate::tr(CUTOFF))
+                } else {
+                    format!("Cloud status not yet available. {CUTOFF}")
+                }
+            });
         if let Some(error) = &state.error {
-            text.push_str(&format!(" Status unavailable: {error}"));
+            if jcode_desktop_i18n::is_zh() {
+                text.push_str(&format!(" 状态不可用：{error}"));
+            } else {
+                text.push_str(&format!(" Status unavailable: {error}"));
+            }
         }
         text
     }
@@ -760,25 +843,52 @@ impl Status {
 
     fn summary(&self, elapsed: Duration) -> String {
         let remaining = self.allowance_minutes.saturating_sub(self.used_minutes);
-        let mut text = format!(
-            "{} · Monthly remaining: {}h {}m of {}h {}m (last checked). Maximum continuous lease: {}h. {CUTOFF}",
-            self.state,
-            remaining / 60,
-            remaining % 60,
-            self.allowance_minutes / 60,
-            self.allowance_minutes % 60,
-            self.maximum_continuous_hours
-        );
+        let zh = jcode_desktop_i18n::is_zh();
+        let cutoff = crate::tr(CUTOFF);
+        let mut text = if zh {
+            let state = match self.state.as_str() {
+                "running" => "运行中",
+                "stopped" => "已停止",
+                "stopping" => "停止中",
+                other => other,
+            };
+            format!(
+                "{state} · 本月剩余：{}小时{}分钟 / {}小时{}分钟（上次检查）。最长连续租约：{}小时。{cutoff}",
+                remaining / 60,
+                remaining % 60,
+                self.allowance_minutes / 60,
+                self.allowance_minutes % 60,
+                self.maximum_continuous_hours
+            )
+        } else {
+            format!(
+                "{} · Monthly remaining: {}h {}m of {}h {}m (last checked). Maximum continuous lease: {}h. {cutoff}",
+                self.state,
+                remaining / 60,
+                remaining % 60,
+                self.allowance_minutes / 60,
+                self.allowance_minutes % 60,
+                self.maximum_continuous_hours
+            )
+        };
         if let Some(seconds) = self.remaining_lease(elapsed) {
-            text.push_str(&format!(
-                " Two-hour cutoff in ≤{}m.{}",
-                seconds.div_ceil(60),
-                if seconds <= 600 {
-                    " Warning: lease ends soon and active agents will stop."
+            let minutes = seconds.div_ceil(60);
+            let warning = if seconds <= 600 {
+                if zh {
+                    " 警告：租约即将结束，正在运行的智能体将会停止。"
                 } else {
-                    ""
+                    " Warning: lease ends soon and active agents will stop."
                 }
-            ));
+            } else {
+                ""
+            };
+            if zh {
+                text.push_str(&format!(
+                    " 两小时连续上限将在 ≤{minutes} 分钟后触发。{warning}"
+                ));
+            } else {
+                text.push_str(&format!(" Two-hour cutoff in ≤{minutes}m.{warning}"));
+            }
         }
         text
     }

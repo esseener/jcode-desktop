@@ -17,6 +17,10 @@ pub(super) fn new_session_host(host: &str) -> &str {
     }
 }
 
+fn session_creation_failed(status: &str) -> bool {
+    status.starts_with("Session creation failed") || status.starts_with("会话创建失败")
+}
+
 #[path = "workspace_cloud_alpha.rs"]
 mod cloud_alpha;
 
@@ -182,11 +186,15 @@ impl Workspace {
                         // Helper phases and SSH results use separate channels.
                         // A buffered wake-success phase must not erase an SSH
                         // failure. Retry gets a fresh ID and resets the status.
-                        if !failed && panel.status.starts_with("Session creation failed:") {
+                        if !failed && session_creation_failed(&panel.status) {
                             return;
                         }
                         panel.status = if failed {
-                            format!("Session creation failed: {message}")
+                            if jcode_desktop_i18n::is_zh() {
+                                format!("会话创建失败：{message}")
+                            } else {
+                                format!("Session creation failed: {message}")
+                            }
                         } else {
                             message.to_owned()
                         };
@@ -215,7 +223,11 @@ impl Workspace {
             let request_id = pending::next_remote_draft_id(&host);
             panel.update(cx, |panel, cx| {
                 panel.session_id = request_id.clone();
-                panel.status = format!("Retrying connection to {host}…");
+                panel.status = if jcode_desktop_i18n::is_zh() {
+                    format!("正在重试连接 {host}…")
+                } else {
+                    format!("Retrying connection to {host}…")
+                };
                 cx.notify();
             });
             self.create_remote_draft_session(host.clone(), request_id, cx);
@@ -223,7 +235,11 @@ impl Workspace {
             self.remotes
                 .cloud_progress
                 .remove(Panel::STARTUP_SESSION_ID);
-            self.update_startup_status("Retrying connection to the default machine…", false, cx);
+            self.update_startup_status(
+                crate::tr("Retrying connection to the default machine…"),
+                false,
+                cx,
+            );
             self.create_default_session(
                 self.default_working_dir(),
                 Some(Panel::STARTUP_SESSION_ID.into()),
@@ -251,8 +267,8 @@ impl Workspace {
             panel.update(cx, |panel, cx| {
                 panel.session_id = request_id.clone();
                 panel.working_dir = directory.clone();
-                panel.title = "New local session".into();
-                panel.status = "Connecting to this computer…".into();
+                panel.title = crate::tr("New local session").into();
+                panel.status = crate::tr("Connecting to this computer…").into();
                 cx.notify();
             });
             self.bridge.send(Command::CreateSession {
@@ -280,7 +296,7 @@ impl Workspace {
         let failed = if startup {
             self.remotes.startup_failed
         } else {
-            panel.read(cx).status.starts_with("Session creation failed")
+            session_creation_failed(&panel.read(cx).status)
         };
         let theme = Theme::global();
         div()
@@ -325,7 +341,11 @@ impl Workspace {
                         div()
                             .text_color(if failed { theme.ERROR } else { theme.TEXT_DIM })
                             .child(if !remote && !failed && !self.connected {
-                                format!("Local server: {}", self.status)
+                                if jcode_desktop_i18n::is_zh() {
+                                    format!("本地服务：{}", workspace_status_text(&self.status))
+                                } else {
+                                    format!("Local server: {}", self.status)
+                                }
                             } else {
                                 panel.read(cx).status.clone()
                             }),
@@ -341,9 +361,11 @@ impl Workspace {
                         |el, progress| el.child(progress.render()),
                     )
                     .child(div().text_color(theme.TEXT_DIM).child(if failed {
-                        "Not sent. Your draft and queued prompts are preserved."
+                        crate::tr("Not sent. Your draft and queued prompts are preserved.")
+                    } else if cloud {
+                        crate::tr("This panel shares your cloud VM. Enter queues your prompt until connected.")
                     } else {
-                        if cloud { "This panel shares your cloud VM. Enter queues your prompt until connected." } else { "Enter queues your prompt until the connection is ready." }
+                        crate::tr("Enter queues your prompt until the connection is ready.")
                     }))
                     .child(
                         div()
@@ -360,7 +382,7 @@ impl Workspace {
                                         .rounded_full()
                                         .bg(theme.ACCENT_DIM)
                                         .cursor_pointer()
-                                        .child("Retry connection")
+                                        .child(crate::tr("Retry connection"))
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |this, _, window, cx| {
@@ -377,7 +399,7 @@ impl Workspace {
                                     .id("pending-cloud-account")
                                     .debug_selector(|| "pending-cloud-account".into())
                                     .px_3().py_1().rounded_full().bg(theme.ACCENT_DIM)
-                                    .cursor_pointer().child("Jcode account")
+                                    .cursor_pointer().child(crate::tr("Jcode account"))
                                     .on_click(|_, _, cx| {
                                         cx.stop_propagation();
                                         cx.open_url("https://jcode.sh/account");
@@ -393,7 +415,7 @@ impl Workspace {
                                         .rounded_full()
                                         .bg(theme.ACCENT_DIM)
                                         .cursor_pointer()
-                                        .child("Use this computer")
+                                        .child(crate::tr("Use this computer"))
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |this, _, window, cx| {
@@ -663,7 +685,7 @@ impl Workspace {
             let panel = cx.new(|cx| {
                 let mut panel = Panel::new(
                     Panel::MACHINES_SESSION_ID.into(),
-                    Some("New session destination".into()),
+                    Some(crate::tr("New session destination").into()),
                     None,
                     self.bridge.clone(),
                     cx,
@@ -736,9 +758,13 @@ impl Workspace {
         let weak = cx.weak_entity();
         let cancel = weak.clone();
         cx.new(|cx| {
-            PromptInput::new(cx, "SSH alias or user@hostname", move |host, _, _, app| {
-                let _ = weak.update(app, |this, cx| this.connect_machine(Some(host), cx));
-            })
+            PromptInput::new(
+                cx,
+                crate::tr("SSH alias or user@hostname"),
+                move |host, _, _, app| {
+                    let _ = weak.update(app, |this, cx| this.connect_machine(Some(host), cx));
+                },
+            )
             .with_on_overlay_cancel(move |app| {
                 let _ = cancel.update(app, |this, cx| this.close_machines(cx));
                 true
@@ -810,8 +836,18 @@ impl Workspace {
             }
             self.remotes.notice = crate::config::persist_remote_hosts(&self.remotes.hosts)
                 .err()
-                .map(|error| format!("Could not save machines: {error}"));
-            self.remotes.status = Some(format!("Connecting to {host}…"));
+                .map(|error| {
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("无法保存机器列表：{error}")
+                    } else {
+                        format!("Could not save machines: {error}")
+                    }
+                });
+            self.remotes.status = Some(if jcode_desktop_i18n::is_zh() {
+                format!("正在连接 {host}…")
+            } else {
+                format!("Connecting to {host}…")
+            });
             self.open_remote_draft(host, cx);
         } else {
             self.remotes.notice = None;
@@ -837,7 +873,13 @@ impl Workspace {
                 self.remotes.default_host = host;
                 self.remotes.notice = None;
             }
-            Err(error) => self.remotes.notice = Some(format!("Could not save default: {error}")),
+            Err(error) => {
+                self.remotes.notice = Some(if jcode_desktop_i18n::is_zh() {
+                    format!("无法保存默认值：{error}")
+                } else {
+                    format!("Could not save default: {error}")
+                })
+            }
         }
         cx.notify();
     }
@@ -876,7 +918,7 @@ impl Workspace {
                 el.child(
                     div()
                         .text_color(theme.ERROR)
-                        .child("Connection needs attention"),
+                        .child(crate::tr("Connection needs attention")),
                 )
             })
             .children(
@@ -913,13 +955,17 @@ impl Workspace {
                 })
                 .text_color(if selected { theme.ACCENT } else { theme.TEXT })
                 .hover(|el| el.bg(theme.ACCENT_DIM))
-                .child(label)
+                .child(if label == "Cloud" && jcode_desktop_i18n::is_zh() {
+                    "云端"
+                } else {
+                    crate::tr(label)
+                })
         };
         let path = self
             .pinned_working_dir
             .clone()
             .or_else(|| self.default_working_dir())
-            .unwrap_or_else(|| "Not set".into());
+            .unwrap_or_else(|| crate::tr("Not set").to_owned());
         div().flex().flex_col().gap_2()
             .child(div().flex().flex_wrap().gap_2()
                 .child(mode("machine-destination-local", "This computer", host.is_none())
@@ -933,19 +979,33 @@ impl Workspace {
                         this.set_default_machine(Some(MANAGED_CLOUD_HOST.into()), cx);
                     }))))
             .child(div().text_color(theme.TEXT_DIM).child(match host {
-                None => "Default directory on this computer".to_owned(),
-                Some(host) if managed_destination(host) => "Cloud directory: ~ (remote home)".into(),
-                Some(host) => format!("SSH · {host} · ~ (remote home)"),
+                None => crate::tr("Default directory on this computer").to_owned(),
+                Some(host) if managed_destination(host) => {
+                    crate::tr("Cloud directory: ~ (remote home)").to_owned()
+                }
+                Some(host) => {
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("SSH · {host} · ~（远端主目录）")
+                    } else {
+                        format!("SSH · {host} · ~ (remote home)")
+                    }
+                }
             }))
             .when(host.is_some(), |el| el.child(
                 div().text_color(theme.TEXT_DIM)
-                    .child("Remote sessions start in the remote home. Custom remote directories are not configurable yet.")))
+                    .child(crate::tr("Remote sessions start in the remote home. Custom remote directories are not configurable yet."))))
             .child(div().id("destination-change-directory")
                 .debug_selector(|| "destination-change-directory".into())
                 .px_3().py_2().rounded_full().bg(theme.TOOL_BG)
                 .cursor_pointer().hover(|el| el.bg(theme.ACCENT_DIM))
                 .child(if host.is_none() {
-                    format!("{path} · Change directory…")
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("{path} · 更改目录…")
+                    } else {
+                        format!("{path} · Change directory…")
+                    }
+                } else if jcode_desktop_i18n::is_zh() {
+                    format!("本地目录：{path} · 更改…")
                 } else {
                     format!("Local directory: {path} · Change…")
                 })
@@ -961,12 +1021,12 @@ impl Workspace {
         let mut picker = div().id("machines-picker").debug_selector(|| "machines-picker".into())
             .size_full().p_3().flex().flex_col().gap_2().overflow_y_scroll().text_size(px(11.0))
             .child(div().flex().justify_between()
-                .child(div().text_size(px(14.0)).child("New session destination"))
+                .child(div().text_size(px(14.0)).child(crate::tr("New session destination")))
                 .child(div().id("machines-panel-close").debug_selector(|| "machines-panel-close".into())
-                    .cursor_pointer().px_2().py_1().rounded_full().bg(theme.TOOL_BG).child("close")
+                    .cursor_pointer().px_2().py_1().rounded_full().bg(theme.TOOL_BG).child(if jcode_desktop_i18n::is_zh() { "关闭" } else { "close" })
                     .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.close_machines(cx); }))))
             .child(div().text_color(theme.TEXT_DIM)
-                .child("Choose where new sessions start. Changing the default leaves existing sessions alone."))
+                .child(crate::tr("Choose where new sessions start. Changing the default leaves existing sessions alone.")))
             .child(self.render_destination_preferences(cx))
             .child(div().debug_selector(|| "machine-connection-status".into())
                 .text_color(if self.remotes.failed { theme.ERROR } else { theme.ACCENT })
@@ -978,13 +1038,13 @@ impl Workspace {
                         if let Some(index) = this.slots.iter().position(|slot| !slot.closing && slot.panel.read(cx).is_startup_draft()) {
                             this.retry_pending_session(index, false, cx);
                         }
-                    })).child("Retry startup on default machine")
+                    })).child(crate::tr("Retry startup on default machine"))
             }))
             .child(self.render_machine_row(None, 0, cx));
         for (index, host) in self.remotes.hosts.iter().enumerate() {
             picker = picker.child(self.render_machine_row(Some(host.clone()), index + 1, cx));
         }
-        picker = picker.child(div().mt_2().child("Connect another machine"));
+        picker = picker.child(div().mt_2().child(crate::tr("Connect another machine")));
         if let Some(input) = &self.remotes.input {
             picker = picker
                 .child(
@@ -1026,7 +1086,7 @@ impl Workspace {
                                 }
                             }),
                         )
-                        .child("Connect via SSH"),
+                        .child(crate::tr("Connect via SSH")),
                 );
         } else {
             picker = picker.child(
@@ -1041,13 +1101,13 @@ impl Workspace {
                             this.open_machines(window, cx);
                         }),
                     )
-                    .child("Add SSH host…"),
+                    .child(crate::tr("Add SSH host…")),
             );
         }
         picker.child(div().text_color(theme.TEXT_DIM)
-                .child("Uses your SSH config and keys. First connect in a terminal to trust the host and set up key access. Jcode must be installed on the remote machine."))
+                .child(crate::tr("Uses your SSH config and keys. First connect in a terminal to trust the host and set up key access. Jcode must be installed on the remote machine.")))
             .child(div().text_color(theme.TEXT_DIM)
-                .child("Remote panels start in the remote home. Folder browsing and terminal panels stay local."))
+                .child(crate::tr("Remote panels start in the remote home. Folder browsing and terminal panels stay local.")))
             .children(self.remotes.notice.as_ref().map(|notice| div()
                 .debug_selector(|| "machine-error".into()).text_color(theme.ERROR).child(notice.clone())))
             .into_any_element()
@@ -1060,17 +1120,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_default = self.remotes.default_host == host;
-        let label = match host.as_deref() {
+        let label: String = match host.as_deref() {
             Some(MANAGED_CLOUD_HOST) => "Jcode Cloud".into(),
-            Some(cloud_alpha::HOST) => "Personal cloud alpha (existing sessions only)".into(),
+            Some(cloud_alpha::HOST) => {
+                crate::tr("Personal cloud alpha (existing sessions only)").into()
+            }
             Some(host) => host.to_owned(),
-            None => "This computer".into(),
+            None => crate::tr("This computer").into(),
         };
         let default_host = host.clone();
         let cloud_status = host
             .as_deref()
             .is_some_and(managed_destination)
-            .then(|| "Your own machine, run by Jcode. Sleeps when idle.".to_owned());
+            .then(|| crate::tr("Your own machine, run by Jcode. Sleeps when idle.").to_owned());
         div()
             .px_2()
             .py_2()
@@ -1122,7 +1184,7 @@ impl Workspace {
                             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
-                            .child("Connect"),
+                            .child(if jcode_desktop_i18n::is_zh() { "连接" } else { "Connect" }),
                     )
                     .child(
                         div()
@@ -1145,9 +1207,9 @@ impl Workspace {
                                 }),
                             )
                             .child(if is_default {
-                                "✓ Default"
+                                crate::tr("✓ Default")
                             } else {
-                                "Set default"
+                                crate::tr("Set default")
                             }),
                     ),
             )

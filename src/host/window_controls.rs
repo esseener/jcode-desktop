@@ -21,6 +21,14 @@ pub fn install(
             let Some(handle) = *current.borrow() else {
                 return;
             };
+            if super::tray::close_quits_app(cx) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    *current.borrow_mut() = None;
+                    window.remove_window();
+                    cx.quit();
+                });
+                return;
+            }
             let _ = handle.update(cx, |_, window, cx| {
                 if let Err(error) = manager.borrow_mut().suspend(window, cx) {
                     eprintln!("failed to suspend desktop workspace: {error:#}");

@@ -40,9 +40,9 @@ fn show_about(cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| {
         let _response = window.prompt(
             gpui::PromptLevel::Info,
-            "About Jcode",
+            crate::tr("About Jcode"),
             Some(&detail),
-            &["OK"],
+            &[crate::tr("OK")],
             cx,
         );
     });
@@ -107,29 +107,29 @@ pub fn init(cx: &mut App) {
 fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Jcode").items([
-            MenuItem::action("About Jcode", About),
+            MenuItem::action(crate::tr("About Jcode"), About),
             MenuItem::separator(),
-            MenuItem::action("New Session", workspace::NewPanel),
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::action(crate::tr("New Session"), workspace::NewPanel),
+            MenuItem::action(crate::tr("Settings…"), OpenSettings),
+            MenuItem::action(crate::tr("Check for Updates…"), CheckForUpdates),
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::os_submenu(crate::tr("Services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide Jcode", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
+            MenuItem::action(crate::tr("Hide Jcode"), Hide),
+            MenuItem::action(crate::tr("Hide Others"), HideOthers),
+            MenuItem::action(crate::tr("Show All"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Jcode", workspace::Quit),
+            MenuItem::action(crate::tr("Quit Jcode"), workspace::Quit),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
-            MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+        Menu::new(crate::tr("Edit")).items([
+            MenuItem::os_action(crate::tr("Undo"), input::Undo, OsAction::Undo),
+            MenuItem::os_action(crate::tr("Redo"), input::Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+            MenuItem::os_action(crate::tr("Cut"), input::Cut, OsAction::Cut),
+            MenuItem::os_action(crate::tr("Copy"), input::Copy, OsAction::Copy),
+            MenuItem::os_action(crate::tr("Paste"), input::Paste, OsAction::Paste),
             MenuItem::separator(),
-            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(crate::tr("Select All"), input::SelectAll, OsAction::SelectAll),
         ]),
     ]
 }

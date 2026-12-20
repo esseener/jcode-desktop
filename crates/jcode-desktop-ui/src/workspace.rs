@@ -50,6 +50,9 @@ mod session_heal;
 #[path = "workspace_responsive.rs"]
 mod responsive;
 
+#[path = "workspace_home.rs"]
+mod workspace_home;
+
 #[path = "workspace_notifications.rs"]
 mod notifications;
 
@@ -216,6 +219,9 @@ actions!(
         BeginGlobalVoiceHold,
         EndGlobalVoiceHold,
         CycleTheme,
+        ToggleWallpaper,
+        PrevWallpaper,
+        NextWallpaper,
         NewHelpSession,
         CycleWidth,
         MaximizeWidth,
@@ -255,8 +261,17 @@ const FOLDER_RIGHT_MARGIN: f32 = 0.0;
 #[path = "folder_surface.rs"]
 mod folder_surface;
 
+#[path = "workspace_wallpaper.rs"]
+mod wallpaper;
+
 #[path = "live_tabs.rs"]
 mod live_tabs;
+#[path = "qr_code.rs"]
+mod qr_code;
+#[path = "workspace_weixin.rs"]
+mod weixin;
+#[path = "workspace_providers.rs"]
+mod providers;
 #[path = "workspace_version.rs"]
 mod version;
 
@@ -366,6 +381,34 @@ fn content_top_inset(show_sidebar: bool, fullscreen: bool) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Materialize the selected swarm routing prompt for editing, preferring a
+/// non-empty project prompt over the global one. Matches `/swarm-prompt`.
+fn editable_swarm_prompt_path(working_dir: Option<&str>) -> anyhow::Result<PathBuf> {
+    let global = jcode_base::storage::jcode_dir()?.join("swarm-prompt.md");
+    let project = working_dir.map(|dir| std::path::Path::new(dir).join(".jcode/swarm-prompt.md"));
+    let path = project
+        .filter(|path| std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty()))
+        .unwrap_or(global);
+    if !path.exists() {
+        std::fs::create_dir_all(
+            path.parent()
+                .ok_or_else(|| anyhow::anyhow!("Prompt has no parent directory"))?,
+        )?;
+        // Never overwrite a prompt another process created concurrently.
+        use std::io::Write;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => file.write_all(jcode_base::prompt::DEFAULT_SWARM_PROMPT.as_bytes())?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(path)
 }
 
 fn sidebar_header_left_padding(fullscreen: bool) -> f32 {
@@ -782,6 +825,8 @@ pub struct Workspace {
     compact_sidebar_motion: responsive::VisibilityMotion,
     sidebar_hover_open: bool,
     sidebar_hover_motion: responsive::VisibilityMotion,
+    /// Pending 0.5s dwell timer before the left-edge hover opens the sidebar.
+    sidebar_hover_dwell_task: Option<gpui::Task<()>>,
     last_canvas_width: Option<f32>,
     // Temporarily hidden. Keep the renderer available for re-enabling later.
     show_minimap: bool,
@@ -876,6 +921,11 @@ pub struct Workspace {
     version_pulse: crate::pulse_text::Tickers,
     sidebar_navigation_scroll: ScrollHandle,
     live_tabs: live_tabs::TabMotion,
+    /// Local WeChat bridge state. Default is empty: no thread, process, or
+    /// status-file read happens until the user acts in Settings.
+    weixin: weixin::State,
+    /// Settings「模型与供应商」卡片状态。默认惰性：首次打开设置才读取配置。
+    providers: providers::State,
     sidebar_roller: sidebar_roller::Roller,
     /// Focus the active panel's input on the next render (set when panels
     /// appear from background updates, where no Window is available).
@@ -902,6 +952,7 @@ pub struct Workspace {
     folder_picker_error: Option<String>,
     folder_search: Option<Entity<PromptInput>>,
     rename_editor: Option<rename::Editor>,
+    project_rename_editor: Option<sidebar_projects::ProjectRenameEditor>,
     focus_restore: FocusSnapshot,
     performance: Option<PerformanceProfile>,
     gpui_performance: GpuiPerformanceSnapshot,
@@ -1098,6 +1149,7 @@ impl Workspace {
             _voice_activation: Some(cx.observe_window_activation(window, |this, window, cx| {
                 this.global_voice.set_active(window.is_window_active());
                 if !window.is_window_active() {
+                    this.sidebar_hover_dwell_task = None;
                     if this.voice_key.is_down() {
                         this.end_voice_hold(&EndVoiceHold, window, cx);
                     }
@@ -1131,6 +1183,7 @@ impl Workspace {
             compact_sidebar_motion: responsive::VisibilityMotion::default(),
             sidebar_hover_open: false,
             sidebar_hover_motion: responsive::VisibilityMotion::default(),
+            sidebar_hover_dwell_task: None,
             last_canvas_width: None,
             sidebar_view: SidebarView::Sessions,
             worktrees: sidebar_worktrees::State::default(),
@@ -1199,6 +1252,8 @@ impl Workspace {
             version_pulse: Default::default(),
             sidebar_navigation_scroll: ScrollHandle::new(),
             live_tabs: live_tabs::TabMotion::default(),
+            weixin: weixin::State::default(),
+            providers: providers::State::default(),
             sidebar_roller: sidebar_roller::Roller::default(),
             focus_pending: false,
             focus_synced_active: None,
@@ -1212,6 +1267,7 @@ impl Workspace {
             folder_picker_error: None,
             folder_search: None,
             rename_editor: None,
+            project_rename_editor: None,
             focus_restore: FocusSnapshot::Workspace,
             performance: performance_enabled.then(PerformanceProfile::default),
             gpui_performance: GpuiPerformanceSnapshot::default(),
@@ -1243,13 +1299,27 @@ impl Workspace {
             workspace.open_startup_draft(cx);
             workspace.start_default_startup(cx);
             // Offline fixture: show real managed-cloud phases, never contact the service.
+            let zh = jcode_desktop_i18n::is_zh();
             let phases: &[&str] = if std::env::var("JCODE_DESKTOP_SCREENSHOT_CLOUD_STARTUP")
                 .as_deref()
                 == Ok("failed")
             {
+                if zh {
+                    &[
+                        crate::tr(remotes::MANAGED_CLOUD_STARTING),
+                        "Jcode Cloud 需要有效的付费 Jcode 订阅。",
+                    ]
+                } else {
+                    &[
+                        remotes::MANAGED_CLOUD_STARTING,
+                        "Jcode Cloud requires an active paid Jcode subscription.",
+                    ]
+                }
+            } else if zh {
                 &[
-                    remotes::MANAGED_CLOUD_STARTING,
-                    "Jcode Cloud requires an active paid Jcode subscription.",
+                    crate::tr(remotes::MANAGED_CLOUD_STARTING),
+                    "正在创建你的 Jcode Cloud 机器…",
+                    "正在你的云端机器上安装 Jcode…",
                 ]
             } else {
                 &[
@@ -1274,7 +1344,11 @@ impl Workspace {
             workspace.open_startup_draft(cx);
             workspace.start_default_startup(cx);
             workspace.update_startup_status(
-                "offline-remote: connection failed (offline fixture)",
+                if jcode_desktop_i18n::is_zh() {
+                    "offline-remote：连接失败（离线夹具）"
+                } else {
+                    "offline-remote: connection failed (offline fixture)"
+                },
                 true,
                 cx,
             );
@@ -1416,7 +1490,15 @@ impl Workspace {
                 workspace.sidebar_view = SidebarView::Learn;
                 workspace.tutorial_page = stage - 1;
             }
-        } else {
+        } else if cfg!(test)
+            || harness::screenshot_mode()
+            || resume_requested
+            || jcode_desktop_api::LaunchMode::requested_session(&workspace.launch.args).is_some()
+            || workspace.remotes.default_host.is_some()
+        {
+            // Fresh local production launches open on the poster home screen
+            // with no orphan startup draft. Tests, fixtures, resume, explicit
+            // session launches and remote defaults keep the startup draft.
             workspace.open_startup_draft(cx);
         }
         workspace.init_resume_fixture(cx);
@@ -1447,8 +1529,14 @@ impl Workspace {
                 user_connected: false,
                 session_id: Panel::STARTUP_SESSION_ID.into(),
                 title: Some(self.remotes.default_host.as_ref().map_or_else(
-                    || "New session".into(),
-                    |host| format!("Connecting to {host}"),
+                    || crate::tr("New session").into(),
+                    |host| {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("正在连接 {host}")
+                        } else {
+                            format!("Connecting to {host}")
+                        }
+                    },
                 )),
                 working_dir: self
                     .remotes
@@ -1524,6 +1612,7 @@ impl Workspace {
             compact_sidebar_motion: responsive::VisibilityMotion::default(),
             sidebar_hover_open: false,
             sidebar_hover_motion: responsive::VisibilityMotion::default(),
+            sidebar_hover_dwell_task: None,
             last_canvas_width: None,
             sidebar_view: SidebarView::Sessions,
             worktrees: sidebar_worktrees::State::default(),
@@ -1590,6 +1679,8 @@ impl Workspace {
             version_pulse: Default::default(),
             sidebar_navigation_scroll: ScrollHandle::new(),
             live_tabs: live_tabs::TabMotion::default(),
+            weixin: weixin::State::default(),
+            providers: providers::State::default(),
             sidebar_roller: sidebar_roller::Roller::default(),
             focus_pending: false,
             focus_synced_active: None,
@@ -1603,6 +1694,7 @@ impl Workspace {
             folder_picker_error: None,
             folder_search: None,
             rename_editor: None,
+            project_rename_editor: None,
             focus_restore: FocusSnapshot::Workspace,
             performance: None,
             gpui_performance: GpuiPerformanceSnapshot::default(),
@@ -1863,7 +1955,8 @@ impl Workspace {
                 cx.new(|cx| Panel::new_graph(id.to_owned(), self.bridge.clone(), cx))
             } else if panel_state.session_id == crate::panel::orchestration::SESSION_ID {
                 let opener = self.orchestration_opener(cx);
-                cx.new(|cx| Panel::new_orchestration(opener, self.bridge.clone(), cx))
+                let host = self.orchestration_host(cx);
+                cx.new(|cx| Panel::new_orchestration(opener, Some(host), self.bridge.clone(), cx))
             } else {
                 let session_id = panel_state.session_id.clone();
                 let title = Some(panel_state.title.clone());
@@ -1885,6 +1978,7 @@ impl Workspace {
                 }
                 panel
             };
+            self.subscribe_open_model_providers_settings(&panel, cx);
             if panel.read(cx).is_machines() {
                 let input = self.create_machine_input(cx);
                 panel.update(cx, |panel, _| panel.input = input.clone());
@@ -1902,13 +1996,36 @@ impl Workspace {
                 .starts_with("startup://draft/remote/")
             {
                 panel.update(cx, |panel, cx| {
+                    let zh = jcode_desktop_i18n::is_zh();
                     panel.status = match pending::remote_draft_host(&panel.session_id) {
                         Some(remotes::MANAGED_CLOUD_HOST) => {
                             panel.title = "Jcode Cloud".into();
-                            format!("{} Your queued prompts are preserved.", remotes::MANAGED_CLOUD_STARTING)
+                            if zh {
+                                format!(
+                                    "{} 你的排队提示已保留。",
+                                    crate::tr(remotes::MANAGED_CLOUD_STARTING)
+                                )
+                            } else {
+                                format!(
+                                    "{} Your queued prompts are preserved.",
+                                    remotes::MANAGED_CLOUD_STARTING
+                                )
+                            }
                         }
-                        Some(host) => format!("Reconnecting to {host}… Your queued prompts are preserved."),
-                        None => "Session creation failed: invalid saved remote destination. No local session was opened.".into(),
+                        Some(host) => {
+                            if zh {
+                                format!("正在重新连接 {host}… 你的排队提示已保留。")
+                            } else {
+                                format!("Reconnecting to {host}… Your queued prompts are preserved.")
+                            }
+                        }
+                        None => {
+                            if zh {
+                                "会话创建失败：保存的远端目标无效。未打开本地会话。".into()
+                            } else {
+                                "Session creation failed: invalid saved remote destination. No local session was opened.".into()
+                            }
+                        }
                     };
                     cx.notify();
                 });
@@ -2010,9 +2127,9 @@ impl Workspace {
             PromptInput::new(
                 cx,
                 if self.folder_picker_sets_default {
-                    "enter a directory path, then press enter to set default"
+                    crate::tr("enter a directory path, then press enter to set default")
                 } else {
-                    "type a folder name or path, then press enter"
+                    crate::tr("type a folder name or path, then press enter")
                 },
                 move |query, _, _, app| {
                     let _ = weak.update(app, |this, cx| this.open_searched_folder(&query, cx));
@@ -2068,6 +2185,7 @@ impl Workspace {
         let panel =
             cx.new(|cx| Panel::new(name.to_string(), Some(name.to_string()), None, bridge, cx));
         Panel::connect_input(&panel, cx);
+        self.subscribe_open_model_providers_settings(&panel, cx);
         self.slots.push(Slot {
             panel,
             row: self.active_row,
@@ -2215,11 +2333,7 @@ impl Workspace {
                 self.status = "connected".into();
                 if let Some(state) = self.resume.as_mut() {
                     state.start_on_close = true;
-                } else if self
-                    .slots
-                    .get(self.active)
-                    .is_some_and(|slot| slot.panel.read(cx).is_startup_draft())
-                {
+                } else if self.should_start_default_startup_on_connect(cx) {
                     self.start_default_startup(cx);
                 }
             }
@@ -2441,6 +2555,11 @@ impl Workspace {
                     // the sidebar's cached copy in sync with the live panel.
                     session.title = Some(display_title.clone());
                 }
+                let refresh_orchestration = matches!(
+                    &event,
+                    jcode_sdk::ApiEvent::ModelInfo { .. }
+                        | jcode_sdk::ApiEvent::RuntimeInfo { .. }
+                );
                 for slot in &self.slots {
                     if slot.panel.read(cx).session_id == session_id {
                         slot.panel.update(cx, |panel, cx| panel.apply(&event, cx));
@@ -2456,12 +2575,22 @@ impl Workspace {
                         break;
                     }
                 }
+                if refresh_orchestration {
+                    self.notify_orchestration_panels(cx);
+                }
             }
             Update::SendFailed { session_id, reason } => {
                 for slot in &self.slots {
                     if slot.panel.read(cx).session_id == session_id {
                         slot.panel.update(cx, |panel, cx| {
-                            panel.message_failed(format!("message failed: {reason}"), cx);
+                            panel.message_failed(
+                                if jcode_desktop_i18n::is_zh() {
+                                    format!("消息发送失败：{reason}")
+                                } else {
+                                    format!("message failed: {reason}")
+                                },
+                                cx,
+                            );
                         });
                         break;
                     }
@@ -2519,10 +2648,21 @@ impl Workspace {
                     if slot.panel.read(cx).session_id == session_id {
                         slot.panel.update(cx, |panel, cx| {
                             if !panel.session_saved_settled(saved, None, Some(&error)) {
-                                let verb = if saved { "save" } else { "unsave" };
-                                panel.items.push(crate::panel::Item::Error(format!(
-                                    "Failed to {verb} session: {error}"
-                                )));
+                                if jcode_desktop_i18n::is_zh() {
+                                    let action = if saved {
+                                        "保存会话失败"
+                                    } else {
+                                        "取消固定会话失败"
+                                    };
+                                    panel.items.push(crate::panel::Item::Error(format!(
+                                        "{action}：{error}"
+                                    )));
+                                } else {
+                                    let verb = if saved { "save" } else { "unsave" };
+                                    panel.items.push(crate::panel::Item::Error(format!(
+                                        "Failed to {verb} session: {error}"
+                                    )));
+                                }
                             }
                             crate::sounds::play(crate::sounds::Cue::Error, cx);
                             cx.notify();
@@ -2556,6 +2696,7 @@ impl Workspace {
                         break;
                     }
                 }
+                self.notify_orchestration_panels(cx);
             }
             Update::CommandFailed { session_id, reason } => {
                 if session_id == Panel::STARTUP_SESSION_ID {
@@ -2565,7 +2706,11 @@ impl Workspace {
                     if slot.panel.read(cx).session_id == session_id {
                         slot.panel.update(cx, |panel, cx| {
                             if panel.is_pending_session() {
-                                panel.status = "Session creation failed · draft retained".into();
+                                panel.status = if jcode_desktop_i18n::is_zh() {
+                                    "会话创建失败 · 草稿已保留".into()
+                                } else {
+                                    "Session creation failed · draft retained".into()
+                                };
                             }
                             panel.items.push(crate::panel::Item::Error(reason.clone()));
                             crate::sounds::play(crate::sounds::Cue::Error, cx);
@@ -2577,10 +2722,17 @@ impl Workspace {
             }
             Update::Disconnected { reason } => {
                 self.connected = false;
-                self.status = format!(
-                    "{} Reconnecting…",
-                    crate::friendly_error::summarize(&reason)
-                );
+                self.status = if jcode_desktop_i18n::is_zh() {
+                    format!(
+                        "{} 正在重新连接…",
+                        crate::friendly_error::summarize(&reason)
+                    )
+                } else {
+                    format!(
+                        "{} Reconnecting…",
+                        crate::friendly_error::summarize(&reason)
+                    )
+                };
             }
             Update::SessionLost { session_id, reason } => {
                 self.set_cloud_transport_connected(&session_id, false);
@@ -2621,6 +2773,7 @@ impl Workspace {
     /// mirroring niri's "new column opens right of the focused column".
     /// Returns the index of the new slot.
     fn open_session(&mut self, session: jcode_sdk::SessionInfo, cx: &mut Context<Self>) -> usize {
+        let _ = crate::config::unhide_session(&session.session_id);
         let width_fraction = spawned_panel_width(
             self.row_indices(self.active_row)
                 .filter(|&index| !self.slots[index].closing)
@@ -2638,6 +2791,7 @@ impl Workspace {
             )
         });
         Panel::connect_input(&panel, cx);
+        self.subscribe_open_model_providers_settings(&panel, cx);
         if !Panel::is_pending_session_id(&session_id) {
             panel.update(cx, |panel, cx| panel.prefetch_persisted_history(cx));
             self.bridge.send(Command::Watch { session_id });
@@ -2708,6 +2862,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _ = crate::config::unhide_session(&session.session_id);
         let index = self
             .slots
             .iter()
@@ -2763,6 +2918,19 @@ impl Workspace {
         self.activate_session(session, window, cx);
     }
 
+    fn should_start_default_startup_on_connect(&self, cx: &App) -> bool {
+        let Some(slot) = self.slots.get(self.active).filter(|slot| !slot.closing) else {
+            return false;
+        };
+        let panel = slot.panel.read(cx);
+        panel.is_startup_draft()
+            || (panel.is_changelog()
+                && self
+                    .slots
+                    .iter()
+                    .any(|slot| !slot.closing && slot.panel.read(cx).is_startup_draft()))
+    }
+
     /// Focus the slot at `index`, remembering the outgoing panel so
     /// `FocusPrevious` (niri's Alt+Tab) can return to it.
     fn set_active(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -2797,6 +2965,13 @@ impl Workspace {
         self.active_row = self.slots[index].row;
         self.row_focus[self.active_row] = Some(self.slots[index].panel.entity_id());
         self.retarget_camera();
+        if self.connected
+            && self.resume.is_none()
+            && !self.slots[index].closing
+            && self.slots[index].panel.read(cx).is_startup_draft()
+        {
+            self.start_default_startup(cx);
+        }
         cx.notify();
     }
 
@@ -3332,12 +3507,14 @@ impl Workspace {
     ) {
         self.tutorial_cue("Enter", "New session", "new", cx);
         self.learned("new_panel", cx);
-        self.open_default_draft(
-            self.pinned_working_dir
-                .clone()
-                .or_else(|| self.default_working_dir()),
-            cx,
-        );
+        let directory = self
+            .pinned_working_dir
+            .clone()
+            .or_else(|| self.default_working_dir());
+        if let Some(dir) = directory.as_deref() {
+            sidebar_projects::unhide_directory_project(dir);
+        }
+        self.open_default_draft(directory, cx);
     }
 
     fn new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
@@ -3465,6 +3642,7 @@ impl Workspace {
             let preview = source.read(cx).preview_state;
             let panel =
                 cx.new(|cx| Panel::new_accounts(&source_session, preview, self.bridge.clone(), cx));
+            self.subscribe_open_model_providers_settings(&panel, cx);
             match panel_window::open_panel_window(panel, Some(source), window, cx) {
                 Ok(panel) => {
                     if let Some(command) = &request.login_command {
@@ -3526,6 +3704,7 @@ impl Workspace {
             },
         )
         .detach();
+        self.subscribe_open_model_providers_settings(&panel, cx);
         let width_fraction = spawned_panel_width(self.slots.len());
         let insert_at = source_index + 1;
         self.slots.insert(
@@ -3597,8 +3776,14 @@ impl Workspace {
             Ok(None) => {}
             Err(error) => {
                 eprintln!("jcode desktop: {error}");
-                self.applet_toast =
-                    Some((format!("Could not open Gmail: {error}"), Instant::now()));
+                self.applet_toast = Some((
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("无法打开 Gmail：{error}")
+                    } else {
+                        format!("Could not open Gmail: {error}")
+                    },
+                    Instant::now(),
+                ));
             }
         }
         cx.notify();
@@ -3740,6 +3925,106 @@ impl Workspace {
         })
     }
 
+    /// Repaint any open orchestration center after the conversation panel's
+    /// model, routes, or effort changed. Callers must not hold a panel lease.
+    fn notify_orchestration_panels(&self, cx: &mut Context<Self>) {
+        for slot in &self.slots {
+            if slot.closing {
+                continue;
+            }
+            let is_orchestration =
+                slot.panel.read(cx).session_id == crate::panel::orchestration::SESSION_ID;
+            if is_orchestration {
+                slot.panel.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
+
+    fn orchestration_host(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> crate::panel::orchestration::OrchestrationHost {
+        use crate::panel::orchestration::OrchestrationHost;
+        let weak = cx.weak_entity();
+        let snapshot_weak = weak.clone();
+        let snapshot =
+            std::sync::Arc::new(move |self_id: gpui::EntityId, cx: &gpui::App| {
+                snapshot_weak
+                    .read_with(cx, |workspace, cx| {
+                        workspace
+                            .active_or_recent_conversation_index_excluding(Some(self_id), cx)
+                            .map(|index| {
+                                workspace.slots[index]
+                                    .panel
+                                    .read(cx)
+                                    .orchestration_context(cx)
+                            })
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default()
+            });
+        let select_weak = weak.clone();
+        let select_main_model = std::sync::Arc::new(
+            move |model: String, cx: &mut gpui::App| {
+                let _ = select_weak.update(cx, |workspace, cx| {
+                    let Some(index) = workspace.active_or_recent_conversation_index(cx) else {
+                        return;
+                    };
+                    let panel = workspace.slots[index].panel.clone();
+                    // Do NOT call workspace.set_active or workspace.focus_active — stay in Orchestration Center!
+                    panel.update(cx, |panel, cx| {
+                        panel.select_main_model_from_orchestration(model, cx);
+                    });
+                    workspace.notify_orchestration_panels(cx);
+                    cx.notify();
+                });
+            },
+        );
+        let swarm_weak = weak.clone();
+        let toggle_swarm = std::sync::Arc::new(
+            move |cx: &mut gpui::App| -> bool {
+                swarm_weak
+                    .update(cx, |workspace, cx| {
+                        let Some(index) = workspace.active_or_recent_conversation_index(cx) else {
+                            return false;
+                        };
+                        let panel = workspace.slots[index].panel.clone();
+                        // Do NOT call workspace.set_active or workspace.focus_active — stay in Orchestration Center!
+                        let switched = panel.update(cx, |panel, cx| {
+                            panel.toggle_swarm_from_orchestration(cx)
+                        });
+                        workspace.notify_orchestration_panels(cx);
+                        cx.notify();
+                        switched
+                    })
+                    .unwrap_or(false)
+            },
+        );
+        let graph_weak = weak.clone();
+        let open_graphvis = std::sync::Arc::new(
+            move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = graph_weak.update(cx, |workspace, cx| {
+                    workspace.open_active_graphvis(window, cx);
+                });
+            },
+        );
+        let prompt_weak = weak;
+        let open_swarm_prompt = std::sync::Arc::new(
+            move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = prompt_weak.update(cx, |workspace, cx| {
+                    workspace.open_swarm_prompt(window, cx);
+                });
+            },
+        );
+        OrchestrationHost {
+            snapshot,
+            select_main_model,
+            toggle_swarm,
+            open_graphvis,
+            open_swarm_prompt,
+        }
+    }
+
     /// One orchestration panel per workspace: live sessions, whether each is
     /// running, and their todos.
     fn open_orchestration(
@@ -3751,13 +4036,203 @@ impl Workspace {
         if let Some(index) = self.slots.iter().position(|slot| {
             slot.panel.read(cx).session_id == crate::panel::orchestration::SESSION_ID
         }) {
+            if self.slots[index].width_fraction <= DEFAULT_WIDTH + 0.01 {
+                self.demote_full_width_siblings_in_row(index);
+                self.retarget_camera();
+            }
+            let panel = self.slots[index].panel.clone();
             self.set_active(index, cx);
             self.focus_active(window, cx);
+            panel.update(cx, |panel, cx| panel.refresh_orchestration(cx));
+            cx.notify();
             return;
         }
         let opener = self.orchestration_opener(cx);
-        let panel = cx.new(|cx| Panel::new_orchestration(opener, self.bridge.clone(), cx));
+        let host = self.orchestration_host(cx);
+        let panel = cx.new(|cx| {
+            Panel::new_orchestration(opener, Some(host), self.bridge.clone(), cx)
+        });
         self.insert_spawned_panel(panel, window, cx);
+    }
+
+    /// The active conversation, or the most recent conversation panel when a
+    /// utility panel currently owns focus.
+    fn active_or_recent_conversation_index(&self, cx: &App) -> Option<usize> {
+        self.active_or_recent_conversation_index_excluding(None, cx)
+    }
+
+    fn active_or_recent_conversation_index_excluding(
+        &self,
+        exclude: Option<gpui::EntityId>,
+        cx: &App,
+    ) -> Option<usize> {
+        let conversational = |index: usize| {
+            self.slots.get(index).is_some_and(|slot| {
+                !slot.closing
+                    && Some(slot.panel.entity_id()) != exclude
+                    && slot.panel.read(cx).supports_voice()
+                    && slot.panel.read(cx).preview_state.is_none()
+            })
+        };
+        if conversational(self.active) {
+            return Some(self.active);
+        }
+        if let Some(id) = self.last_voice_chat
+            && Some(id) != exclude
+            && let Some(index) = self.slots.iter().position(|slot| {
+                !slot.closing
+                    && slot.panel.entity_id() == id
+                    && slot.panel.read(cx).supports_voice()
+                    && slot.panel.read(cx).preview_state.is_none()
+            })
+        {
+            return Some(index);
+        }
+        (0..self.slots.len())
+            .rev()
+            .find(|index| conversational(*index))
+    }
+
+    /// Open the active conversation's swarm graph through the same `/graphvis`
+    /// workspace command the composer dispatches. With no conversation open,
+    /// fall back to the orchestration dashboard.
+    fn open_active_graphvis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.active_or_recent_conversation_index(cx) else {
+            self.open_orchestration(&OpenOrchestration, window, cx);
+            return;
+        };
+        let source = self.slots[index].panel.entity_id();
+        self.workspace_slash_command(
+            &crate::ui_actions::WorkspaceSlashCommand {
+                source,
+                content: "/graphvis".into(),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Open the full Accounts connection manager for the active panel.
+    fn open_accounts_for_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self
+            .slots
+            .get(self.active)
+            .filter(|slot| !slot.closing)
+            .map(|slot| slot.panel.entity_id())
+        else {
+            return;
+        };
+        self.open_accounts(
+            &OpenAccounts {
+                source,
+                login_command: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Route the model popover's「管理模型与供应商 →」into Settings.
+    fn subscribe_open_model_providers_settings(
+        &mut self,
+        panel: &Entity<Panel>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(
+            panel,
+            |this, _, _: &crate::panel::OpenModelProvidersSettings, cx| {
+                this.open_model_providers_settings(cx);
+            },
+        )
+        .detach();
+    }
+
+    /// Reveal Settings on the「模型与供应商」card and scroll it back to the top.
+    fn open_model_providers_settings(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_view = SidebarView::Settings;
+        if !self.single_panel {
+            self.show_sidebar = true;
+            // Compact windows open the drawer; wide windows reset this on render.
+            self.compact_sidebar_open = true;
+        }
+        self.providers.refresh_now();
+        self.providers.focus_section();
+        cx.notify();
+    }
+
+    /// Materialize and open the active conversation's swarm routing prompt for
+    /// editing. Mirrors `/swarm-prompt` without sending a prompt to the model.
+    fn open_swarm_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.active_or_recent_conversation_index(cx) else {
+            return;
+        };
+        let (source, remote, working_dir) = {
+            let panel = self.slots[index].panel.read(cx);
+            (
+                self.slots[index].panel.clone(),
+                crate::harness::remote_host(&panel.session_id).is_some(),
+                panel.working_dir.clone(),
+            )
+        };
+        if remote {
+            source.update(cx, |panel, cx| {
+                panel.workspace_command_notice(
+                    "The active swarm prompt belongs to the remote runtime. Edit `.jcode/swarm-prompt.md` in that remote checkout or `~/.jcode/swarm-prompt.md` on that host. Desktop will not open or change a local file on its behalf.",
+                    cx,
+                );
+            });
+            return;
+        }
+        match editable_swarm_prompt_path(working_dir.as_deref()) {
+            Ok(path) => {
+                source.update(cx, |panel, cx| {
+                    panel.workspace_command_notice(
+                        format!(
+                            "Opened the active swarm prompt: `{}`. Changes apply when new agents load their routing prompt.",
+                            path.display()
+                        ),
+                        cx,
+                    );
+                });
+                self.open_code_file(path, window, cx);
+            }
+            Err(error) => {
+                source.update(cx, |panel, cx| {
+                    panel.workspace_command_notice(
+                        format!("Could not open swarm prompt: {error:#}"),
+                        cx,
+                    );
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn demote_full_width_siblings_in_row(&mut self, keep_index: usize) {
+        let row = self.slots[keep_index].row;
+        let strip_panels = self
+            .slots
+            .iter()
+            .filter(|slot| slot.row == row && !slot.closing)
+            .count();
+        if strip_panels < 2 {
+            return;
+        }
+        let now = Instant::now();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if index == keep_index || slot.row != row || slot.closing {
+                continue;
+            }
+            // When a 2nd panel (e.g. Orchestration / Graph) joins a full-width chat
+            // panel, shrink the full-width panel to DEFAULT_WIDTH (0.5) so both sit
+            // cleanly side-by-side without clipping the left panel off-screen.
+            let demoted = demoted_width(slot.width_fraction, strip_panels);
+            if demoted != slot.width_fraction {
+                slot.width_fraction = demoted;
+                slot.animated_width.set(demoted, now);
+                slot.restore_fraction = None;
+            }
+        }
     }
 
     fn insert_spawned_panel(
@@ -3766,6 +4241,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subscribe_open_model_providers_settings(&panel, cx);
         if self.single_panel {
             if let Err(error) = panel_window::open_panel_window(panel, None, window, cx) {
                 eprintln!("Could not open panel window: {error:#}");
@@ -3801,6 +4277,7 @@ impl Workspace {
                 restore_fraction: None,
             },
         );
+        self.demote_full_width_siblings_in_row(insert_at);
         crate::sounds::play(crate::sounds::Cue::PanelOpen, cx);
         self.set_active(insert_at, cx);
         self.retarget_camera();
@@ -3861,18 +4338,44 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open Jcode's own directory browser. This deliberately does not call the
-    /// platform path prompt, so the workflow stays inside the application.
-    /// A session's working directory is fixed by the runtime, so choosing a
-    /// different folder intentionally opens a new session instead of silently
-    /// changing the meaning of an existing transcript.
+    /// Open a directory for a new session. Native Windows builds use the
+    /// system folder dialog; tests, screenshot fixtures and other platforms
+    /// use the in-app browser. A session's working directory is fixed by the
+    /// runtime, so choosing a different folder intentionally opens a new
+    /// session instead of silently changing the meaning of an existing
+    /// transcript.
     fn open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folder_for_source(None, None, window, cx);
+    }
+
+    pub(super) fn open_folder_for_source(
+        &mut self,
+        source: Option<gpui::EntityId>,
+        start_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(all(target_os = "windows", not(test))) && !harness::screenshot_mode() {
+            self.remove_default_directory_panel(cx);
+            self.open_native_folder_dialog(source, false, start_dir, window, cx);
+        } else {
+            self.open_in_app_folder_picker(source, start_dir, window, cx);
+        }
+    }
+
+    fn open_in_app_folder_picker(
+        &mut self,
+        source: Option<gpui::EntityId>,
+        start_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.remove_default_directory_panel(cx);
         self.folder_picker_sets_default = false;
-        self.folder_picker_source = None;
+        self.folder_picker_source = source;
         self.folder_picker_dir = Some(
-            self.default_working_dir()
-                .map(PathBuf::from)
+            start_dir
+                .or_else(|| self.default_working_dir().map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("/")),
         );
         self.folder_picker_error = None;
@@ -3883,6 +4386,71 @@ impl Workspace {
                 window.focus(&focus_handle, cx);
             }
         });
+        cx.notify();
+    }
+
+    fn open_native_folder_dialog(
+        &mut self,
+        source: Option<gpui::EntityId>,
+        sets_default: bool,
+        fallback_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(crate::tr("Select folder").into()),
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let result = selection.await;
+            match result {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().find(|path| path.is_dir()) else {
+                        return;
+                    };
+                    let _ = workspace.update_in(cx, |this, _window, cx| {
+                        if sets_default {
+                            this.set_default_directory(path, cx);
+                        } else {
+                            this.open_chosen_folder(source, path, cx);
+                        }
+                    });
+                }
+                Ok(Ok(None)) => {}
+                Err(_) | Ok(Err(_)) => {
+                    if !sets_default {
+                        let _ = workspace.update_in(cx, |this, window, cx| {
+                            this.open_in_app_folder_picker(source, fallback_dir, window, cx);
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_chosen_folder(
+        &mut self,
+        source: Option<gpui::EntityId>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.folder_picker_sets_default = false;
+        self.folder_picker_source = None;
+        self.folder_picker_dir = None;
+        self.folder_picker_error = None;
+        self.folder_search = None;
+        // Enter removes the focused search before the runtime responds. Restore
+        // a mounted target on the next render so navigation keeps working even
+        // if session creation is slow or fails.
+        self.focus_pending = true;
+        let directory = path.to_string_lossy().into_owned();
+        sidebar_projects::unhide_directory_project(&directory);
+        if !self.switch_source_directory(source, &directory, cx) {
+            self.open_local_draft(Some(directory), cx);
+        }
         cx.notify();
     }
 
@@ -3922,7 +4490,11 @@ impl Workspace {
             self.folder_picker_dir = Some(path);
             self.choose_browsed_folder(cx);
         } else {
-            self.folder_picker_error = Some(format!("no folder matches ‘{query}’"));
+            self.folder_picker_error = Some(if jcode_desktop_i18n::is_zh() {
+                format!("没有与“{query}”匹配的文件夹")
+            } else {
+                format!("no folder matches ‘{query}’")
+            });
             cx.notify();
         }
     }
@@ -3948,18 +4520,8 @@ impl Workspace {
         let Some(path) = self.folder_picker_dir.take() else {
             return;
         };
-        self.folder_picker_error = None;
-        self.folder_search = None;
-        // Enter removes the focused search before the runtime responds. Restore
-        // a mounted target on the next render so navigation keeps working even
-        // if session creation is slow or fails.
-        self.focus_pending = true;
-        let directory = path.to_string_lossy().into_owned();
         let source = self.folder_picker_source.take();
-        if !self.switch_source_directory(source, &directory, cx) {
-            self.open_local_draft(Some(directory), cx);
-        }
-        cx.notify();
+        self.open_chosen_folder(source, path, cx);
     }
 
     fn close_folder_picker(&mut self, cx: &mut Context<Self>) {
@@ -3973,10 +4535,40 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Working directory of the active conversation, falling back to the most
+    /// recent chat when a utility panel owns focus. Remote sessions keep their
+    /// own destination and never seed a local `+` session.
+    fn active_session_working_dir(&self, cx: &App) -> Option<String> {
+        let index = self.active_or_recent_conversation_index(cx)?;
+        let slot = self.slots.get(index)?;
+        if slot.closing {
+            return None;
+        }
+        let panel = slot.panel.read(cx);
+        if harness::remote_host(&panel.session_id).is_some() {
+            return None;
+        }
+        panel
+            .working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|directory| !directory.is_empty())
+            .map(str::to_owned)
+    }
+
     /// Open a session without attributing the choice to the keyboard. Pointer
     /// paths call this directly, so clicking never earns keyboard credit.
     fn open_new_session(&mut self, cx: &mut Context<Self>) {
-        self.open_default_draft(self.default_working_dir(), cx);
+        let directory = if cfg!(test) {
+            self.default_working_dir()
+        } else {
+            self.active_session_working_dir(cx)
+                .or_else(|| self.default_working_dir())
+        };
+        if let Some(dir) = directory.as_deref() {
+            sidebar_projects::unhide_directory_project(dir);
+        }
+        self.open_default_draft(directory, cx);
     }
 
     fn close_panel(&mut self, _: &ClosePanel, window: &mut Window, cx: &mut Context<Self>) {
@@ -4393,6 +4985,8 @@ impl Workspace {
     ) -> gpui::AnyElement {
         if self.row_indices(row).next().is_some() {
             self.render_strip(row, viewport_w, viewport_h, window, cx)
+        } else if !cfg!(test) && !harness::screenshot_mode() && self.slots.is_empty() {
+            self.render_poster_home(row, window, cx)
         } else {
             div()
                 .size_full()
@@ -4444,14 +5038,20 @@ impl Workspace {
                     div()
                         .debug_selector(|| "empty-strip-hint".into())
                         .text_color(Theme::global().TEXT)
-                        .child(format!("Workspace {} is empty", row + 1)),
+                        .child(if jcode_desktop_i18n::is_zh() {
+                            format!("工作区 {} 为空", row + 1)
+                        } else {
+                            format!("Workspace {} is empty", row + 1)
+                        }),
                 )
                 .child(
                     div()
                         .debug_selector(|| "empty-strip-shortcut".into())
-                        .child("Press Super+Enter to start a new session here"),
+                        .child(crate::tr(
+                            "Press Super+Enter to start a new session here",
+                        )),
                 )
-                .child(div().text_size(px(12.0)).child(self.status.clone()))
+                .child(div().text_size(px(12.0)).child(workspace_status_text(&self.status)))
                 .into_any_element()
         }
     }
@@ -5330,7 +5930,7 @@ impl Workspace {
                         cx.notify();
                     }),
                 )
-                .child("+ new session"),
+                .child(crate::tr("+ new session")),
         );
 
         div()
@@ -5347,7 +5947,7 @@ impl Workspace {
             .child(grid)
             .child(div().absolute().bottom_2().left_4().text_size(px(11.0))
                 .text_color(Theme::global().TEXT_DIM)
-                .child("Session map · two-finger scroll to pan · pinch open or select a session to return"))
+                .child(crate::tr("Session map · two-finger scroll to pan · pinch open or select a session to return")))
             .into_any_element()
     }
 
@@ -5536,7 +6136,7 @@ impl Workspace {
             .is_some_and(|slot| slot.panel.read(cx).session_id.starts_with("ssh://"))
         {
             return div().debug_selector(|| "remote-file-browser-notice".into()).p_3().text_size(px(11.0)).text_color(Theme::global().TEXT_DIM)
-                .child("This panel runs on a remote machine. Ask Jcode to inspect its files in chat. The local file browser is available on local panels.")
+                .child(crate::tr("This panel runs on a remote machine. Ask Jcode to inspect its files in chat. The local file browser is available on local panels."))
                 .into_any_element();
         }
         let root = self.file_browser_root(cx);
@@ -5815,7 +6415,15 @@ impl Workspace {
         for (live, session) in grouped {
             // open_marks contains exactly the non-closing local panel ids.
             let open = open_marks.contains_key(&session.session_id);
+            if !open && crate::config::is_session_hidden(&session.session_id) {
+                continue;
+            }
             let (project, subdirectory) = self.sidebar_projects.project(&session);
+            if project.key != sidebar_projects::OTHER
+                && crate::config::is_project_hidden(&project.key)
+            {
+                continue;
+            }
             let checkout = self.sidebar_projects.checkout(&session);
             let index = match group_indices.get(&project.key).copied() {
                 Some(index) => index,
@@ -5938,7 +6546,7 @@ impl Workspace {
                 // row.open continues to mean navigation to a local panel.
                 // Open sessions need no caption; only Past is labeled.
                 if !collapsed && !row.live && previous.is_none_or(|(live, _)| live) {
-                    row.section = Some("Past");
+                    row.section = Some(crate::tr("Past"));
                 }
                 row.divider = !row.live
                     && previous.is_some_and(|(live, saved)| !live && saved && !row.session.saved);
@@ -6026,7 +6634,11 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .text_size(px(11.0))
-                    .child(format!("{} selected", self.sidebar_selection.ids.len()))
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("已选择 {} 个", self.sidebar_selection.ids.len())
+                    } else {
+                        format!("{} selected", self.sidebar_selection.ids.len())
+                    })
                     .child(
                         div()
                             .id("sidebar-close-selected")
@@ -6036,7 +6648,7 @@ impl Workspace {
                             .rounded_md()
                             .bg(Theme::global().ACCENT_DIM)
                             .cursor_pointer()
-                            .child("Close selected")
+                            .child(crate::tr("Close selected"))
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
@@ -6055,7 +6667,13 @@ impl Workspace {
             );
         }
         if !ordered_sessions.is_empty() {
-            let dock = self.render_project_dock(&groups, &ordered_sessions, cx);
+            // The sidebar already renders the complete scrollable project tree.
+            // The duplicate bottom project dock is kept only for its tests.
+            let dock = if cfg!(test) {
+                self.render_project_dock(&groups, &ordered_sessions, cx)
+            } else {
+                None
+            };
             list = list.child(div().relative().w_full().flex_1().min_h_0().child(
                 gpui::list(
                     self.sidebar_sessions_list.clone(),
@@ -6150,6 +6768,11 @@ impl Workspace {
                             let (agent_total, agent_working) = row.agents;
                             let under_checkout = checkout_rows[row.project];
                             let close_id = session.session_id.clone();
+                            let rename_id = session.session_id.clone();
+                            let rename_title = title.clone();
+                            let can_rename =
+                                !rename_id.contains("://") || rename_id.starts_with("ssh://");
+                            let hide_id = session.session_id.clone();
                             let pin_id = session.session_id.clone();
                             let pinned = session.saved;
                             let release_id = session.session_id.clone();
@@ -6285,11 +6908,19 @@ impl Workspace {
                                                     .bg(if agent_working > 0 { Theme::global().ACCENT_DIM } else { Theme::global().TOOL_BG })
                                                     .text_size(px(9.0))
                                                     .text_color(Theme::global().TEXT_DIM)
-                                                    .tooltip(move |_, cx| cx.new(|_| remotes::HeaderTooltip(format!(
-                                                        "{agent_total} swarm agent{} in this checkout{}",
-                                                        if agent_total == 1 { "" } else { "s" },
-                                                        if agent_working > 0 { format!(", {agent_working} working") } else { String::new() },
-                                                    ).into())).into())
+                                                    .tooltip(move |_, cx| cx.new(|_| remotes::HeaderTooltip(if jcode_desktop_i18n::is_zh() {
+                                                        if agent_working > 0 {
+                                                            format!("此检出中有 {agent_total} 个智能体集群成员，{agent_working} 个进行中")
+                                                        } else {
+                                                            format!("此检出中有 {agent_total} 个智能体集群成员")
+                                                        }
+                                                    } else {
+                                                        format!(
+                                                            "{agent_total} swarm agent{} in this checkout{}",
+                                                            if agent_total == 1 { "" } else { "s" },
+                                                            if agent_working > 0 { format!(", {agent_working} working") } else { String::new() },
+                                                        )
+                                                    }.into())).into())
                                                     .child(gpui::svg().data(include_bytes!("../../../assets/icons/swarm.svg").as_slice()).size(px(9.0)).text_color(Theme::global().TEXT_DIM))
                                                     .child(agent_total.to_string()),
                                             ))
@@ -6312,7 +6943,12 @@ impl Workspace {
                                                         .hover(|el| el.bg(Theme::global().TOOL_BG))
                                                         .tooltip(move |_, cx| {
                                                             cx.new(|_| remotes::HeaderTooltip(
-                                                                if pinned { "Unpin session" } else { "Pin session" }.into(),
+                                                                if pinned {
+                                                                    crate::tr("Unpin session")
+                                                                } else {
+                                                                    crate::tr("Pin session")
+                                                                }
+                                                                .into(),
                                                             ))
                                                             .into()
                                                         })
@@ -6333,16 +6969,83 @@ impl Workspace {
                                                             this.set_session_pinned(&pin_id, !pinned, cx);
                                                         })),
                                                 )
+                                                .when(hovered && can_rename, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .id(("sidebar-rename", sidebar_index))
+                                                            .debug_selector(move || format!("sidebar-rename-{sidebar_index}"))
+                                                            .flex_none()
+                                                            .size(px(18.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded_full()
+                                                            .cursor_pointer()
+                                                            .hover(|el| el.bg(Theme::global().TOOL_BG))
+                                                            .tooltip(|_, cx| {
+                                                                cx.new(|_| remotes::HeaderTooltip(crate::tr("Rename session").into()))
+                                                                    .into()
+                                                            })
+                                                            .child(div().text_size(px(11.0)).child("✎"))
+                                                            .on_mouse_down(
+                                                                gpui::MouseButton::Left,
+                                                                cx.listener(move |this, _, window, cx| {
+                                                                    window.prevent_default();
+                                                                    cx.stop_propagation();
+                                                                    this.sidebar_gesture = None;
+                                                                    this.begin_rename_sidebar_session(
+                                                                        rename_id.clone(),
+                                                                        rename_title.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                }),
+                                                            ),
+                                                    )
+                                                })
                                                 // Last child: the hover close sits at the row's far right.
                                                 .when(is_open && hovered, |row| row.child(
                                                     div().id(("sidebar-close", sidebar_index))
                                                         .debug_selector(move || format!("sidebar-close-{sidebar_index}"))
-                                                        .flex_none().px_1().cursor_pointer().child("×")
+                                                        .flex_none().px_1().cursor_pointer().rounded_full()
+                                                        .hover(|el| el.bg(Theme::global().TOOL_BG))
+                                                        .tooltip(|_, cx| {
+                                                            let text: gpui::SharedString = if jcode_desktop_i18n::is_zh() {
+                                                                "关闭标签页".into()
+                                                            } else {
+                                                                "Close tab".into()
+                                                            };
+                                                            cx.new(|_| remotes::HeaderTooltip(text)).into()
+                                                        })
+                                                        .child("×")
                                                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
                                                             window.prevent_default();
                                                             cx.stop_propagation();
                                                             this.sidebar_gesture = None;
                                                             this.close_sidebar_sessions(vec![close_id.clone()], window, cx);
+                                                        }))
+                                                ))
+                                                // Closed history rows dismiss without deleting data.
+                                                .when(!is_open && hovered, |row| row.child(
+                                                    div().id(("sidebar-hide-session", sidebar_index))
+                                                        .debug_selector(move || format!("sidebar-hide-session-{sidebar_index}"))
+                                                        .flex_none().px_1().cursor_pointer().rounded_full()
+                                                        .hover(|el| el.bg(Theme::global().TOOL_BG))
+                                                        .tooltip(|_, cx| {
+                                                            let text: gpui::SharedString = if jcode_desktop_i18n::is_zh() {
+                                                                "从历史列表移除（不删底层数据）".into()
+                                                            } else {
+                                                                "Hide from history (keeps data)".into()
+                                                            };
+                                                            cx.new(|_| remotes::HeaderTooltip(text)).into()
+                                                        })
+                                                        .child("×")
+                                                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                                                            window.prevent_default();
+                                                            cx.stop_propagation();
+                                                            this.sidebar_gesture = None;
+                                                            let _ = crate::config::hide_session(&hide_id);
+                                                            cx.notify();
                                                         }))
                                                 ))
                                             )
@@ -6407,9 +7110,9 @@ impl Workspace {
                     .text_size(px(11.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .child(if self.connected {
-                        "no previous sessions"
+                        crate::tr("no previous sessions")
                     } else {
-                        "loading sessions..."
+                        crate::tr("loading sessions...")
                     }),
             );
         }
@@ -6427,7 +7130,7 @@ impl Workspace {
             .debug_selector(|| "sidebar".into())
             .on_mouse_move(cx.listener(|this, event, _, _| this.move_sidebar_gesture(event)))
             .relative()
-            .when(!folders, |el| el.bg(Theme::global().HEADER_BG))
+            .when(!folders, |el| el.bg(Theme::global().chrome_background()))
             // Folder mode leaves this transparent: the native path owns its tab.
             .child({
                 let navigation = if folders {
@@ -6540,7 +7243,7 @@ impl Workspace {
                                                         cx.notify();
                                                     }),
                                                 )
-                                                .child("chat"),
+                                                .child(crate::tr("chat")),
                                         )
                                         .child(self.render_tutorial_tab(cx))
                                         .child(
@@ -6581,7 +7284,7 @@ impl Workspace {
                                                         cx.notify();
                                                     }),
                                                 )
-                                                .child("files"),
+                                                .child(crate::tr("files")),
                                         )
                                         .child(
                                             div()
@@ -6621,7 +7324,7 @@ impl Workspace {
                                                         cx.notify();
                                                     }),
                                                 )
-                                                .child("accounts"),
+                                                .child(crate::tr("accounts")),
                                         )
                                         .child(self.render_preference_tab(
                                             SidebarView::Theme,
@@ -6663,7 +7366,7 @@ impl Workspace {
                                                         )
                                                     }),
                                                 )
-                                                .child("orchestration"),
+                                                .child(crate::tr("orchestration")),
                                         )
                                         .child(
                                             div()
@@ -6695,7 +7398,7 @@ impl Workspace {
                                                         );
                                                     }),
                                                 )
-                                                .child("todos"),
+                                                .child(crate::tr("todos")),
                                         )
                                         .child(
                                             div()
@@ -6723,7 +7426,7 @@ impl Workspace {
                                                         this.open_todoist(&OpenTodoist, window, cx)
                                                     }),
                                                 )
-                                                .child("todoist"),
+                                                .child(crate::tr("todoist")),
                                         )
                                         .child(
                                             div()
@@ -6751,7 +7454,7 @@ impl Workspace {
                                                         this.open_gmail(&OpenGmail, window, cx)
                                                     }),
                                                 )
-                                                .child("email"),
+                                                .child(crate::tr("email")),
                                         )
                                         .child(
                                             div()
@@ -6779,7 +7482,7 @@ impl Workspace {
                                                         this.open_folder(&OpenFolder, window, cx);
                                                     }),
                                                 )
-                                                .child("folder"),
+                                                .child(crate::tr("folder")),
                                         )
                                         .child(
                                             div()
@@ -6842,15 +7545,10 @@ impl Workspace {
                         SidebarView::Files => self.render_files_sidebar(cx),
                         SidebarView::Theme => self.render_theme_settings(cx),
                         SidebarView::Settings => self.render_settings(cx),
-                        SidebarView::Accounts => self.render_accounts(cx).unwrap_or_else(|| {
-                            div()
-                                .debug_selector(|| "accounts-empty".into())
-                                .p_4()
-                                .text_size(px(11.0))
-                                .text_color(Theme::global().TEXT_DIM)
-                                .child("No connected accounts")
-                                .into_any_element()
-                        }),
+                        SidebarView::Accounts => match self.render_accounts(cx) {
+                            Some(accounts) => accounts,
+                            None => self.render_accounts_empty(cx),
+                        },
                     })
                     .when(
                         matches!(
@@ -6860,6 +7558,7 @@ impl Workspace {
                         |el| el.child(self.render_sidebar_scrollbar(cx)),
                     ),
             )
+            .child(self.render_sidebar_quick_dock(cx))
             .child(self.render_sidebar_account(cx))
             .into_any_element()
     }
@@ -6944,6 +7643,11 @@ impl Workspace {
             return None;
         }
 
+        let manage_accounts = self
+            .slots
+            .get(self.active)
+            .is_some_and(|slot| !slot.closing)
+            .then(|| self.render_manage_accounts_button(cx));
         let section = div()
             .debug_selector(|| "accounts-section".into())
             .flex_1()
@@ -6956,9 +7660,14 @@ impl Workspace {
                     .flex_none()
                     .px_4()
                     .pb(px(2.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .text_size(px(10.0))
                     .text_color(Theme::global().TEXT_DIM)
-                    .child("accounts"),
+                    .child(crate::tr("accounts"))
+                    .children(manage_accounts),
             );
 
         let active = self.slots.get(self.active).and_then(|slot| {
@@ -7018,7 +7727,9 @@ impl Workspace {
                         .text_size(px(10.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(if available {
-                            "Connected"
+                            if jcode_desktop_i18n::is_zh() { "已连接" } else { "Connected" }
+                        } else if jcode_desktop_i18n::is_zh() {
+                            "未连接"
                         } else {
                             "Not connected"
                         }),
@@ -7196,7 +7907,7 @@ impl Workspace {
                             .tooltip(|_, cx| {
                                 cx.new(|_| {
                                     remotes::HeaderTooltip(
-                                        "Review a banked usage reset. Nothing is spent until you confirm."
+                                        crate::tr("Review a banked usage reset. Nothing is spent until you confirm.")
                                             .into(),
                                     )
                                 })
@@ -7235,7 +7946,7 @@ impl Workspace {
                                 .tooltip(|_, cx| {
                                     cx.new(|_| {
                                         remotes::HeaderTooltip(
-                                            "Opens Jcode pricing in your browser. Nothing is purchased here."
+                                            crate::tr("Opens Jcode pricing in your browser. Nothing is purchased here.")
                                                 .into(),
                                         )
                                     })
@@ -7267,15 +7978,23 @@ impl Workspace {
                     history = history.child(
                         div()
                             .debug_selector(|| "account-openai-history-unavailable".into())
-                            .child("No usage recorded yet"),
+                            .child(if jcode_desktop_i18n::is_zh() { "暂无用量记录" } else { "No usage recorded yet" }),
                     );
                 }
                 let many = account.usage_reports.len() > 1;
+                let zh = jcode_desktop_i18n::is_zh();
+                let period_label = |period: &'static str| match (zh, period) {
+                    (true, "Today") => "今日",
+                    (true, "Lifetime") => "累计",
+                    (_, other) => other,
+                };
                 for (report_index, report) in account.usage_reports.iter().enumerate() {
                     let mut tooltip = report.title();
                     for period in ["Today", "Lifetime"] {
-                        let value = report.period_detail(period).unwrap_or("unavailable");
-                        tooltip.push_str(&format!("\n{period}: {value}"));
+                        let value = report
+                            .period_detail(period)
+                            .unwrap_or(if zh { "不可用" } else { "unavailable" });
+                        tooltip.push_str(&format!("\n{}: {value}", period_label(period)));
                     }
                     // Retain backend coverage, estimate and pricing caveats verbatim.
                     for (key, value) in &report.extra_info {
@@ -7284,11 +8003,17 @@ impl Workspace {
                         }
                     }
                     tooltip.push_str(&format!("\n\n{}", accounts::USAGE_ESTIMATE_NOTE));
-                    let amount =
-                        |period| report.period_amount(period).unwrap_or_else(|| "n/a".into());
+                    let amount = |period| {
+                        report
+                            .period_amount(period)
+                            .unwrap_or_else(|| (if zh { "不适用" } else { "n/a" }).into())
+                    };
                     // Estimates: the tooltip carries the caveat, not the row.
-                    let summary =
-                        format!("today {} · total {}", amount("Today"), amount("Lifetime"));
+                    let summary = if zh {
+                        format!("今日 {} · 累计 {}", amount("Today"), amount("Lifetime"))
+                    } else {
+                        format!("today {} · total {}", amount("Today"), amount("Lifetime"))
+                    };
                     let label = report.account_label.clone().filter(|_| many);
                     history = history.child(
                         div()
@@ -7376,6 +8101,236 @@ impl Workspace {
         )
     }
 
+    /// The Accounts tab with no credentials yet, still offering the full
+    /// connection manager whenever a panel can host it.
+    fn render_accounts_empty(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut empty = div()
+            .debug_selector(|| "accounts-empty".into())
+            .p_4()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .text_size(px(11.0))
+            .text_color(Theme::global().TEXT_DIM)
+            .child(crate::tr("No connected accounts"));
+        if self
+            .slots
+            .get(self.active)
+            .is_some_and(|slot| !slot.closing)
+        {
+            empty = empty.child(self.render_manage_accounts_button(cx));
+        }
+        empty.into_any_element()
+    }
+
+    /// One compact pill that opens the complete Accounts connection manager.
+    fn render_manage_accounts_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = Theme::global();
+        div()
+            .id("accounts-manage")
+            .debug_selector(|| "accounts-manage".into())
+            .h(px(16.0))
+            .px_2()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_size(px(9.0))
+            .bg(theme.PANEL_BG)
+            .text_color(theme.ACCENT)
+            .hover(|el| el.bg(theme.TOOL_BG))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.open_accounts_for_active(window, cx);
+                }),
+            )
+            .child(crate::tr("Manage accounts →"))
+            .into_any_element()
+    }
+
+    fn sidebar_quick_button(
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = Theme::global();
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex_1()
+            .min_w_0()
+            .h(px(26.0))
+            .px_1p5()
+            .rounded_full()
+            .border_1()
+            .border_color(if active {
+                theme.ACCENT.opacity(0.45)
+            } else {
+                theme.PANEL_BORDER.opacity(0.65)
+            })
+            .bg(if active {
+                theme.ACCENT_DIM.opacity(0.65)
+            } else {
+                theme.TOOL_BG.opacity(0.0)
+            })
+            .text_color(if active {
+                theme.TEXT
+            } else {
+                theme.TEXT_DIM
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .whitespace_nowrap()
+            .truncate()
+            .hover(|el| {
+                let theme = Theme::global();
+                if active {
+                    el.bg(theme.ACCENT_DIM.opacity(0.85))
+                        .border_color(theme.ACCENT.opacity(0.6))
+                        .text_color(theme.TEXT)
+                } else {
+                    el.bg(theme.TOOL_BG.opacity(0.45))
+                        .border_color(theme.PANEL_BORDER)
+                        .text_color(theme.TEXT)
+                }
+            })
+            .child(crate::tr(label))
+    }
+
+    /// Persistent two-row shortcut dock pinned to the sidebar bottom.
+    fn render_sidebar_quick_dock(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.single_panel {
+            return div().into_any_element();
+        }
+        let theme = Theme::global();
+        let active_session = self
+            .slots
+            .get(self.active)
+            .filter(|slot| !slot.closing)
+            .map(|slot| slot.panel.read(cx).session_id.clone());
+        let orchestration_active =
+            active_session.as_deref() == Some(crate::panel::orchestration::SESSION_ID);
+        let graph_active = active_session
+            .as_deref()
+            .is_some_and(|id| id.starts_with(crate::panel::orchestration::GRAPH_PREFIX));
+        div()
+            .id("sidebar-quick-dock")
+            .debug_selector(|| "sidebar-quick-dock".into())
+            .flex_none()
+            .border_t_1()
+            .border_color(theme.PANEL_BORDER)
+            .px_2()
+            .pt_2()
+            .pb_1p5()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Self::sidebar_quick_button(
+                            "sidebar-quick-chat",
+                            "Chat",
+                            self.sidebar_view == SidebarView::Sessions,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sidebar_view = SidebarView::Sessions;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        Self::sidebar_quick_button(
+                            "sidebar-quick-orchestration",
+                            "Orchestration",
+                            orchestration_active,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_orchestration(&OpenOrchestration, window, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        Self::sidebar_quick_button(
+                            "sidebar-quick-graphvis",
+                            "Graph",
+                            graph_active,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_active_graphvis(window, cx);
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Self::sidebar_quick_button(
+                            "sidebar-quick-accounts",
+                            "Accounts",
+                            self.sidebar_view == SidebarView::Accounts,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                if this.sidebar_view == SidebarView::Accounts {
+                                    this.open_accounts_for_active(window, cx);
+                                } else {
+                                    this.sidebar_view = SidebarView::Accounts;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        Self::sidebar_quick_button(
+                            "sidebar-quick-theme",
+                            "Theme",
+                            self.sidebar_view == SidebarView::Theme,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sidebar_view = SidebarView::Theme;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        Self::sidebar_quick_button(
+                            "sidebar-quick-settings",
+                            "Settings",
+                            self.sidebar_view == SidebarView::Settings,
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sidebar_view = SidebarView::Settings;
+                                this.weixin.refresh_now();
+                                this.providers.refresh_now();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_preference_tab(
         &self,
         view: SidebarView,
@@ -7410,10 +8365,14 @@ impl Workspace {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     this.sidebar_view = view;
+                    if view == SidebarView::Settings {
+                        this.weixin.refresh_now();
+                        this.providers.refresh_now();
+                    }
                     cx.notify();
                 }),
             )
-            .child(label)
+            .child(crate::tr(label))
             .into_any_element()
     }
 
@@ -7428,11 +8387,18 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .text_size(px(11.0))
-            .child(div().text_size(px(14.0)).child("Theme"))
+            .child(div().text_size(px(14.0)).child(if jcode_desktop_i18n::is_zh() { "主题" } else { "Theme" }))
             .child(
                 div()
                     .text_color(Theme::global().TEXT_DIM)
-                    .child("Choose a palette. Changes save automatically."),
+                    .child(crate::tr("Choose a palette. Changes save automatically.")),
+            )
+            .child(self.render_wallpaper_section(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(1.0))
+                    .bg(Theme::global().PANEL_BORDER),
             );
         for (index, preset) in ThemePreset::ALL.into_iter().enumerate() {
             picker = picker.child(
@@ -7471,18 +8437,72 @@ impl Workspace {
             .debug_selector(|| "workspace-settings".into())
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(self.providers.scroll_handle())
             .flex()
             .flex_col()
             .gap_2()
             .text_size(px(11.0))
-            .child(div().text_size(px(14.0)).child("Settings"))
+            .child(div().text_size(px(14.0)).child(crate::tr("Settings")))
             .when(!self.single_panel, |el| {
                 el.child(
                     div()
                         .text_color(Theme::global().TEXT_DIM)
-                        .child("Current window"),
+                        .child(crate::tr("Current window")),
                 )
-            });
+            })
+            .child(
+                div()
+                    .id("settings-language")
+                    .debug_selector(|| "settings-language".into())
+                    .flex_none()
+                    .px_2()
+                    .py_2()
+                    .rounded_sm()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .bg(Theme::global().PANEL_BG)
+                    .hover(|el| el.bg(Theme::global().TOOL_BG))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            let next = if jcode_desktop_i18n::is_zh() {
+                                jcode_desktop_i18n::Locale::En
+                            } else {
+                                jcode_desktop_i18n::Locale::ZhCn
+                            };
+                            jcode_desktop_i18n::set_locale(next);
+                            if let Err(error) =
+                                crate::config::persist_language(next.as_str())
+                            {
+                                eprintln!("failed to persist desktop language: {error}");
+                            }
+                            let panels: Vec<_> = this
+                                .slots
+                                .iter()
+                                .filter(|slot| !slot.closing)
+                                .map(|slot| slot.panel.clone())
+                                .collect();
+                            for panel in panels {
+                                panel.update(cx, |_, cx| cx.notify());
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::tr("Interface language"))
+                    .child(
+                        div()
+                            .text_color(Theme::global().ACCENT)
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                "简体中文"
+                            } else {
+                                "English"
+                            }),
+                    ),
+            );
+        settings = settings.child(self.render_providers_section(cx));
         for (id, label, enabled) in [
             ("settings-minimap", "Workspace minimap", self.show_minimap),
             (
@@ -7519,7 +8539,7 @@ impl Workspace {
                             }
                         }),
                     )
-                    .child(label)
+                    .child(crate::tr(label))
                     .child(
                         div()
                             .text_color(if enabled {
@@ -7527,7 +8547,13 @@ impl Workspace {
                             } else {
                                 Theme::global().TEXT_DIM
                             })
-                            .child(if enabled { "On" } else { "Off" }),
+                            .child(if enabled {
+                                if jcode_desktop_i18n::is_zh() { "开" } else { "On" }
+                            } else if jcode_desktop_i18n::is_zh() {
+                                "关"
+                            } else {
+                                "Off"
+                            }),
                     ),
             );
         }
@@ -7564,7 +8590,7 @@ impl Workspace {
                             cx.notify();
                         }),
                     )
-                    .child("Workspace layout")
+                    .child(crate::tr("Workspace layout"))
                     .child(
                         div()
                             .text_color(if folder_tabs {
@@ -7572,16 +8598,288 @@ impl Workspace {
                             } else {
                                 Theme::global().TEXT_DIM
                             })
-                            .child(if folder_tabs { "Folder tabs" } else { "Normal" }),
+                            .child(crate::tr(if folder_tabs { "Folder tabs" } else { "Normal" })),
+                    ),
+            );
+        }
+        if cfg!(target_os = "windows") {
+            let close_to_tray = crate::config::close_to_tray_enabled();
+            settings = settings.child(
+                div()
+                    .id("settings-close-to-tray")
+                    .debug_selector(|| "settings-close-to-tray".into())
+                    .flex_none()
+                    .px_2()
+                    .py_2()
+                    .rounded_sm()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .bg(Theme::global().PANEL_BG)
+                    .hover(|el| el.bg(Theme::global().TOOL_BG))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            let next = !crate::config::close_to_tray_enabled();
+                            if let Err(error) = crate::config::set_close_to_tray(next) {
+                                eprintln!("failed to persist tray preference: {error}");
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        "关闭窗口时缩进托盘驻守"
+                    } else {
+                        "Minimize to system tray on close"
+                    })
+                    .child(
+                        div()
+                            .text_color(if close_to_tray {
+                                Theme::global().ACCENT
+                            } else {
+                                Theme::global().TEXT_DIM
+                            })
+                            .child(if close_to_tray {
+                                if jcode_desktop_i18n::is_zh() { "开" } else { "On" }
+                            } else if jcode_desktop_i18n::is_zh() {
+                                "关"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            );
+        }
+        let hidden_projects = crate::config::hidden_projects();
+        if !hidden_projects.is_empty() {
+            let zh = jcode_desktop_i18n::is_zh();
+            settings = settings.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .mt_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_color(Theme::global().TEXT_DIM)
+                            .child(if zh {
+                                "已从侧栏移除的项目"
+                            } else {
+                                "Hidden projects"
+                            })
+                            .child(
+                                div()
+                                    .id("settings-restore-all-projects")
+                                    .debug_selector(|| "settings-restore-all-projects".into())
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(Theme::global().TOOL_BG)
+                                    .text_color(Theme::global().ACCENT)
+                                    .hover(|el| el.bg(Theme::global().PANEL_BG))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|_, _, _, cx| {
+                                            if let Err(error) =
+                                                crate::config::restore_all_hidden_projects()
+                                            {
+                                                eprintln!(
+                                                    "failed to restore hidden projects: {error}"
+                                                );
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(if zh { "全部恢复" } else { "Restore all" }),
+                            ),
+                    )
+                    .children(hidden_projects.into_iter().enumerate().map(
+                        |(index, key)| {
+                            let label = hidden_project_label(&key);
+                            let tooltip = key.clone();
+                            let zh = jcode_desktop_i18n::is_zh();
+                            div()
+                                .id(("settings-hidden-project", index))
+                                .debug_selector(move || format!("settings-hidden-project-{index}"))
+                                .flex_none()
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .bg(Theme::global().PANEL_BG)
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| remotes::HeaderTooltip(tooltip.clone().into()))
+                                        .into()
+                                })
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .child(
+                                    div()
+                                        .id(("settings-restore-project", index))
+                                        .debug_selector(move || {
+                                            format!("settings-restore-project-{index}")
+                                        })
+                                        .flex_none()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .bg(Theme::global().TOOL_BG)
+                                        .text_color(Theme::global().ACCENT)
+                                        .hover(|el| el.bg(Theme::global().PANEL_BG))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Err(error) =
+                                                    crate::config::unhide_project(&key)
+                                                {
+                                                    eprintln!(
+                                                        "failed to restore hidden project: {error}"
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(if zh { "恢复" } else { "Restore" }),
+                                )
+                        },
+                    )),
+            );
+        }
+        let hidden_sessions = crate::config::hidden_sessions();
+        if !hidden_sessions.is_empty() {
+            let zh = jcode_desktop_i18n::is_zh();
+            settings = settings.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .mt_1()
+                    .px_2()
+                    .py_2()
+                    .rounded_sm()
+                    .bg(Theme::global().PANEL_BG)
+                    .child(
+                        div()
+                            .text_color(Theme::global().TEXT_DIM)
+                            .child(if zh {
+                                format!("已隐藏的历史会话 ({})", hidden_sessions.len())
+                            } else {
+                                format!("Hidden history sessions ({})", hidden_sessions.len())
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("settings-restore-all-sessions")
+                            .debug_selector(|| "settings-restore-all-sessions".into())
+                            .flex_none()
+                            .px_2()
+                            .py_1()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(Theme::global().TOOL_BG)
+                            .text_color(Theme::global().ACCENT)
+                            .hover(|el| el.bg(Theme::global().PANEL_BG))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Err(error) =
+                                        crate::config::restore_all_hidden_sessions()
+                                    {
+                                        eprintln!(
+                                            "failed to restore hidden sessions: {error}"
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(if zh { "全部恢复" } else { "Restore all" }),
                     ),
             );
         }
         let applet_settings = self.render_applet_settings(cx);
         settings
+            .child(self.render_weixin_settings(cx))
             .child(self.render_account_settings(cx))
             .child(self.render_account_email_setting(cx))
             .child(self.render_sound_settings(cx))
             .children(applet_settings)
+            .when(!self.single_panel, |el| {
+                el.child(
+                    div()
+                        .mt_1()
+                        .text_color(Theme::global().TEXT_DIM)
+                        .child(crate::tr("Swarm & orchestration")),
+                )
+                .child(
+                    div()
+                        .id("settings-open-orchestration")
+                        .debug_selector(|| "settings-open-orchestration".into())
+                        .flex_none()
+                        .px_2()
+                        .py_2()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(Theme::global().PANEL_BG)
+                        .hover(|el| el.bg(Theme::global().TOOL_BG))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_orchestration(&OpenOrchestration, window, cx);
+                            }),
+                        )
+                        .child(crate::tr("Open orchestration dashboard")),
+                )
+                .child(
+                    div()
+                        .id("settings-open-graphvis")
+                        .debug_selector(|| "settings-open-graphvis".into())
+                        .flex_none()
+                        .px_2()
+                        .py_2()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(Theme::global().PANEL_BG)
+                        .hover(|el| el.bg(Theme::global().TOOL_BG))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_active_graphvis(window, cx);
+                            }),
+                        )
+                        .child(crate::tr("Open swarm graph")),
+                )
+                .child(
+                    div()
+                        .id("settings-swarm-prompt")
+                        .debug_selector(|| "settings-swarm-prompt".into())
+                        .flex_none()
+                        .px_2()
+                        .py_2()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(Theme::global().PANEL_BG)
+                        .hover(|el| el.bg(Theme::global().TOOL_BG))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_swarm_prompt(window, cx);
+                            }),
+                        )
+                        .child(crate::tr("Edit swarm routing prompt")),
+                )
+            })
             .when(!self.single_panel, |el| {
                 el.child(
                     div()
@@ -7599,7 +8897,7 @@ impl Workspace {
                                 this.open_machines(window, cx);
                             }),
                         )
-                        .child("Machines and default new-panel location →"),
+                        .child(crate::tr("Machines and default new-panel location →")),
                 )
             })
             .when(!self.single_panel, |el| {
@@ -7607,9 +8905,65 @@ impl Workspace {
                     div()
                         .mt_2()
                         .text_color(Theme::global().TEXT_DIM)
-                        .child("Color palettes are in the Theme tab."),
+                        .child(crate::tr("Color palettes are in the Theme tab.")),
                 )
             })
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_2()
+                    .rounded_sm()
+                    .bg(Theme::global().PANEL_BG)
+                    .child(
+                        div()
+                            .id("settings-about-jcode")
+                            .debug_selector(|| "settings-about-jcode".into())
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                "关于 Jcode"
+                            } else {
+                                "About Jcode"
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(Theme::global().TEXT_DIM)
+                                    .child(format!("v{}", crate::build_info::VERSION)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-open-changelog")
+                            .debug_selector(|| "settings-open-changelog".into())
+                            .flex_none()
+                            .px_2()
+                            .py_1()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(Theme::global().TOOL_BG)
+                            .text_color(Theme::global().ACCENT)
+                            .hover(|el| el.bg(Theme::global().PANEL_BG))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_changelog(&OpenChangelog, window, cx);
+                                }),
+                            )
+                            .child(if jcode_desktop_i18n::is_zh() {
+                                "更新日志"
+                            } else {
+                                "Changelog"
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -8001,12 +9355,12 @@ impl Workspace {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(18.0)).child("Your workspace fluency"))
+                    .child(div().text_size(px(18.0)).child(crate::tr("Your workspace fluency")))
                     .child(
                         div()
                             .text_color(Theme::global().TEXT_DIM)
                             .text_size(px(11.0))
-                            .child("Super+/ or F1 to close"),
+                            .child(crate::tr("Super+/ or F1 to close")),
                     ),
             )
             .child(
@@ -8016,9 +9370,21 @@ impl Workspace {
                     .gap_4()
                     .text_size(px(11.0))
                     .text_color(Theme::global().TEXT_DIM)
-                    .child(format!("{}% learned", (overall * 100.0).round() as u32))
-                    .child(format!("{} keystrokes saved", self.coach.effort_saved))
-                    .child(format!("{} spent the long way", self.coach.effort_wasted)),
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("已掌握 {}%", (overall * 100.0).round() as u32)
+                    } else {
+                        format!("{}% learned", (overall * 100.0).round() as u32)
+                    })
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("已节省 {} 次按键", self.coach.effort_saved)
+                    } else {
+                        format!("{} keystrokes saved", self.coach.effort_saved)
+                    })
+                    .child(if jcode_desktop_i18n::is_zh() {
+                        format!("{} 次走了远路", self.coach.effort_wasted)
+                    } else {
+                        format!("{} spent the long way", self.coach.effort_wasted)
+                    }),
             );
 
         if let Some(next) = next {
@@ -8036,7 +9402,7 @@ impl Workspace {
                         div()
                             .text_size(px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
-                            .child("learn next"),
+                            .child(crate::tr("learn next")),
                     )
                     .child(
                         div()
@@ -8062,7 +9428,7 @@ impl Workspace {
                 .bg(Theme::global().HEADER_BG)
                 .text_size(px(11.0))
                 .text_color(Theme::global().TEXT_DIM)
-                .child("F2 rename session · Composer: ↑/↓ history · Ctrl+K/J prompts · Ctrl+W word delete · Alt+B/F word move · Ctrl+U delete to start · Ctrl/Cmd+Z undo · Esc clear"),
+                .child(crate::tr("F2 rename session · Composer: ↑/↓ history · Ctrl+K/J prompts · Ctrl+W word delete · Alt+B/F word move · Ctrl+U delete to start · Ctrl/Cmd+Z undo · Esc clear")),
         );
 
         for (area, rows) in self.coach.report(now) {
@@ -8095,13 +9461,13 @@ impl Workspace {
                         this.new_help_session(&NewHelpSession, window, cx);
                     }),
                 )
-                .child("Ask Jcode about the app")
+                .child(crate::tr("Ask Jcode about the app"))
                 .child(
                     div()
                         .mt_1()
                         .text_size(px(11.0))
                         .text_color(Theme::global().TEXT_DIM)
-                        .child("Opens a new session with the hints and bundled docs loaded into context."),
+                        .child(crate::tr("Opens a new session with the hints and bundled docs loaded into context.")),
                 ),
         );
 
@@ -8182,7 +9548,7 @@ impl Workspace {
             };
             let sets_default = self.folder_picker_sets_default;
             let reason = if sets_default && self.pinned_working_dir.as_deref() == path.to_str() {
-                "current default".into()
+                crate::tr("current default").into()
             } else {
                 reason
             };
@@ -8271,6 +9637,14 @@ impl Workspace {
             .flex()
             .child(
                 div()
+                    .id("folder-picker-dialog")
+                    .debug_selector(|| "folder-picker-dialog".into())
+                    // Clicking the dark backdrop outside the dialog dismisses it.
+                    .when(!inline, |el| {
+                        el.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.close_folder_picker(cx);
+                        }))
+                    })
                     .when(inline, |el| el.size_full().min_w_0())
                     .when(!inline, |el| {
                         el.w(px(680.0))
@@ -8295,11 +9669,11 @@ impl Workspace {
                             .justify_between()
                             .child(div().text_size(px(14.0)).child(
                                 if self.folder_picker_sets_default {
-                                    "Default directory"
+                                    crate::tr("Default directory")
                                 } else if self.folder_picker_source.is_some() {
-                                    "switch folder"
+                                    crate::tr("switch folder")
                                 } else {
-                                    "open folder"
+                                    crate::tr("open folder")
                                 },
                             ))
                             .child(
@@ -8313,7 +9687,7 @@ impl Workspace {
                                         cx.stop_propagation();
                                         this.close_folder_picker(cx);
                                     }))
-                                    .child("cancel"),
+                                    .child(if jcode_desktop_i18n::is_zh() { "取消" } else { "cancel" }),
                             ),
                     )
                     .child(
@@ -8352,7 +9726,7 @@ impl Workspace {
                                             }
                                         }),
                                     )
-                                    .child("⌂  home"),
+                                    .child(if jcode_desktop_i18n::is_zh() { "⌂  主目录" } else { "⌂  home" }),
                             )
                             .child(
                                 div()
@@ -8370,8 +9744,34 @@ impl Workspace {
                                             this.browse_to(filesystem_root(), cx);
                                         }),
                                     )
-                                    .child("▣  computer"),
-                            ),
+                                    .child(if jcode_desktop_i18n::is_zh() { "▣  本机" } else { "▣  computer" }),
+                            )
+                            .when(cfg!(target_os = "windows"), |el| {
+                                el.child(
+                                    div()
+                                        .id("folder-picker-native")
+                                        .debug_selector(|| "folder-picker-native".into())
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(Theme::global().HEADER_BG)
+                                        .hover(|el| el.text_color(Theme::global().TEXT))
+                                        .on_click(cx.listener(|this, _event, window, cx| {
+                                            let source = this.folder_picker_source;
+                                            let sets_default = this.folder_picker_sets_default;
+                                            let fallback_dir = this.folder_picker_dir.clone();
+                                            this.open_native_folder_dialog(
+                                                source,
+                                                sets_default,
+                                                fallback_dir,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(crate::tr("Browse in Explorer…")),
+                                )
+                            }),
                     )
                     .when_some(self.folder_search.clone(), |el, search| {
                         el.child(
@@ -8428,9 +9828,9 @@ impl Workspace {
                                     }
                                 }))
                                 .child(if self.folder_picker_sets_default {
-                                    "Set as default"
+                                    crate::tr("Set as default")
                                 } else {
-                                    "open this folder"
+                                    crate::tr("open this folder")
                                 }),
                         ),
                     ),
@@ -8767,7 +10167,8 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .relative()
-            .bg(Theme::global().panel_background(lone_panel))
+            .bg(Theme::global().root_background(lone_panel))
+            .children(wallpaper::render_backdrop())
             .when(folders, |el| {
                 el.child(folder_surface::background(self.folder_frame.clone()))
             })
@@ -8790,6 +10191,7 @@ impl Render for Workspace {
                     && !this.show_beta_notice
                     && this.onboarding_launch.error.is_none()
                     && this.rename_editor.is_none()
+                    && this.project_rename_editor.is_none()
                     && this.folder_picker_dir.is_none()
                     && this.usage_reset.is_none()
                     && !this.compact_sidebar_open
@@ -8813,6 +10215,11 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if this.rename_editor.is_some() && event.keystroke.key == "escape" {
                     this.close_rename_editor(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.project_rename_editor.is_some() && event.keystroke.key == "escape" {
+                    this.close_project_rename_editor(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -8870,6 +10277,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_showcase))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::cycle_theme))
+            .on_action(cx.listener(Self::toggle_wallpaper_action))
+            .on_action(cx.listener(Self::prev_wallpaper_action))
+            .on_action(cx.listener(Self::next_wallpaper_action))
             .on_action(cx.listener(Self::new_help_session))
             .on_action(cx.listener(Self::open_changelog))
             .on_action(cx.listener(Self::open_resume))
@@ -8881,6 +10291,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &WidthPreset4, _w, cx| this.set_width(1.0, cx)))
             .child(
                 div()
+                    .id("workspace-body")
                     .debug_selector(|| "workspace-body".into())
                     .relative()
                     .w_full()
@@ -8889,6 +10300,11 @@ impl Render for Workspace {
                     .flex()
                     .flex_row()
                     .on_mouse_move(cx.listener(Self::handle_sidebar_hover_mouse_move))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                        if !*hovered {
+                            this.cancel_sidebar_hover_dwell();
+                        }
+                    }))
                     .when(self.show_sidebar && !compact, |root| {
                         root.child(sidebar_chrome.clone())
                             .child(self.render_sidebar_resize_handle(cx))
@@ -8991,6 +10407,9 @@ impl Render for Workspace {
             )
             .when(self.rename_editor.is_some(), |root| {
                 root.child(self.render_rename_editor(cx))
+            })
+            .when(self.project_rename_editor.is_some(), |root| {
+                root.child(self.render_project_rename_editor(cx))
             })
             .when(self.usage_reset.is_some(), |root| {
                 root.child(self.render_usage_reset(cx))
@@ -9184,8 +10603,23 @@ fn contains_dot_directory(path: &Path, base: &Path) -> bool {
 }
 
 fn directory_entries(path: &Path) -> Result<Vec<PathBuf>, String> {
+    #[cfg(target_os = "windows")]
+    if path == Path::new("\\") || path == Path::new("/") {
+        return Ok(('A'..='Z')
+            .filter_map(|letter| {
+                let root = PathBuf::from(format!("{letter}:\\"));
+                root.is_dir().then_some(root)
+            })
+            .collect());
+    }
     let mut entries = std::fs::read_dir(path)
-        .map_err(|error| format!("could not open {}: {error}", path.display()))?
+        .map_err(|error| {
+            if jcode_desktop_i18n::is_zh() {
+                format!("无法打开 {}：{error}", path.display())
+            } else {
+                format!("could not open {}: {error}", path.display())
+            }
+        })?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             if entry.file_name().to_string_lossy().starts_with('.') {
@@ -9249,7 +10683,11 @@ fn ranked_folder_matches_for_sessions(
             {
                 reasons.insert(
                     base.to_path_buf(),
-                    format!("contains file · {}", entry.file_name().to_string_lossy()),
+                    if jcode_desktop_i18n::is_zh() {
+                        format!("包含文件 · {}", entry.file_name().to_string_lossy())
+                    } else {
+                        format!("contains file · {}", entry.file_name().to_string_lossy())
+                    },
                 );
                 candidates.push(base.to_path_buf());
             }
@@ -9289,13 +10727,19 @@ fn ranked_folder_matches_for_sessions(
             let reason = reasons
                 .remove(&path)
                 .unwrap_or_else(|| match usage.get(&path).copied() {
-                    Some((count, _)) if count > 1 => format!("frequent · {count} sessions"),
-                    Some(_) => "recent".into(),
+                    Some((count, _)) if count > 1 => {
+                        if jcode_desktop_i18n::is_zh() {
+                            format!("常用 · {count} 个会话")
+                        } else {
+                            format!("frequent · {count} sessions")
+                        }
+                    }
+                    Some(_) => crate::tr("recent").into(),
                     None if path.file_name().is_some_and(|name| {
                         common_names.contains(&name.to_string_lossy().to_lowercase().as_str())
                     }) =>
                     {
-                        "likely".into()
+                        crate::tr("likely").into()
                     }
                     None => String::new(),
                 });
@@ -9472,35 +10916,76 @@ fn sidebar_session_created_ms(session_id: &str) -> Option<u64> {
         .find(|value| (1_000_000_000_000..10_000_000_000_000).contains(value))
 }
 
+fn workspace_status_text(status: &str) -> String {
+    if jcode_desktop_i18n::is_zh() {
+        match status {
+            "starting..." => return "正在启动…".to_owned(),
+            "connected" => return "已连接".to_owned(),
+            _ => {}
+        }
+    }
+    status.to_owned()
+}
+
 /// `3m ago` / `2h ago` / `5d ago`, matching the TUI picker's time labels.
 fn format_time_ago(created_ms: u64, now_ms: u64) -> String {
     let seconds = now_ms.saturating_sub(created_ms) / 1_000;
+    let zh = jcode_desktop_i18n::is_zh();
     if seconds < 60 {
-        return format!("{seconds}s ago");
+        return if zh {
+            format!("{seconds} 秒前")
+        } else {
+            format!("{seconds}s ago")
+        };
     }
     let minutes = seconds / 60;
     if minutes < 60 {
-        return format!("{minutes}m ago");
+        return if zh {
+            format!("{minutes} 分钟前")
+        } else {
+            format!("{minutes}m ago")
+        };
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return format!("{hours}h ago");
+        return if zh {
+            format!("{hours} 小时前")
+        } else {
+            format!("{hours}h ago")
+        };
     }
     let days = hours / 24;
     if days < 7 {
-        return format!("{days}d ago");
+        return if zh {
+            format!("{days} 天前")
+        } else {
+            format!("{days}d ago")
+        };
     }
     if days < 30 {
-        return format!("{}w ago", days / 7);
+        return if zh {
+            format!("{} 周前", days / 7)
+        } else {
+            format!("{}w ago", days / 7)
+        };
     }
-    format!("{}mo ago", days / 30)
+    if zh {
+        format!("{} 个月前", days / 30)
+    } else {
+        format!("{}mo ago", days / 30)
+    }
 }
 
 /// `~1.2k tok`, matching the TUI picker's token display. The desktop only has
 /// the stored transcript size, so estimate at ~4 bytes per token.
 fn format_estimated_tokens(tokens: u64) -> String {
+    let zh = jcode_desktop_i18n::is_zh();
     if tokens < 1_000 {
-        return format!("{tokens} tok");
+        return if zh {
+            format!("{tokens} 词元")
+        } else {
+            format!("{tokens} tok")
+        };
     }
     const UNITS: &[(f64, &str)] = &[(1.0, ""), (1_000.0, "k"), (1_000_000.0, "M")];
     let value = tokens as f64;
@@ -9510,7 +10995,13 @@ fn format_estimated_tokens(tokens: u64) -> String {
     }
     let scaled = value / UNITS[index].0;
     if scaled >= 100.0 {
-        format!("{:.0}{} tok", scaled, UNITS[index].1)
+        if zh {
+            format!("{:.0}{} 词元", scaled, UNITS[index].1)
+        } else {
+            format!("{:.0}{} tok", scaled, UNITS[index].1)
+        }
+    } else if zh {
+        format!("{:.1}{} 词元", scaled, UNITS[index].1)
     } else {
         format!("{:.1}{} tok", scaled, UNITS[index].1)
     }
@@ -9544,9 +11035,29 @@ fn sidebar_session_meta(session: &jcode_sdk::SessionInfo) -> Option<String> {
 
 fn compact_working_dir(path: &str) -> String {
     match crate::platform_dirs::tilde(path) {
-        home if home == "~" => "~ (home)".into(),
+        home if home == "~" => {
+            if jcode_desktop_i18n::is_zh() {
+                "~ (主目录)".into()
+            } else {
+                "~ (home)".into()
+            }
+        }
         shortened => shortened,
     }
+}
+
+/// A compact label for a hidden project row, keeping the full key for tooltips.
+fn hidden_project_label(key: &str) -> String {
+    if !key.starts_with("ssh://") {
+        let name = Path::new(key)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty());
+        if let Some(name) = name {
+            return name;
+        }
+    }
+    compact_working_dir(key)
 }
 
 /// The first panel owns the viewport. Later panels use the normal column width

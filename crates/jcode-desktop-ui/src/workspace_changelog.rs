@@ -12,7 +12,7 @@ impl Workspace {
             let panel = cx.new(|cx| {
                 Panel::new(
                     Panel::CHANGELOG_SESSION_ID.into(),
-                    Some("Desktop changelog".into()),
+                    Some(crate::tr("Desktop changelog").into()),
                     None,
                     self.bridge.clone(),
                     cx,
@@ -40,7 +40,7 @@ impl Workspace {
             let panel = cx.new(|cx| {
                 Panel::new(
                     Panel::CHANGELOG_SESSION_ID.into(),
-                    Some("Desktop changelog".into()),
+                    Some(crate::tr("Desktop changelog").into()),
                     None,
                     self.bridge.clone(),
                     cx,
@@ -122,7 +122,7 @@ impl Workspace {
         let panel = cx.new(|cx| {
             Panel::new(
                 Panel::CHANGELOG_SESSION_ID.into(),
-                Some("Desktop changelog".into()),
+                Some(crate::tr("Desktop changelog").into()),
                 None,
                 self.bridge.clone(),
                 cx,

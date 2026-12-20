@@ -17,6 +17,16 @@ const FALLBACK_LADDER: &[&str] = &["none", "minimal", "low", "medium", "high", "
 /// Levels the serving model accepts, weakest first. Empty when the provider
 /// has no effort control. Swarm modes follow the real levels, as in the TUI.
 pub(crate) fn ladder(provider: Option<&str>, model: Option<&str>) -> Vec<&'static str> {
+    ladder_for_route(provider, None, model)
+}
+
+/// Route-aware ladder: named custom profiles in config.toml may expose effort
+/// and Swarm even when provider-name heuristics know nothing about them.
+pub(crate) fn ladder_for_route(
+    provider: Option<&str>,
+    api_method: Option<&str>,
+    model: Option<&str>,
+) -> Vec<&'static str> {
     let model = model.map(str::trim).filter(|model| !model.is_empty());
     let Some(model) = model else {
         return FALLBACK_LADDER.to_vec();
@@ -32,7 +42,79 @@ pub(crate) fn ladder(provider: Option<&str>, model: Option<&str>) -> Vec<&'stati
         .map(str::trim)
         .filter(|provider| !provider.is_empty())
         .or(prefix);
+    if !cfg!(test) {
+        let providers = &jcode_base::config::config().providers;
+        if let Some(ladder) = named_provider_ladder(providers, provider, api_method, prefix, bare)
+        {
+            return ladder;
+        }
+    }
     jcode_provider_core::inferred_reasoning_efforts(provider, Some(bare))
+}
+
+/// Resolve a `[providers.<id>]` profile by route identity and mirror the
+/// runtime's exact effort-capability priority. `None` means the profile has no
+/// explicit capability answer and callers should fall back to model heuristics.
+fn named_provider_ladder(
+    providers: &std::collections::BTreeMap<String, jcode_base::config::NamedProviderConfig>,
+    provider: Option<&str>,
+    api_method: Option<&str>,
+    model_prefix: Option<&str>,
+    bare_model: &str,
+) -> Option<Vec<&'static str>> {
+    let strip = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        for prefix in ["openai-compatible:", "anthropic-compatible:"] {
+            if lower.starts_with(prefix) {
+                return value[prefix.len()..].to_string();
+            }
+        }
+        value.to_string()
+    };
+    let trimmed = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(api_method) = trimmed(api_method) {
+        candidates.push(strip(&api_method));
+    }
+    if let Some(provider) = trimmed(provider) {
+        candidates.push(strip(&provider));
+        candidates.push(provider);
+    }
+    if let Some(prefix) = trimmed(model_prefix) {
+        candidates.push(prefix);
+    }
+    let (profile_id, profile) = candidates.iter().find_map(|candidate| {
+        providers
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(candidate))
+    })?;
+    let model_id = bare_model
+        .split_once(':')
+        .filter(|(p, _)| p.eq_ignore_ascii_case(profile_id))
+        .map_or(bare_model, |(_, rest)| rest);
+    let model_reasoning = profile
+        .models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(model_id))
+        .and_then(|m| m.reasoning);
+    if model_reasoning == Some(false) {
+        return Some(Vec::new());
+    }
+    if profile.supports_reasoning_effort == Some(true) {
+        return Some(jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec());
+    }
+    if model_reasoning == Some(true) {
+        return Some(jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec());
+    }
+    if profile.supports_reasoning_effort == Some(false) {
+        return Some(Vec::new());
+    }
+    None
 }
 
 /// The next level in `direction` (positive = stronger), or `None` at either
@@ -290,6 +372,87 @@ mod tests {
             claude
         );
         assert!(ladder(Some("ollama"), Some("llama3")).is_empty());
+    }
+
+    #[test]
+    fn named_provider_config_exposes_swarm_effort_for_custom_models() {
+        use jcode_base::config::{NamedProviderConfig, NamedProviderModelConfig};
+        use std::collections::BTreeMap;
+
+        let profile = |supports: Option<bool>, model: Option<(&str, Option<bool>)>| {
+            let mut config = NamedProviderConfig::default();
+            config.supports_reasoning_effort = supports;
+            if let Some((id, reasoning)) = model {
+                config.models.push(NamedProviderModelConfig {
+                    id: id.to_string(),
+                    reasoning,
+                    ..Default::default()
+                });
+            }
+            config
+        };
+
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "magpie".to_string(),
+            profile(Some(true), Some(("auto/gemini-4-neon", None))),
+        );
+        assert_eq!(
+            named_provider_ladder(
+                &providers,
+                Some("magpie"),
+                Some("openai-compatible:magpie"),
+                None,
+                "auto/gemini-4-neon",
+            ),
+            Some(jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec())
+        );
+
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "magpie".to_string(),
+            profile(None, Some(("custom-model", Some(true)))),
+        );
+        assert_eq!(
+            named_provider_ladder(
+                &providers,
+                Some("magpie"),
+                Some("openai-compatible:magpie"),
+                None,
+                "custom-model",
+            ),
+            Some(jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec())
+        );
+
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "magpie".to_string(),
+            profile(Some(true), Some(("custom-model", Some(false)))),
+        );
+        assert_eq!(
+            named_provider_ladder(
+                &providers,
+                Some("magpie"),
+                Some("openai-compatible:magpie"),
+                None,
+                "custom-model",
+            ),
+            Some(Vec::<&'static str>::new()),
+            "per-model reasoning = false overrides profile support"
+        );
+
+        let mut providers = BTreeMap::new();
+        providers.insert("magpie".to_string(), profile(Some(false), None));
+        assert_eq!(
+            named_provider_ladder(
+                &providers,
+                Some("magpie"),
+                Some("openai-compatible:magpie"),
+                None,
+                "auto/gemini-4-neon",
+            ),
+            Some(Vec::<&'static str>::new())
+        );
     }
 
     #[test]

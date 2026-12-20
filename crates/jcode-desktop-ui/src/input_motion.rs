@@ -53,7 +53,7 @@ pub(super) fn pick_prompts<S: AsRef<str>>(personal: &[S], seed: usize) -> [&str;
         if step < personal.len() {
             personal[(seed + step) % personal.len()].as_ref()
         } else {
-            FALLBACK_PROMPTS[(seed + step) % FALLBACK_PROMPTS.len()]
+            crate::tr(FALLBACK_PROMPTS[(seed + step) % FALLBACK_PROMPTS.len()])
         }
     })
 }

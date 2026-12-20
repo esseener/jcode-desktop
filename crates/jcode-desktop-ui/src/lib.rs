@@ -63,10 +63,12 @@ pub(crate) use jcode_desktop_model::{
 // crates can depend on it without the whole UI.
 pub(crate) use jcode_desktop_ui_core::{
     animation_clock, config, image_cache, prompt_background, pulse_text, render_stats, scrollbar,
-    text_selection, theme, transition,
+    text_selection, theme, transition, wallpaper,
 };
 // Feature leaves with no Panel/Workspace involvement, in their own crates.
 pub use jcode_desktop_accounts_ui::login_input;
+// Zero-allocation translation helpers for UI view modules.
+pub(crate) use jcode_desktop_i18n::{tr, tr_owned, tr_str};
 #[cfg(target_os = "linux")]
 pub(crate) use jcode_desktop_voice::global_voice_input;
 pub(crate) use jcode_desktop_voice::{global_voice_overlay, global_voice_session};
@@ -104,9 +106,10 @@ use workspace::{
     ClosePanel, CycleTheme, CycleWidth, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusPrevious,
     FocusRight, FocusUp, ForkPanel, MaximizeWidth, MovePanelDown, MovePanelLeft, MovePanelRight,
     MovePanelToFirst, MovePanelToLast, MovePanelUp, NewHelpSession, NewPanel,
-    NewPanelInPinnedDirectory, NewTerminal, OpenFolder, OpenGmail, OpenOrchestration, OpenTodoist,
-    Quit, ToggleHints, ToggleOverview, ToggleShowcase, ToggleSidebar, WidthPreset1, WidthPreset2,
-    WidthPreset3, WidthPreset4, Workspace,
+    NewPanelInPinnedDirectory, NewTerminal, NextWallpaper, OpenFolder, OpenGmail,
+    OpenOrchestration, OpenTodoist, PrevWallpaper, Quit, ToggleHints, ToggleOverview,
+    ToggleShowcase, ToggleSidebar, ToggleWallpaper, WidthPreset1, WidthPreset2, WidthPreset3,
+    WidthPreset4, Workspace,
 };
 
 // GPUI appends bindings to an app-global vector. Opening another window must
@@ -234,6 +237,9 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("alt-9", workspace::ToggleOnboardingSimulator, None),
         KeyBinding::new("super-shift-s", ToggleShowcase, None),
         KeyBinding::new("super-shift-t", CycleTheme, None),
+        KeyBinding::new("alt-shift-w", ToggleWallpaper, None),
+        KeyBinding::new("alt-shift-left", PrevWallpaper, None),
+        KeyBinding::new("alt-shift-right", NextWallpaper, None),
         KeyBinding::new("alt-r", workspace::OpenResume, None),
         KeyBinding::new("ctrl-shift-e", ToggleSidebar, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
@@ -390,7 +396,11 @@ unsafe extern "C-unwind" fn activate(
             let changelog_enabled = jcode_desktop_api::LaunchMode::from_args(std::env::args_os())
                 != jcode_desktop_api::LaunchMode::SinglePanel
                 && (!fixture || std::env::var_os("JCODE_DESKTOP_SCREENSHOT_CHANGELOG").is_some());
-            if changelog_enabled && changelog::should_open(snapshot_len != 0) {
+            // Keep fresh desktop startups focused on a clean conversation instead
+            // of splitting half the screen with an English changelog. Users can
+            // open the changelog anytime from Settings or `/changelog`.
+            let automatic_notes = cfg!(test) || fixture;
+            if changelog_enabled && automatic_notes && changelog::should_open(snapshot_len != 0) {
                 if restored_workspace {
                     // Restoring from disk or a hot reload must never move the user. Offer the notes
                     // beside the restored layout instead of jumping to them.

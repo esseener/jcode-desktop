@@ -334,7 +334,7 @@ impl Panel {
                                 .text_color(theme.TEXT_DIM)
                                 .size(px(10.)),
                         )
-                        .child("Transcribed"),
+                        .child(crate::tr("Transcribed")),
                 )
             })
             .when(preview.is_some(), |card| {
@@ -362,9 +362,9 @@ impl Panel {
                             cx.notify();
                         }))
                         .child(if expanded {
-                            "Collapse prompt"
+                            crate::tr("Collapse prompt")
                         } else {
-                            "… Expand prompt"
+                            crate::tr("… Expand prompt")
                         }),
                 )
             })
@@ -408,7 +408,13 @@ impl Panel {
         let Item::User(text) = item else {
             return None;
         };
-        let background = Theme::global().panel_background(self.surface_focused);
+        let wallpaper_mode = crate::wallpaper::render_surface_mode()
+            == crate::wallpaper::WallpaperMode::Wallpaper;
+        let background = if wallpaper_mode {
+            Theme::global().HEADER_BG.opacity(0.76)
+        } else {
+            Theme::global().panel_background(self.surface_focused)
+        };
         let viewport_height = self.transcript_list.viewport_bounds().size.height;
         let max_height = if viewport_height > px(0.) {
             self.offscreen_prompt_clip
@@ -427,6 +433,7 @@ impl Panel {
             // Mask transcript ink behind the prompt. The separate fade below
             // starts fully opaque, avoiding a hard edge where a solid backdrop
             // meets a partially transparent shadow.
+            .when(wallpaper_mode, |overlay| overlay.rounded_lg())
             .bg(background)
             .max_h(max_height)
             .when(self.offscreen_prompt_clip.is_some(), |overlay| {
