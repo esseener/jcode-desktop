@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -372,6 +374,12 @@ struct ServeContext {
     dedupe: DedupeRing,
     context_tokens: HashMap<String, String>,
     typing_tickets: HashMap<String, String>,
+    /// 后台提示词任务是否正在执行；主循环据此抢占 `/stop` 并拒绝并发普通消息。
+    prompt_busy: Arc<AtomicBool>,
+    /// 后台任务当前会话 ID（主循环 `/stop` 短连接取消时读取）。
+    prompt_session: Arc<Mutex<Option<String>>>,
+    /// 后台任务完成时回传的新会话 ID，主循环排空后同步内存配置。
+    prompt_outcome_rx: Option<mpsc::Receiver<Option<String>>>,
 }
 
 impl ServeContext {
@@ -393,6 +401,7 @@ impl ServeContext {
         });
         runtime.working_dir = Some(working_dir.to_string_lossy().to_string());
         runtime.active_session_id = config.active_session_id.clone();
+        let prompt_session = Arc::new(Mutex::new(config.active_session_id.clone()));
         Self {
             dir,
             account,
@@ -404,11 +413,121 @@ impl ServeContext {
             dedupe: DedupeRing::new(DEDUPE_CAPACITY),
             context_tokens: HashMap::new(),
             typing_tickets: HashMap::new(),
+            prompt_busy: Arc::new(AtomicBool::new(false)),
+            prompt_session,
+            prompt_outcome_rx: None,
         }
     }
 
     fn working_dir_string(&self) -> String {
         self.working_dir.to_string_lossy().to_string()
+    }
+
+    fn set_prompt_session(&self, session_id: Option<&str>) {
+        if let Ok(mut guard) = self.prompt_session.lock() {
+            *guard = session_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string);
+        }
+    }
+
+    fn prompt_session_id(&self) -> Option<String> {
+        self.prompt_session
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    /// 非阻塞排空后台任务结果：同步会话 ID 并清除忙碌标记。通道断开（线程退出未回传）同样清除，避免主循环永久忙碌。
+    fn drain_prompt_outcome(&mut self) {
+        let Some(receiver) = self.prompt_outcome_rx.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(outcome) => {
+                self.prompt_busy.store(false, Ordering::SeqCst);
+                self.set_prompt_session(None);
+                self.config.active_session_id = outcome.clone();
+                self.runtime.active_session_id = outcome;
+                self.runtime.working_dir = Some(self.working_dir_string());
+                if let Err(error) = state::save_config(&self.dir, &self.config) {
+                    eprintln!("警告：保存配置失败：{error:#}");
+                }
+                if let Err(error) = state::save_runtime(&self.dir, &self.runtime) {
+                    eprintln!("警告：写入运行状态失败：{error:#}");
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.prompt_outcome_rx = Some(receiver);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.prompt_busy.store(false, Ordering::SeqCst);
+                self.set_prompt_session(self.config.active_session_id.as_deref());
+            }
+        }
+    }
+
+    /// 在独立后台线程执行一次提示词任务；主循环继续轮询，从而能抢占处理 `/stop`。
+    fn spawn_prompt_worker(
+        &mut self,
+        user_id: String,
+        context_token: String,
+        message: WeixinMessage,
+    ) {
+        self.drain_prompt_outcome();
+        self.prompt_busy.store(true, Ordering::SeqCst);
+        self.set_prompt_session(self.config.active_session_id.as_deref());
+        let prompt_busy = self.prompt_busy.clone();
+        let prompt_session = self.prompt_session.clone();
+        let dir = self.dir.clone();
+        let account = self.account.clone();
+        let config = self.config.clone();
+        let working_dir = self.working_dir.clone();
+        let ilink = self.ilink.clone();
+        let (sender, receiver) = mpsc::channel::<Option<String>>();
+        self.prompt_outcome_rx = Some(receiver);
+        thread::spawn(move || {
+            let mut worker = ServeContext::new(dir, account, config, working_dir, ilink);
+            worker.prompt_busy = prompt_busy;
+            worker.prompt_session = prompt_session;
+            if let Some(session_id) = worker.config.active_session_id.clone() {
+                worker.set_prompt_session(Some(&session_id));
+            }
+            worker.handle_prompt(&user_id, &context_token, &message);
+            let outcome = worker.config.active_session_id.clone();
+            worker.set_prompt_session(None);
+            let _ = sender.send(outcome);
+        });
+    }
+
+    /// 运行期间收到 `/stop`：用独立短连接 `JcodeConn` 取消当前会话，回复不等待后台任务收尾。
+    fn handle_stop_when_busy(&self, user_id: &str, context_token: &str) {
+        let session_id = self.prompt_session_id().or_else(|| {
+            self.config
+                .active_session_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+        });
+        let Some(session_id) = session_id else {
+            self.send_text(user_id, context_token, "当前没有活动会话。");
+            return;
+        };
+        let mut conn = JcodeConn::new();
+        let result = conn
+            .client()
+            .and_then(|client| {
+                client
+                    .cancel(&session_id)
+                    .map_err(|error| anyhow!("取消会话失败：{error}"))
+            });
+        match result {
+            Ok(()) => self.send_text(user_id, context_token, "已请求停止当前回复。"),
+            Err(error) => {
+                self.send_text(user_id, context_token, &format!("停止失败：{error:#}"))
+            }
+        }
     }
 
     fn set_status(&mut self, status: &str, last_error: Option<String>) {
@@ -443,8 +562,10 @@ impl ServeContext {
 
         let mut cursor = self.config.get_updates_buf.clone();
         let mut longpoll_ms: Option<u64> = None;
+        let mut backoff_step: u32 = 0;
 
         while !state::stop_requested(&self.dir) {
+            self.drain_prompt_outcome();
             match self.ilink.get_updates(&cursor, longpoll_ms) {
                 Ok(response) => {
                     if is_session_timeout(&response) {
@@ -457,9 +578,12 @@ impl ServeContext {
                     }
                     if let Some(error) = api_error(&response) {
                         eprintln!("getupdates 返回业务错误：{error}");
-                        thread::sleep(Duration::from_secs(2));
+                        let delay = get_updates_backoff_delay(backoff_step);
+                        backoff_step = backoff_step.saturating_add(1);
+                        thread::sleep(delay);
                         continue;
                     }
+                    backoff_step = 0;
                     if let Some(millis) = response.longpolling_timeout_ms {
                         if millis > 0 {
                             longpoll_ms = Some(millis);
@@ -467,6 +591,7 @@ impl ServeContext {
                     }
                     let next_cursor = response.get_updates_buf.filter(|buf| !buf.is_empty());
                     for message in response.msgs {
+                        self.drain_prompt_outcome();
                         self.handle_incoming(message);
                     }
                     if let Some(buf) = next_cursor {
@@ -481,7 +606,9 @@ impl ServeContext {
                 }
                 Err(error) => {
                     eprintln!("getupdates 请求失败：{error:#}");
-                    thread::sleep(Duration::from_secs(2));
+                    let delay = get_updates_backoff_delay(backoff_step);
+                    backoff_step = backoff_step.saturating_add(1);
+                    thread::sleep(delay);
                 }
             }
         }
@@ -525,13 +652,28 @@ impl ServeContext {
             .item_list
             .iter()
             .any(|item| matches!(item.item_type, ITEM_IMAGE | ITEM_FILE | ITEM_VIDEO));
-        if !has_media {
-            if let Some(command) = parse_command(&raw_text) {
-                self.handle_command(&from, &context_token, command);
-                return;
+        let command = if has_media {
+            None
+        } else {
+            parse_command(&raw_text)
+        };
+        // 后台任务运行期间主循环不阻塞：`/stop` 立即抢占取消，其余消息直接回忙碌提示。
+        self.drain_prompt_outcome();
+        if self.prompt_busy.load(Ordering::SeqCst) {
+            match command {
+                Some(Command::Stop) => self.handle_stop_when_busy(&from, &context_token),
+                _ => self.send_text(
+                    &from,
+                    &context_token,
+                    "当前任务正在执行中，请稍候或发送 /stop 中断后再试。",
+                ),
             }
+            return;
         }
-        self.handle_prompt(&from, &context_token, &message);
+        match command {
+            Some(command) => self.handle_command(&from, &context_token, command),
+            None => self.spawn_prompt_worker(from, context_token, message),
+        }
     }
 
     fn handle_command(&mut self, user_id: &str, context_token: &str, command: Command) {
@@ -648,11 +790,13 @@ impl ServeContext {
             self.send_text(user_id, context_token, "用法：/send <文件路径>");
             return;
         }
-        let path = resolve_work_path(&self.working_dir, arg);
-        if !path.is_file() {
-            self.send_text(user_id, context_token, &format!("文件不存在：{arg}"));
-            return;
-        }
+        let path = match resolve_and_validate_outbound_path(&self.working_dir, arg) {
+            Ok(path) => path,
+            Err(message) => {
+                self.send_text(user_id, context_token, &message);
+                return;
+            }
+        };
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -774,7 +918,26 @@ impl ServeContext {
         }
 
         self.send_typing(user_id, context_token, true);
+        // 长任务期间每约 4.5 秒续发 typing，直到任务结束关闭；刷新线程持有克隆的 ilink 与票据，
+        // 用 recv_timeout 等待停止信号，结束时可立即唤醒退出而不拖慢回复。
+        let (typing_stop_tx, typing_stop_rx) = mpsc::channel::<()>();
+        let typing_handle = self.typing_tickets.get(user_id).cloned().map(|ticket| {
+            let ilink = self.ilink.clone();
+            let user = user_id.to_string();
+            thread::spawn(move || loop {
+                match typing_stop_rx.recv_timeout(Duration::from_millis(4500)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let _ = ilink.send_typing(&user, &ticket, true);
+                    }
+                }
+            })
+        });
         let result = self.run_prompt(&prompt, images);
+        drop(typing_stop_tx);
+        if let Some(handle) = typing_handle {
+            let _ = handle.join();
+        }
         self.send_typing(user_id, context_token, false);
         let turn = match result {
             Ok(turn) => turn,
@@ -801,8 +964,7 @@ impl ServeContext {
         };
         let (clean_text, file_paths) = extract_send_file_markers(&reply);
         for raw_path in file_paths {
-            let path = resolve_work_path(&self.working_dir, &raw_path);
-            self.send_local_file(user_id, context_token, &path);
+            self.send_local_file(user_id, context_token, &raw_path);
         }
         let clean_text = clean_text.trim();
         if clean_text.is_empty() {
@@ -816,12 +978,20 @@ impl ServeContext {
         }
     }
 
-    fn send_local_file(&mut self, user_id: &str, context_token: &str, path: &Path) {
-        if !path.is_file() {
-            eprintln!("SEND_FILE 指向的文件不存在：{}", path.display());
-            return;
-        }
-        let bytes = match std::fs::read(path) {
+    fn send_local_file(&mut self, user_id: &str, context_token: &str, raw_path: &str) {
+        let path = match resolve_and_validate_outbound_path(&self.working_dir, raw_path) {
+            Ok(path) => path,
+            Err(message) => {
+                eprintln!("拒绝发送文件：{message}");
+                self.send_text(
+                    user_id,
+                    context_token,
+                    &format!("文件发送失败：{message}"),
+                );
+                return;
+            }
+        };
+        let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 eprintln!("读取待发送文件失败：{error:#}");
@@ -902,6 +1072,7 @@ impl ServeContext {
             Err(error) => return Err(anyhow!("创建 Jcode 会话失败：{error}")),
         };
         self.config.active_session_id = Some(session.session_id.clone());
+        self.set_prompt_session(Some(&session.session_id));
         state::save_config(&self.dir, &self.config)?;
         self.runtime.active_session_id = Some(session.session_id.clone());
         self.runtime.working_dir = Some(self.working_dir_string());
@@ -924,6 +1095,7 @@ impl ServeContext {
                 Some(id) => id,
                 None => self.create_new_session()?,
             };
+            self.set_prompt_session(Some(&session_id));
             let client = match self.conn.client() {
                 Ok(client) => client,
                 Err(error) => {
@@ -1239,6 +1411,97 @@ pub fn resolve_work_path(working_dir: &Path, raw: &str) -> PathBuf {
     }
 }
 
+/// 出站文件沙箱：解析并规范化路径后，要求其位于工作目录之内，拦截目录穿越、
+/// 符号链接逃逸、工作目录外绝对路径与敏感文件，并在读取前用 `metadata` 预检大小。
+/// 返回规范化绝对路径；任何拒绝都给出中文友好提示，绝不先整文件读入内存。
+pub fn resolve_and_validate_outbound_path(
+    working_dir: &Path,
+    raw: &str,
+) -> std::result::Result<PathBuf, String> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("文件路径为空，无法发送。".to_string());
+    }
+    let canonical_working_dir = std::fs::canonicalize(working_dir)
+        .map_err(|error| format!("无法访问工作目录 {}：{error}", working_dir.display()))?;
+    let resolved = resolve_work_path(working_dir, trimmed);
+    // canonicalize 会解析 `..` 与符号链接；目标不存在时在此直接拒绝，不做猜测拼接。
+    let canonical = std::fs::canonicalize(&resolved).map_err(|error| {
+        format!("文件不存在或无法访问：{trimmed}（{error}）")
+    })?;
+    if !canonical.starts_with(&canonical_working_dir) {
+        return Err(format!(
+            "拒绝发送工作目录之外的文件（疑似路径穿越）：{trimmed}。出站文件必须位于工作目录之内。"
+        ));
+    }
+    let metadata = std::fs::metadata(&canonical)
+        .map_err(|error| format!("无法读取文件信息：{trimmed}（{error}）"))?;
+    if !metadata.is_file() {
+        return Err(format!("目标不是文件，无法发送：{trimmed}"));
+    }
+    let relative = canonical
+        .strip_prefix(&canonical_working_dir)
+        .map_err(|_| "拒绝发送工作目录之外的文件（疑似路径穿越）。".to_string())?;
+    if is_sensitive_outbound_relative_path(relative) {
+        return Err(format!(
+            "拒绝发送敏感文件：{trimmed}。该文件疑似凭据或密钥，请改发其他文件。"
+        ));
+    }
+    let size = metadata.len();
+    if size > media::MAX_OUTBOUND_FILE_BYTES {
+        return Err(format!(
+            "文件过大，无法发送：{trimmed}（{} 字节，上限 {} 字节即约 {} MiB）。请压缩或拆分后再试。",
+            size,
+            media::MAX_OUTBOUND_FILE_BYTES,
+            media::MAX_OUTBOUND_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(canonical)
+}
+
+/// 敏感出站路径判定（不区分大小写检查相对路径的文件名与每一个路径段）。
+fn is_sensitive_outbound_relative_path(relative: &Path) -> bool {
+    let segments: Vec<String> = relative
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .map(|segment| segment.to_ascii_lowercase())
+        .collect();
+    if segments.is_empty() {
+        return true;
+    }
+    // `.git/config` 以及 `.git` 目录下的 hooks 等内部文件一律不外发。
+    if segments.iter().any(|segment| segment == ".git") {
+        return true;
+    }
+    segments.iter().any(|segment| {
+        segment == ".env"
+            || segment.starts_with(".env.")
+            || segment == "id_rsa"
+            || segment.starts_with("id_rsa.")
+            || segment == "id_ed25519"
+            || segment.starts_with("id_ed25519.")
+            || segment == "credentials.json"
+            || segment == ".jcode"
+            || segment == ".ssh"
+            || segment.contains("secret")
+            || segment.ends_with(".pem")
+            || segment.ends_with(".key")
+            || segment.ends_with(".p12")
+            || segment.ends_with(".pfx")
+    })
+}
+
+/// `get_updates` 拉取失败的指数退避：1s -> 2s -> 4s -> 8s -> 16s -> 封顶 30s，叠加毫秒抖动。
+pub fn get_updates_backoff_delay(step: u32) -> Duration {
+    let base_secs: u64 = if step >= 5 {
+        30
+    } else {
+        1u64 << step.min(4)
+    };
+    let jitter_ms = state::now_ms() % 200;
+    Duration::from_secs(base_secs) + Duration::from_millis(jitter_ms)
+}
+
 /// 按字符数切分文本：优先在换行处断开，超长行在字符边界硬切，保证 UTF-8 安全。
 pub fn split_chunks(text: &str, max_chars: usize) -> Vec<String> {
     let max_chars = max_chars.max(1);
@@ -1524,6 +1787,101 @@ mod tests {
             r"\\server\share"
         );
         assert_eq!(strip_verbatim_prefix(r"C:\work"), r"C:\work");
+    }
+
+    #[test]
+    fn outbound_path_allows_file_inside_working_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        std::fs::create_dir_all(work.join("out")).unwrap();
+        let file = work.join("out").join("hello.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let resolved = resolve_and_validate_outbound_path(&work, "out/hello.txt").unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&file).unwrap());
+    }
+
+    #[test]
+    fn outbound_path_blocks_directory_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(root.path().join("outside.txt"), b"secret").unwrap();
+        let error = resolve_and_validate_outbound_path(&work, "../outside.txt").unwrap_err();
+        assert!(error.contains("工作目录之外"), "{error}");
+    }
+
+    #[test]
+    fn outbound_path_blocks_absolute_path_outside_working_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let outside = other.join("data.txt");
+        std::fs::write(&outside, b"x").unwrap();
+        let raw = outside.to_string_lossy().to_string();
+        let error = resolve_and_validate_outbound_path(&work, &raw).unwrap_err();
+        assert!(error.contains("工作目录之外"), "{error}");
+    }
+
+    #[test]
+    fn outbound_path_blocks_sensitive_files() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        for name in [
+            ".env",
+            ".env.local",
+            "id_rsa",
+            "id_ed25519",
+            "foo.key",
+            "cert.pem",
+            "key.p12",
+            "key.pfx",
+            "credentials.json",
+            "my-secret.txt",
+        ] {
+            std::fs::write(work.join(name), b"x").unwrap();
+            let error = resolve_and_validate_outbound_path(&work, name).unwrap_err();
+            assert!(error.contains("敏感"), "{name} 应被拦截：{error}");
+        }
+        std::fs::create_dir_all(work.join(".jcode")).unwrap();
+        std::fs::write(work.join(".jcode").join("config.json"), b"x").unwrap();
+        assert!(resolve_and_validate_outbound_path(&work, ".jcode/config.json").is_err());
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        std::fs::write(work.join(".git").join("config"), b"x").unwrap();
+        assert!(resolve_and_validate_outbound_path(&work, ".git/config").is_err());
+    }
+
+    #[test]
+    fn outbound_path_rejects_oversized_file_by_metadata_precheck() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let big = work.join("big.bin");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(media::MAX_OUTBOUND_FILE_BYTES + 1)
+            .unwrap();
+        let error = resolve_and_validate_outbound_path(&work, "big.bin").unwrap_err();
+        assert!(error.contains("过大"), "{error}");
+    }
+
+    #[test]
+    fn outbound_path_missing_file_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let error = resolve_and_validate_outbound_path(root.path(), "nope.txt").unwrap_err();
+        assert!(error.contains("文件不存在"), "{error}");
+    }
+
+    #[test]
+    fn get_updates_backoff_grows_and_caps_at_thirty_seconds() {
+        let expected = [1u64, 2, 4, 8, 16, 30, 30];
+        for (step, base_secs) in expected.iter().enumerate() {
+            let delay = get_updates_backoff_delay(step as u32);
+            assert!(delay.as_secs() >= *base_secs, "step={step} delay={delay:?}");
+            assert!(delay.as_secs() <= *base_secs + 1, "step={step} delay={delay:?}");
+        }
     }
 
     #[test]

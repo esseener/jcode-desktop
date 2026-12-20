@@ -9,6 +9,13 @@ pub struct ResponseStats {
     pub cache_read_tokens: Option<u64>,
     pub cache_creation_tokens: Option<u64>,
     pub tool_calls: Option<u64>,
+    /// USD cost frozen at turn completion under the then-current
+    /// `(provider, model, auth_method)` route. `None` until priced (live
+    /// turns are stamped by `Panel::accumulate_turn_api_cost`; restored
+    /// history is stamped once by `rebuild_cached_api_cost`). Serde-
+    /// defaulted so snapshots persisted before this field still load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 impl From<jcode_sdk::ResponseStats> for ResponseStats {
@@ -20,6 +27,7 @@ impl From<jcode_sdk::ResponseStats> for ResponseStats {
             cache_read_tokens: stats.cache_read_tokens,
             cache_creation_tokens: stats.cache_creation_tokens,
             tool_calls: None,
+            cost_usd: None,
         }
     }
 }
@@ -32,6 +40,7 @@ pub(super) fn fixture() -> ResponseStats {
         cache_read_tokens: Some(18_200),
         cache_creation_tokens: None,
         tool_calls: Some(5),
+        cost_usd: None,
     }
 }
 

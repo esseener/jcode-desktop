@@ -227,7 +227,60 @@ pub fn clear_stop_flag(dir: &Path) -> Result<()> {
     }
 }
 
+/// 解析 `tasklist /FO CSV` 输出并核验进程映像名：仅当某行第一列映像名（忽略大小写）包含
+/// `jcode-weixin-bridge` 且第二列 PID 与目标一致时才返回 `true`，防止 PID 被无关进程复用时误杀。
+pub fn tasklist_csv_matches_bridge(csv: &str, pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let expected_pid = pid.to_string();
+    for line in csv.lines() {
+        let fields = parse_csv_fields(line);
+        if fields.len() >= 2
+            && fields[1].trim() == expected_pid
+            && fields[0]
+                .trim()
+                .to_ascii_lowercase()
+                .contains("jcode-weixin-bridge")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 极简 CSV 字段解析：处理双引号包裹与双引号转义，足够解析 tasklist 的 CSV 输出。
+fn parse_csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    fields.push(current);
+    fields
+}
+
 /// 在不使用 unsafe 平台 API 的前提下检测进程是否存活。
+/// Windows 上还必须验明映像名是微信桥接进程，PID 被复用给无关进程时视为不存活。
 #[cfg(windows)]
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -240,7 +293,7 @@ pub fn pid_alive(pid: u32) -> bool {
     match output {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            stdout.contains(&format!("\"{pid}\""))
+            tasklist_csv_matches_bridge(&stdout, pid)
         }
         Err(_) => false,
     }
@@ -263,6 +316,10 @@ pub fn pid_alive(pid: u32) -> bool {
 #[cfg(windows)]
 fn terminate_pid(pid: u32) {
     if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    // 终止前再次核验映像名是微信桥接进程；PID 已被无关进程复用时绝不误杀。
+    if !pid_alive(pid) {
         return;
     }
     let pid_arg = pid.to_string();
@@ -397,5 +454,31 @@ mod tests {
         fs::write(config_path(dir), b"{not json").unwrap();
         let config = load_config(dir);
         assert!(config.allow_from.is_empty());
+    }
+
+    #[test]
+    fn tasklist_csv_matches_bridge_accepts_bridge_process() {
+        let csv = "\"jcode-weixin-bridge.exe\",\"4321\",\"Console\",\"1\",\"8,000 K\"\r\n";
+        assert!(tasklist_csv_matches_bridge(csv, 4321));
+        let upper = "\"JCODE-WEIXIN-BRIDGE.EXE\",\"4321\",\"Console\",\"1\",\"8,000 K\"\n";
+        assert!(tasklist_csv_matches_bridge(upper, 4321));
+    }
+
+    #[test]
+    fn tasklist_csv_matches_bridge_rejects_unrelated_and_mismatched() {
+        let notepad = "\"notepad.exe\",\"4321\",\"Console\",\"1\",\"8,000 K\"\n";
+        assert!(!tasklist_csv_matches_bridge(notepad, 4321));
+        let other_pid = "\"jcode-weixin-bridge.exe\",\"9999\",\"Console\",\"1\",\"8,000 K\"\n";
+        assert!(!tasklist_csv_matches_bridge(other_pid, 4321));
+        assert!(!tasklist_csv_matches_bridge(notepad, 0));
+        assert!(!tasklist_csv_matches_bridge("", 4321));
+    }
+
+    #[test]
+    fn tasklist_csv_matches_bridge_rejects_chinese_error_lines() {
+        let info = "信息: 没有运行与指定条件匹配的任务。\n";
+        assert!(!tasklist_csv_matches_bridge(info, 4321));
+        let error_line = "错误: 没有找到进程 \"4321\"\n";
+        assert!(!tasklist_csv_matches_bridge(error_line, 4321));
     }
 }

@@ -126,6 +126,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.gpui_macos]
 opt-level = 2
+[profile.dev.package.gpui_windows]
+opt-level = 2
 [profile.dev.package.gpui_apple]
 opt-level = 2
 [profile.dev.package.gpui_wgpu]
@@ -234,6 +236,8 @@ opt-level = 2
 # and dev builds are unaffected.
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1
 
 [lints]
 workspace = true

@@ -1046,6 +1046,14 @@ impl PromptInput {
     }
 
     fn submit_prompt(&mut self, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // IME composition in progress (e.g. Chinese Pinyin candidates):
+        // Enter selects a candidate, it must never submit the raw
+        // marked fragment. Drop the marked state and swallow this one.
+        if self.marked_range.is_some() {
+            self.unmark_text(window, cx);
+            cx.notify();
+            return;
+        }
         if !self.submission_enabled {
             return;
         }
@@ -3161,6 +3169,52 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_during_ime_composition_does_not_submit_marked_text(cx: &mut TestAppContext) {
+        let submitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = submitted.clone();
+        cx.update(|cx| bind_keys(cx));
+        let window = cx.update(|cx| {
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| {
+                    PromptInput::new(cx, "test", move |text, _, _, _| {
+                        seen.lock().unwrap().push(text)
+                    })
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |input, window, cx| {
+                window.focus(&input.focus_handle, cx)
+            })
+            .unwrap();
+
+        // Simulate an in-progress Pinyin composition: "ni hao" is still
+        // marked text, not committed input. Submitting now (the Enter
+        // that picks a candidate) must not send the raw fragment.
+        window
+            .update(cx, |input, window, cx| {
+                let caret = "ni hao".encode_utf16().count();
+                input.replace_and_mark_text_in_range(
+                    None,
+                    "ni hao",
+                    Some(caret..caret),
+                    window,
+                    cx,
+                );
+                assert!(input.marked_range.is_some());
+                input.submit_prompt(false, window, cx);
+                assert!(submitted.lock().unwrap().is_empty());
+                assert!(input.marked_range.is_none());
+                assert_eq!(input.content.as_ref(), "ni hao");
+            })
+            .unwrap();
+        // Once the composition is gone, Enter submits the committed text.
+        cx.simulate_keystrokes(*window, "enter");
+        assert_eq!(&*submitted.lock().unwrap(), &["ni hao"]);
     }
 
     #[gpui::test]

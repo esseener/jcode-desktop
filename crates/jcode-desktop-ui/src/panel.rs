@@ -538,6 +538,14 @@ pub struct Panel {
     pending_save_requests: usize,
     /// Latest provider-reported prompt occupancy, with cache accounting normalized.
     context_tokens: Option<u64>,
+    /// Daemon-reported context window for the serving model, when a
+    /// runtime reports one; cleared whenever the model identity changes.
+    context_window: Option<u64>,
+    /// Frozen per-turn API spend cache (see `panel_usage`): accumulated
+    /// at turn completion, rebuilt on history load, reset on clear.
+    cached_api_cost_usd: f64,
+    cached_api_cost_turns: usize,
+    cached_api_cost_valid: bool,
     response_stats: response_stats::Tracker,
     pub items: Transcript,
     /// Streaming assistant text accumulates here until the turn ends.
@@ -1041,6 +1049,10 @@ impl Panel {
             swarm_root_effort: "xhigh".into(),
             pending_save_requests: 0,
             context_tokens: usage_fixture.then_some(100_000),
+            context_window: None,
+            cached_api_cost_usd: 0.,
+            cached_api_cost_turns: 0,
+            cached_api_cost_valid: false,
             response_stats: response_stats::Tracker::default(),
             items: demo_items(fixture.as_deref()).into(),
             streaming_text: if streaming_fixture {
@@ -2300,6 +2312,7 @@ impl Panel {
                     self.image_pane_selected = None;
                     self.items.clear();
                     self.response_stats = response_stats::Tracker::default();
+                    self.reset_cached_api_cost();
                     self.streaming_text.clear();
                     self.streaming_reasoning.clear();
                 }
@@ -2914,6 +2927,7 @@ impl Panel {
         }
         let mut items = Self::history_items(messages, images);
         if self.adopt_authoritative_over_provisional(&items) {
+            self.rebuild_cached_api_cost();
             self.send_queued_prompts(cx);
             cx.notify();
             return;
@@ -2938,6 +2952,7 @@ impl Panel {
         items.append(&mut existing);
         self.image_pane_selected = None;
         *self.items = items;
+        self.rebuild_cached_api_cost();
         if self.pending_history_scroll.is_none() && self.stick_to_bottom {
             self.transcript_list.scroll_to_end();
         }
@@ -3191,6 +3206,7 @@ impl Panel {
             ApiEvent::TurnDone { .. } => {
                 self.reconcile_reconnect_response();
                 self.finish_response();
+                self.rebuild_cached_api_cost();
             }
             ApiEvent::TurnStopped {
                 reason,
@@ -3228,6 +3244,7 @@ impl Panel {
                 if matches!(status.as_str(), "idle" | "cancelled" | "canceled") {
                     self.reconcile_reconnect_response();
                     self.finish_response();
+                    self.rebuild_cached_api_cost();
                 }
             }
             ApiEvent::ConnectionPhase { phase, .. } => {
@@ -3252,6 +3269,7 @@ impl Panel {
                 // current model and must not wipe a still-correct label.
                 if model.is_some() && *model != self.model {
                     self.model = model.clone();
+                    self.context_window = None;
                     self.auth_method = None;
                     self.account_label = None;
                     self.input.update(cx, |input, cx| {
@@ -3284,6 +3302,9 @@ impl Panel {
                 }
                 self.identity_effort(reasoning_effort.clone());
                 if model.is_some() {
+                    if self.model.as_ref() != model.as_ref() {
+                        self.context_window = None;
+                    }
                     self.model = model.clone();
                 }
                 self.account_label = account_label.clone();
@@ -3344,7 +3365,8 @@ impl Panel {
         self.transcript_measurements.dirty = true;
         self.flush_reasoning();
         self.flush_streaming();
-        if let Some(stats) = self.response_stats.finish() {
+        if let Some(mut stats) = self.response_stats.finish() {
+            self.accumulate_turn_api_cost(&mut stats);
             self.items.push(Item::ResponseStats(stats));
         }
         self.status = "idle".into();

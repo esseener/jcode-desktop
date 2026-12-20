@@ -271,7 +271,23 @@ fn format_cost(usd: f64) -> String {
 /// subscription routes that show quota limits instead.
 fn metered_source_key(provider: Option<&str>, auth: Option<&str>) -> Option<String> {
     let provider = provider?.trim().to_ascii_lowercase();
-    let api_key = auth == Some("api key");
+    if provider.is_empty() {
+        return None;
+    }
+    let auth_text = auth
+        .map(|auth| auth.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    // Subscription routes never fabricate a USD bill, whatever the
+    // provider label says: OAuth, ChatGPT, and named subscription
+    // credentials all bill against quota instead.
+    if auth_text.contains("oauth")
+        || auth_text.contains("chatgpt")
+        || auth_text.contains("subscription")
+    {
+        return None;
+    }
+    let api_key =
+        auth_text == "api key" || auth_text.contains("api-key") || auth_text.contains("api_key");
     Some(match provider.as_str() {
         "anthropic" | "claude" if api_key => "claude:api-key".into(),
         "anthropic-api" | "claude-api" => "claude:api-key".into(),
@@ -282,7 +298,24 @@ fn metered_source_key(provider: Option<&str>, auth: Option<&str>) -> Option<Stri
         "openrouter" | "bedrock" | "azure" | "azure-openai" => provider,
         other => {
             let id = other.strip_prefix("openai-compatible:").unwrap_or(other);
-            if !api_key && !other.starts_with("openai-compatible:") {
+            // Named OpenAI-compatible relays report the bare profile id as
+            // the provider (`magpie`) with the route id as the credential
+            // (`openai-compatible:magpie`), or a custom API credential.
+            // Any such non-subscription credential (subscription tokens
+            // already returned above) is a per-token route; a missing
+            // credential is not evidence of one (`copilot` + `None`).
+            let compatible = other.starts_with("openai-compatible:")
+                || auth_text.contains("openai-compatible");
+            let custom_credential = !auth_text.is_empty()
+                && (api_key
+                    || auth_text.contains("api")
+                    || auth_text.contains("compatible")
+                    || auth_text.contains("key")
+                    || auth_text.contains("token")
+                    || auth_text.contains("bearer")
+                    || auth_text == id
+                    || auth_text.strip_prefix("openai-compatible:") == Some(id));
+            if !api_key && !compatible && !custom_credential {
                 return None;
             }
             if jcode_base::model_pricing::models_dev_provider_id(id).is_some() {
@@ -292,6 +325,23 @@ fn metered_source_key(provider: Option<&str>, auth: Option<&str>) -> Option<Stri
             }
         }
     })
+}
+
+/// Price one stats row under an explicit route, or `None` when the route
+/// is a subscription or the model has no list price.
+fn stats_api_cost_usd(
+    source: Option<&str>,
+    model: Option<&str>,
+    stats: &response_stats::ResponseStats,
+) -> Option<f64> {
+    jcode_base::provider::pricing::metered_usage_cost_usd(
+        source?,
+        model?,
+        stats.input_tokens.unwrap_or(0),
+        stats.output_tokens.unwrap_or(0),
+        stats.cache_read_tokens.unwrap_or(0),
+        stats.cache_creation_tokens.unwrap_or(0),
+    )
 }
 
 /// Never substitute another credential's limits (e.g. ChatGPT for an API key).
@@ -324,13 +374,87 @@ fn active_limits<'a>(
 }
 
 impl Panel {
-    /// Estimated session spend on a per-token route, summed from completed
-    /// response stats (live and restored). `None` on subscription routes or
-    /// when the model cannot be priced.
+    /// Rebuild the O(1) session-cost cache from item rows (history
+    /// replay/restore). Rows without a frozen cost are priced once under
+    /// the current route and stamped, so later model switches never
+    /// reprice them.
+    pub(super) fn rebuild_cached_api_cost(&mut self) {
+        let source = metered_source_key(self.provider.as_deref(), self.auth_method.as_deref());
+        let model = self.model.clone();
+        let mut total = 0.;
+        let mut turns = 0;
+        for item in self.items.iter_mut() {
+            let Item::ResponseStats(stats) = item else {
+                continue;
+            };
+            if stats.cost_usd.is_none() {
+                stats.cost_usd =
+                    stats_api_cost_usd(source.as_deref(), model.as_deref(), stats);
+            }
+            if let Some(cost) = stats.cost_usd {
+                total += cost;
+                turns += 1;
+            }
+        }
+        self.cached_api_cost_usd = total;
+        self.cached_api_cost_turns = turns;
+        self.cached_api_cost_valid = true;
+    }
+
+    /// Freeze one just-finished turn's cost under the route serving it
+    /// right now and fold it into the cache. Callers pass the stats
+    /// before pushing the footer item.
+    pub(super) fn accumulate_turn_api_cost(
+        &mut self,
+        stats: &mut response_stats::ResponseStats,
+    ) {
+        if !self.cached_api_cost_valid {
+            self.rebuild_cached_api_cost();
+        }
+        if stats.cost_usd.is_none() {
+            let source =
+                metered_source_key(self.provider.as_deref(), self.auth_method.as_deref());
+            let model = self.model.clone();
+            stats.cost_usd = stats_api_cost_usd(source.as_deref(), model.as_deref(), stats);
+        }
+        if let Some(cost) = stats.cost_usd {
+            self.cached_api_cost_usd += cost;
+            self.cached_api_cost_turns += 1;
+        }
+        self.cached_api_cost_valid = true;
+    }
+
+    /// Drop all frozen spend (cleared conversation view).
+    pub(super) fn reset_cached_api_cost(&mut self) {
+        self.cached_api_cost_usd = 0.;
+        self.cached_api_cost_turns = 0;
+        self.cached_api_cost_valid = true;
+    }
+
+    /// Estimated session spend on per-token routes. Frozen per-turn costs
+    /// accumulated into the cache at turn completion, so this is an O(1)
+    /// read and a mid-session model switch never reprices earlier turns.
+    /// `None` on subscription routes or when the model cannot be priced.
     pub(super) fn session_api_cost(&self) -> Option<(f64, usize)> {
-        let source = metered_source_key(self.provider.as_deref(), self.auth_method.as_deref())?;
+        if self.cached_api_cost_valid {
+            if self.cached_api_cost_turns > 0 {
+                return Some((self.cached_api_cost_usd, self.cached_api_cost_turns));
+            }
+            // No priced turns frozen yet: keep the honest $0.00-vs-quota
+            // split with an O(1) pricing probe (no item walk).
+            let source =
+                metered_source_key(self.provider.as_deref(), self.auth_method.as_deref())?;
+            let model = self.model.as_deref()?;
+            jcode_base::provider::pricing::metered_usage_cost_usd(&source, model, 0, 0, 0, 0)?;
+            return Some((self.cached_api_cost_usd, self.cached_api_cost_turns));
+        }
+        // Cache not built yet (restored/external transcript replacement):
+        // one pricing pass over frozen row costs, falling back to the
+        // current route for rows history never priced. Paths that own
+        // `&mut self` rebuild the cache at replacement time instead.
+        let source =
+            metered_source_key(self.provider.as_deref(), self.auth_method.as_deref())?;
         let model = self.model.as_deref()?;
-        // Probe once so unpriced routes fall back to limits, not "$0.00".
         jcode_base::provider::pricing::metered_usage_cost_usd(&source, model, 0, 0, 0, 0)?;
         let mut total = 0.;
         let mut turns = 0;
@@ -338,14 +462,12 @@ impl Panel {
             let Item::ResponseStats(stats) = item else {
                 continue;
             };
-            let cost = jcode_base::provider::pricing::metered_usage_cost_usd(
-                &source,
-                model,
-                stats.input_tokens.unwrap_or(0),
-                stats.output_tokens.unwrap_or(0),
-                stats.cache_read_tokens.unwrap_or(0),
-                stats.cache_creation_tokens.unwrap_or(0),
-            )?;
+            let Some(cost) = stats
+                .cost_usd
+                .or_else(|| stats_api_cost_usd(Some(&source), Some(model), stats))
+            else {
+                continue;
+            };
             total += cost;
             turns += 1;
         }
@@ -359,7 +481,9 @@ impl Panel {
             return None;
         }
         let theme = Theme::global();
-        let window = self.model.as_deref().and_then(context_window_for_model);
+        let window = self
+            .context_window
+            .or_else(|| self.model.as_deref().and_then(context_window_for_model));
         let used = self.context_tokens;
         let percent = used
             .zip(window)
@@ -666,6 +790,10 @@ mod tests {
                     ..Default::default()
                 })];
                 assert_eq!(panel.session_api_cost(), Some((4.5, 1)));
+                // Rebuilding stamps the frozen row cost; reads stay O(1).
+                panel.rebuild_cached_api_cost();
+                assert!(panel.cached_api_cost_valid);
+                assert_eq!(panel.session_api_cost(), Some((4.5, 1)));
                 cx.notify();
             });
         });
@@ -759,6 +887,111 @@ mod tests {
         assert_eq!(metered_source_key(Some("openai"), Some("oauth")), None);
         assert_eq!(metered_source_key(Some("copilot"), None), None);
         assert_eq!(metered_source_key(None, Some("api key")), None);
+        // Named OpenAI-compatible relays: bare profile id as provider,
+        // route id or a custom API credential as auth.
+        assert_eq!(
+            metered_source_key(Some("magpie"), Some("openai-compatible:magpie")).as_deref(),
+            Some("openai-compatible:magpie")
+        );
+        assert_eq!(
+            metered_source_key(Some("magpie"), Some("api key")).as_deref(),
+            Some("openai-compatible:magpie")
+        );
+        assert_eq!(
+            metered_source_key(Some("magpie"), Some("custom-api-token")).as_deref(),
+            Some("openai-compatible:magpie")
+        );
+        assert_eq!(
+            metered_source_key(Some("openai-compatible:magpie"), None).as_deref(),
+            Some("openai-compatible:magpie")
+        );
+        // Subscription credentials stay quota-only, never a USD bill.
+        assert_eq!(metered_source_key(Some("magpie"), Some("oauth")), None);
+        assert_eq!(metered_source_key(Some("openai"), Some("chatgpt")), None);
+        assert_eq!(
+            metered_source_key(Some("anthropic"), Some("claude subscription")),
+            None
+        );
+        assert_eq!(metered_source_key(Some("magpie"), None), None);
+    }
+
+    #[gpui::test]
+    fn frozen_turn_cost_survives_model_switch_and_cache_resets_on_clear(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (workspace, vcx) = cx.add_window_view(|_, cx| {
+            let mut workspace =
+                crate::workspace::Workspace::for_test(crate::learning::Coach::new(), cx);
+            workspace.push_test_panel("cost-freeze", cx);
+            workspace
+        });
+        let panel = workspace.read_with(vcx, |w, _| w.test_panel(0).unwrap());
+        panel.update(vcx, |panel, cx| {
+            panel.items.clear();
+            panel.provider = Some("anthropic".into());
+            panel.auth_method = Some("api key".into());
+            panel.model = Some("claude-sonnet-4-5".into());
+            let mut stats = response_stats::ResponseStats {
+                input_tokens: Some(1_000_000),
+                output_tokens: Some(100_000),
+                ..Default::default()
+            };
+            panel.accumulate_turn_api_cost(&mut stats);
+            assert_eq!(stats.cost_usd, Some(4.5));
+            panel.items.push(Item::ResponseStats(stats));
+            assert!(panel.cached_api_cost_valid);
+            assert_eq!(panel.session_api_cost(), Some((4.5, 1)));
+            // A mid-session switch (even to a subscription route) must
+            // never reprice the frozen turn with the new model.
+            panel.provider = Some("openai".into());
+            panel.auth_method = Some("oauth".into());
+            panel.model = Some("gpt-5.6-sol".into());
+            assert_eq!(panel.session_api_cost(), Some((4.5, 1)));
+            panel.rebuild_cached_api_cost();
+            assert_eq!(panel.session_api_cost(), Some((4.5, 1)));
+            assert_eq!(panel.cached_api_cost_turns, 1);
+            assert_eq!(panel.cached_api_cost_usd, 4.5);
+            // Clearing the conversation drops the frozen spend; the
+            // subscription route then reports no USD cost at all.
+            panel.items.clear();
+            panel.reset_cached_api_cost();
+            assert_eq!(panel.cached_api_cost_turns, 0);
+            assert_eq!(panel.session_api_cost(), None);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn context_meter_prefers_daemon_reported_context_window(cx: &mut gpui::TestAppContext) {
+        let (workspace, vcx) = cx.add_window_view(|_, cx| {
+            let mut workspace =
+                crate::workspace::Workspace::for_test(crate::learning::Coach::new(), cx);
+            workspace.push_test_panel("context-window", cx);
+            workspace
+        });
+        let panel = workspace.read_with(vcx, |w, _| w.test_panel(0).unwrap());
+        panel.update(vcx, |panel, cx| {
+            panel.provider = Some("magpie".into());
+            panel.auth_method = Some("openai-compatible:magpie".into());
+            // Unknown to the static table: only a daemon-reported window
+            // can produce a percentage label.
+            panel.model = Some("mystery-relay-model".into());
+            panel.context_tokens = Some(500_000);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let unlabelled = vcx.debug_bounds("panel-context-meter").unwrap();
+        panel.update(vcx, |panel, cx| {
+            panel.context_window = Some(1_000_000);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let labelled = vcx.debug_bounds("panel-context-meter").unwrap();
+        assert!(
+            labelled.size.width > unlabelled.size.width,
+            "daemon context_window must add the percentage label: {unlabelled:?} -> {labelled:?}"
+        );
     }
 
     #[test]

@@ -26,6 +26,8 @@ use std::time::Duration;
 pub const MAX_MEDIA_BYTES: usize = 16 * 1024 * 1024;
 /// 媒体绝对上限（64 MiB）。
 pub const HARD_CAP_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+/// 出站文件大小上限（64 MiB）；bridge 的路径沙箱在读取前以 `metadata` 预检此值，`upload_outbound` 复用同一上限。
+pub const MAX_OUTBOUND_FILE_BYTES: u64 = HARD_CAP_MEDIA_BYTES as u64;
 /// 入站文件统一落盘到工作目录下的隐藏子目录。
 pub const INBOUND_DIR_NAME: &str = ".jcode-weixin-inbound";
 
@@ -319,8 +321,8 @@ fn upload_outbound(
     media_type: u32,
     file_name: &str,
 ) -> Result<()> {
-    if bytes.len() > HARD_CAP_MEDIA_BYTES {
-        bail!("文件超过大小上限（{HARD_CAP_MEDIA_BYTES} 字节）");
+    if bytes.len() as u64 > MAX_OUTBOUND_FILE_BYTES {
+        bail!("文件超过大小上限（{MAX_OUTBOUND_FILE_BYTES} 字节）");
     }
     let raw_size = bytes.len();
     let digest = Md5::digest(bytes);

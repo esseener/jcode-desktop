@@ -149,13 +149,13 @@ if ($ReuseEngineZip) {
     }
     if (-not (Get-Command 'cargo' -ErrorAction SilentlyContinue)) { throw '未找到 cargo，请先安装 Rust 工具链' }
     $engineManifest = Join-Path $JcodeRepo 'Cargo.toml'
-    Write-Host "[2/5] 编译 jcode CLI (release, $Target)..."
-    & cargo build --manifest-path $engineManifest --release --target $Target --bin jcode
+    Write-Host "[2/5] 编译 jcode CLI (release-lto, $Target)..."
+    & cargo build --manifest-path $engineManifest --profile release-lto --target $Target --bin jcode
     if ($LASTEXITCODE -ne 0) { throw "jcode 编译失败（退出码 $LASTEXITCODE）" }
-    Write-Host "[2/5] 编译 jcode-harness-api-bridge (release, $Target)..."
-    & cargo build --manifest-path $engineManifest --release --target $Target --package jcode-harness-api-server --bin jcode-harness-api-bridge
+    Write-Host "[2/5] 编译 jcode-harness-api-bridge (release-lto, $Target)..."
+    & cargo build --manifest-path $engineManifest --profile release-lto --target $Target --package jcode-harness-api-server --bin jcode-harness-api-bridge
     if ($LASTEXITCODE -ne 0) { throw "jcode-harness-api-bridge 编译失败（退出码 $LASTEXITCODE）" }
-    $engineOut = Join-Path $JcodeRepo "target/$Target/release"
+    $engineOut = Join-Path $JcodeRepo "target/$Target/release-lto"
     foreach ($engineFile in @('jcode.exe', 'jcode-harness-api-bridge.exe')) {
         $sourcePath = Join-Path $engineOut $engineFile
         if (-not (Test-Path -LiteralPath $sourcePath)) { throw "未找到引擎产物：$sourcePath" }
