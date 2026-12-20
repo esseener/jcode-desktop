@@ -1,0 +1,226 @@
+name: CN Windows Release
+
+# 中文轻量发行版 Windows 自动发版：
+#   - 推送 desktop-v* 标签自动触发；
+#   - 也可在 Actions 页面手动 workflow_dispatch（可指定 version / jcode_ref）。
+# 产物：绿色 zip、SHA256SUMS-windows、latest.json、中文安装向导 -cn-setup.exe。
+# 发布后同步更新 desktop-latest Release 的 latest.json，供内置 jcode-desktop-updater 原地更新。
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发行版本号（如 0.8.2，不含 desktop-v 前缀；留空则从标签或 Cargo.toml 读取）'
+        required: false
+        default: ''
+      jcode_ref:
+        description: 'jcode 引擎仓库 ref（默认 cn-main，含零遥测补丁；可指定分支/标签/提交）'
+        required: false
+        default: 'cn-main'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cn-windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_RUSTC_WRAPPER: ''
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout jcode-desktop
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ inputs.version }}"
+          if (-not $version -and "${{ github.ref_type }}" -eq 'tag') {
+            $version = "${{ github.ref_name }}" -replace '^desktop-v', ''
+          }
+          if (-not $version) {
+            $text = Get-Content Cargo.toml -Raw -Encoding UTF8
+            $match = [regex]::Match($text, '(?m)^\s*version\s*=\s*"([^"]+)"')
+            if ($match.Success) { $version = $match.Groups[1].Value }
+          }
+          $version = $version -replace '^desktop-v', '' -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
+            throw "无效的版本号：$version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Release version: $version"
+
+      - name: Checkout jcode engine (esseener/jcode, requested ref)
+        id: engine_esseener_ref
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: esseener/jcode
+          ref: ${{ inputs.jcode_ref || 'cn-main' }}
+          path: jcode
+
+      - name: Clean partial engine checkout (esseener/jcode, requested ref)
+        if: steps.engine_esseener_ref.outcome == 'failure'
+        shell: pwsh
+        run: Remove-Item -Recurse -Force jcode -ErrorAction SilentlyContinue
+
+      - name: Checkout jcode engine (esseener/jcode, fallback master)
+        id: engine_esseener_master
+        if: steps.engine_esseener_ref.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: esseener/jcode
+          ref: master
+          path: jcode
+
+      - name: Clean partial engine checkout (esseener/jcode, fallback master)
+        if: steps.engine_esseener_ref.outcome == 'failure' && steps.engine_esseener_master.outcome == 'failure'
+        shell: pwsh
+        run: Remove-Item -Recurse -Force jcode -ErrorAction SilentlyContinue
+
+      - name: Checkout jcode engine (fallback upstream 1jehuang/jcode, requested ref)
+        id: engine_upstream_ref
+        if: steps.engine_esseener_ref.outcome == 'failure' && steps.engine_esseener_master.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: 1jehuang/jcode
+          ref: ${{ inputs.jcode_ref || 'cn-main' }}
+          path: jcode
+
+      - name: Clean partial engine checkout (1jehuang/jcode, requested ref)
+        if: steps.engine_esseener_ref.outcome == 'failure' && steps.engine_esseener_master.outcome == 'failure' && steps.engine_upstream_ref.outcome == 'failure'
+        shell: pwsh
+        run: Remove-Item -Recurse -Force jcode -ErrorAction SilentlyContinue
+
+      - name: Checkout jcode engine (fallback upstream 1jehuang/jcode, master)
+        if: steps.engine_esseener_ref.outcome == 'failure' && steps.engine_esseener_master.outcome == 'failure' && steps.engine_upstream_ref.outcome == 'failure'
+        uses: actions/checkout@v4
+        with:
+          repository: 1jehuang/jcode
+          ref: master
+          path: jcode
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ./ -> target
+            jcode -> jcode/target
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          $found = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $found -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            Write-Host 'Runner 未预装 Inno Setup，使用 Chocolatey 安装...'
+            choco install innosetup --no-progress -y
+            $found = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          $iscc = if ($found) { $found } else { (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $iscc -or -not (Test-Path -LiteralPath $iscc)) { throw '未找到 Inno Setup ISCC.exe' }
+          Write-Host "ISCC: $iscc"
+          $lang = Join-Path (Split-Path -Parent $iscc) 'Languages\ChineseSimplified.isl'
+          Write-Host "ChineseSimplified.isl 存在：$(Test-Path -LiteralPath $lang)"
+
+      - name: Check i18n dictionary
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          python scripts/cn-check-i18n.py
+          if ($LASTEXITCODE -ne 0) { throw "i18n 词典检查失败（退出码 $LASTEXITCODE）" }
+
+      - name: Build Windows packages (zip + installer)
+        shell: pwsh
+        env:
+          CARGO_BUILD_RUSTC_WRAPPER: ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh -NoProfile -File ./scripts/package-windows-cn.ps1 `
+            -Version "${{ steps.version.outputs.version }}" `
+            -JcodeRepo ./jcode `
+            -OutDir dist/windows-cn
+          if ($LASTEXITCODE -ne 0) { throw "package-windows-cn.ps1 失败（退出码 $LASTEXITCODE）" }
+
+      - name: List release artifacts
+        shell: pwsh
+        run: Get-ChildItem dist/windows-cn -File | Sort-Object Name | Format-Table Name, Length -AutoSize
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jcode-cn-windows-${{ steps.version.outputs.version }}
+          path: |
+            dist/windows-cn/Jcode-${{ steps.version.outputs.version }}-windows-x86_64.zip
+            dist/windows-cn/Jcode-${{ steps.version.outputs.version }}-windows-x86_64-cn-setup.exe
+            dist/windows-cn/SHA256SUMS-windows
+            dist/windows-cn/latest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (desktop-v<version>)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = "desktop-v$env:VERSION"
+          $assets = @(
+            "dist/windows-cn/Jcode-$env:VERSION-windows-x86_64.zip",
+            "dist/windows-cn/Jcode-$env:VERSION-windows-x86_64-cn-setup.exe",
+            "dist/windows-cn/SHA256SUMS-windows",
+            "dist/windows-cn/latest.json"
+          )
+          $title = "Jcode 桌面端（中文版）$env:VERSION"
+          gh release view $tag --json tagName *> $null
+          if ($LASTEXITCODE -ne 0) {
+            if ("${{ github.ref }}" -like 'refs/tags/*') {
+              gh release create $tag @assets --title $title --generate-notes --verify-tag
+            } else {
+              gh release create $tag @assets --title $title --generate-notes --target "$env:GITHUB_SHA"
+            }
+            if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败：$tag" }
+          } else {
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "上传 Release 资产失败：$tag" }
+          }
+          Write-Host "已发布 Release：$tag"
+
+      - name: Publish desktop-latest metadata (latest.json)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = 'desktop-latest'
+          $meta = 'dist/windows-cn/latest.json'
+          $notes = '内置自动更新器（jcode-desktop-updater）读取的最新版本元数据：desktop-latest/latest.json。'
+          gh release view $tag --json tagName *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $meta --title 'Jcode 桌面端（中文版）最新版本元数据' --notes $notes --latest=false
+            if ($LASTEXITCODE -ne 0) { throw '创建 desktop-latest Release 失败' }
+          } else {
+            gh release upload $tag $meta --clobber
+            if ($LASTEXITCODE -ne 0) { throw '更新 desktop-latest/latest.json 失败' }
+          }
+          Write-Host 'desktop-latest/latest.json 内容：'
+          Get-Content $meta

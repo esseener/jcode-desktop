@@ -1,0 +1,177 @@
+name: CN Upstream Watch
+
+# 每日定时检查官方上游 1jehuang/jcode-desktop 的最新 Release tag：
+#   - 若高于本仓 Cargo.toml 当前版本，自动创建或评论一个带 upstream-sync 标签的 Issue 提醒同步。
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  upstream-watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout cn-main branch
+        id: checkout_cn
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: cn-main
+
+      - name: Checkout default branch (fallback)
+        if: steps.checkout_cn.outcome == 'failure'
+        uses: actions/checkout@v4
+
+      - name: Compare upstream latest release with Cargo.toml
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          current_version=$(python3 - <<'PY'
+          import pathlib, re
+          text = pathlib.Path('Cargo.toml').read_text(encoding='utf-8')
+          match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
+          print(match.group(1) if match else '')
+          PY
+          )
+          if [ -z "$current_version" ]; then
+            echo "无法从 Cargo.toml 读取版本号"
+            exit 1
+          fi
+          echo "当前 Cargo.toml 版本：$current_version"
+
+          tags=$(gh api 'repos/1jehuang/jcode-desktop/releases?per_page=100' --jq '.[] | select(.draft != true) | .tag_name' || true)
+          latest_tag=$(printf '%s\n' "$tags" | python3 -c '
+          import re, sys
+
+          def parse(tag):
+              tag = tag.strip()
+              if not tag.startswith("desktop-v"):
+                  return None
+              match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", tag[len("desktop-v"):])
+              if not match:
+                  return None
+              core = tuple(int(x) for x in match.groups()[:3])
+              pre = match.group(4)
+              if pre is None:
+                  return (core, (1,))
+              identifiers = []
+              for part in pre.split("."):
+                  identifiers.append((0, int(part)) if part.isdigit() else (1, part))
+              return (core, (0, tuple(identifiers)))
+
+          candidates = []
+          for line in sys.stdin:
+              tag = line.strip()
+              key = parse(tag)
+              if key is not None:
+                  candidates.append((key, tag))
+          print(max(candidates)[1] if candidates else "")
+          ')
+
+          if [ -z "$latest_tag" ]; then
+            echo "未获取到官方 desktop-v* Release（可能网络或 API 异常），本次跳过。"
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "官方最新 Release tag：$latest_tag"
+
+          result=$(python3 - "$current_version" "$latest_tag" <<'PY'
+          import re, sys
+
+          def parse(version):
+              match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", version.strip())
+              if not match:
+                  raise SystemExit(f"无效版本号：{version}")
+              core = tuple(int(x) for x in match.groups()[:3])
+              pre = match.group(4)
+              if pre is None:
+                  return (core, (1,))
+              identifiers = []
+              for part in pre.split("."):
+                  identifiers.append((0, int(part)) if part.isdigit() else (1, part))
+              return (core, (0, tuple(identifiers)))
+
+          current = parse(sys.argv[1])
+          latest = parse(sys.argv[2].removeprefix("desktop-v"))
+          print("newer" if latest > current else "same-or-older")
+          PY
+          )
+
+          if [ "$result" = "newer" ]; then
+            echo "发现上游新版本：$latest_tag > $current_version"
+            {
+              echo "newer=true"
+              echo "latest_tag=$latest_tag"
+              echo "current_version=$current_version"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "无需同步：当前版本 $current_version 已不低于上游 $latest_tag"
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or comment upstream-sync Issue
+        if: steps.check.outputs.newer == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          LATEST_TAG: ${{ steps.check.outputs.latest_tag }}
+          CURRENT_VERSION: ${{ steps.check.outputs.current_version }}
+        run: |
+          set -euo pipefail
+          gh label create upstream-sync --force --color 1D76DB --description '等待同步的官方上游更新' >/dev/null 2>&1 || true
+          issues=$(gh issue list --label upstream-sync --state open --limit 100 --json number,title)
+          existing=$(printf '%s' "$issues" | python3 -c '
+          import json, sys
+          tag = sys.argv[1]
+          for item in json.load(sys.stdin):
+              if tag in item.get("title", ""):
+                  print(item["number"])
+                  break
+          ' "$LATEST_TAG")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "提醒：官方上游仍领先，最新 Release 为 \`$LATEST_TAG\`，当前 Cargo.toml 版本为 \`$CURRENT_VERSION\`。请尽快按 Issue 中的步骤同步更新。"
+            echo "已评论已有 Issue #$existing"
+          else
+            body=$(cat <<EOF
+          ## 上游新版本提醒
+
+          官方仓库 **1jehuang/jcode-desktop** 发布了新版本：\`$LATEST_TAG\`
+          当前本仓 \`Cargo.toml\` 版本：\`$CURRENT_VERSION\`
+
+          ### 同步操作（Windows PowerShell）
+
+          \`\`\`powershell
+          # 1. 先预演，查看上游新增 commit、最新 tag 与 UI 文件变更
+          pwsh scripts/cn-sync-upstream.ps1
+
+          # 2. 合入上游（快进 main/master，在 cn-main 合并 upstream/main，并自动运行 i18n 检查）
+          pwsh scripts/cn-sync-upstream.ps1 -Apply
+
+          # 3. 补全缺失词条并整理排序
+          python scripts/cn-check-i18n.py --unused
+          python scripts/cn-check-i18n.py --fix-sort
+          \`\`\`
+
+          ### 验收清单
+
+          - [ ] \`python scripts/cn-check-i18n.py\` 退出码为 0
+          - [ ] 如有冲突已按提示解决并提交
+          - [ ] 本地打包验证绿色包与安装包（\`pwsh scripts/package-windows-cn.ps1\`）
+          - [ ] 更新 \`Cargo.toml\` 版本并推送 \`desktop-v*\` 标签触发自动发版
+
+          详见 \`docs/CN_MAINTAINER_GUIDE.md\`。
+          EOF
+          )
+            gh issue create --label upstream-sync --title "同步上游 Jcode Desktop $LATEST_TAG" --body "$body"
+            echo "已创建同步提醒 Issue：$LATEST_TAG"
+          fi
