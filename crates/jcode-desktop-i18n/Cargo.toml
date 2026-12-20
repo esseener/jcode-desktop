@@ -1,0 +1,20 @@
+[package]
+name = "jcode-desktop-i18n"
+version = "0.8.2"
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency static string catalogs for the Chinese Jcode Desktop edition"
+
+# The lightest crate in the workspace: std only. Locale state lives in one
+# AtomicU8 and every lookup is a binary search over compile-time sorted tables,
+# so translations return &'static str without allocating.
+[lib]
+path = "src/lib.rs"
+
+[features]
+test-support = []
+
+[dependencies]
+
+[lints]
+workspace = true
