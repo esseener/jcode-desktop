@@ -890,6 +890,10 @@ pub struct Workspace {
     /// streaming markers, with the sidebar mark shown while no panel is open.
     /// Marks persist across polls so the orb animates instead of restarting.
     daemon_running: HashMap<String, gpui::AnyView>,
+    /// Cached global swarm config `(enabled, max_concurrent, root_effort)` polled off the UI thread.
+    swarm_global_status: (bool, usize, String),
+    /// Last rendered countdown bucket in the Theme sidebar to refresh only on visible ticks.
+    last_wallpaper_countdown_bucket: Option<u64>,
     /// Never rerank an established shortcut, including after session refreshes.
     pinned_working_dir: Option<String>,
     /// Configured logins and API keys, refreshed in the background.
@@ -1068,13 +1072,43 @@ impl Workspace {
                     }
                 }
                 if poll_daemon_running {
-                    let running = cx
+                    let (running, wallpaper_rotated, swarm_global) = cx
                         .background_executor()
-                        .spawn(async { daemon_running_sessions() })
+                        .spawn(async {
+                            let cfg = jcode_base::config::config();
+                            let swarm_global = (
+                                cfg.features.swarm,
+                                cfg.agents.swarm_max_concurrent_agents,
+                                cfg.agents.root_effort_for_swarm().to_string(),
+                            );
+                            (
+                                daemon_running_sessions(),
+                                crate::wallpaper::maybe_auto_switch(),
+                                swarm_global,
+                            )
+                        })
                         .await;
+                    match wallpaper_rotated {
+                        Ok(true) => {
+                            if this
+                                .update(cx, |workspace: &mut Workspace, cx| {
+                                    workspace.notify_wallpaper_changed(cx);
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("wallpaper: failed to auto-cycle image: {error}");
+                        }
+                    }
                     if this
                         .update(cx, |workspace: &mut Workspace, cx| {
-                            workspace.set_daemon_running(running, cx)
+                            workspace.set_swarm_global_status(swarm_global, cx);
+                            workspace.set_daemon_running(running, cx);
+                            workspace.refresh_wallpaper_countdown_if_visible(cx);
                         })
                         .is_err()
                     {
@@ -1228,6 +1262,8 @@ impl Workspace {
             // Finder/Sparkle after an update) must not depend on that file.
             seed_sidebar_past: launch_mode == jcode_desktop_api::LaunchMode::Workspace,
             daemon_running: HashMap::new(),
+            swarm_global_status: (true, 3, "xhigh".into()),
+            last_wallpaper_countdown_bucket: None,
             pinned_working_dir: crate::config::get().workspace.pinned_working_dir.clone(),
             remotes: remotes::Machines::from_config(),
             accounts: Vec::new(),
@@ -1655,6 +1691,8 @@ impl Workspace {
             sidebar_closed_sessions: HashSet::new(),
             seed_sidebar_past: false,
             daemon_running: HashMap::new(),
+            swarm_global_status: (true, 3, "xhigh".into()),
+            last_wallpaper_countdown_bucket: None,
             pinned_working_dir: None,
             remotes: remotes::Machines::default(),
             accounts: Vec::new(),
@@ -1952,7 +1990,8 @@ impl Workspace {
             } else if panel_state.session_id == "todoist://tasks" {
                 cx.new(|cx| Panel::new_todoist(self.bridge.clone(), cx))
             } else if let Some(id) = panel_state.session_id.strip_prefix(crate::panel::orchestration::GRAPH_PREFIX) {
-                cx.new(|cx| Panel::new_graph(id.to_owned(), self.bridge.clone(), cx))
+                let opener = self.orchestration_opener(cx);
+                cx.new(|cx| Panel::new_graph(id.to_owned(), self.bridge.clone(), cx).with_graph_opener(opener))
             } else if panel_state.session_id == crate::panel::orchestration::SESSION_ID {
                 let opener = self.orchestration_opener(cx);
                 let host = self.orchestration_host(cx);
@@ -2115,6 +2154,13 @@ impl Workspace {
                     .update(cx, |panel, _| panel.input = search.clone());
             }
             self.folder_search = Some(search);
+        }
+        // A row restored with a single live panel must not stay stranded at
+        // the default split width (0.5) the panel had before its neighbour
+        // disappeared or was dropped while restoring.
+        let now = Instant::now();
+        for row in 0..STRIP_COUNT {
+            self.promote_lone_panel_in_row(row, now);
         }
         self.restore_workspace_live_views(cx);
     }
@@ -2391,6 +2437,7 @@ impl Workspace {
                     }
                 }
                 self.sessions = sessions;
+                self.sync_panel_swarm_status(cx);
                 // Composer examples come from todos left in closed sessions.
                 // Reading every todo file belongs off the UI thread, and unit
                 // tests must not pick up the developer's own sessions.
@@ -2878,6 +2925,10 @@ impl Workspace {
             if !Panel::is_pending_session_id(&session_id) {
                 self.bridge.send(Command::Watch { session_id });
             }
+            // Reviving a fading panel gives its row company again: a lone
+            // full-width panel steps back to the split width.
+            let row = self.slots[index].row;
+            self.normalize_row_widths(row, Instant::now());
         }
         self.set_active(index, cx);
         self.overview = false;
@@ -3010,6 +3061,66 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter_map(move |(index, slot)| (slot.row == row).then_some(index))
+    }
+
+    /// Number of panels that still own canvas space on `row`. Closing slots
+    /// are retained for their fade but must not count, and neither must
+    /// panels on other rows.
+    fn live_panel_count_in_row(&self, row: usize) -> usize {
+        self.row_indices(row)
+            .filter(|&index| !self.slots[index].closing)
+            .count()
+    }
+
+    /// Width for a panel about to join `row`: full width when it will be the
+    /// row's only live panel, the default column width otherwise.
+    fn spawned_panel_width_in_row(&self, row: usize) -> f32 {
+        spawned_panel_width(self.live_panel_count_in_row(row))
+    }
+
+    /// If `row` has exactly one live panel left at the default split width,
+    /// give it the whole canvas. Deliberate widths (0.25, 0.75, a maximized
+    /// 1.0) are the user's choice and stay untouched.
+    fn promote_lone_panel_in_row(&mut self, row: usize, now: Instant) {
+        if self.live_panel_count_in_row(row) != 1 {
+            return;
+        }
+        let Some(index) = self
+            .row_indices(row)
+            .find(|&index| !self.slots[index].closing)
+        else {
+            return;
+        };
+        let slot = &mut self.slots[index];
+        if (slot.width_fraction - DEFAULT_WIDTH).abs() < 0.01 {
+            slot.width_fraction = 1.0;
+            slot.animated_width.set(1.0, now);
+            slot.restore_fraction = None;
+        }
+    }
+
+    /// Restore a row's width invariant after its membership changed:
+    /// a lone default panel expands to full width, and when a second panel
+    /// joins, a full-width panel steps back to the default split width.
+    fn normalize_row_widths(&mut self, row: usize, now: Instant) {
+        match self.live_panel_count_in_row(row) {
+            1 => self.promote_lone_panel_in_row(row, now),
+            2 => {
+                for slot in self
+                    .slots
+                    .iter_mut()
+                    .filter(|slot| slot.row == row && !slot.closing)
+                {
+                    let demoted = demoted_width(slot.width_fraction, 2);
+                    if demoted != slot.width_fraction {
+                        slot.width_fraction = demoted;
+                        slot.animated_width.set(demoted, now);
+                        slot.restore_fraction = None;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn active_position_in_row(&self) -> usize {
@@ -3469,10 +3580,15 @@ impl Workspace {
             return;
         }
         self.begin_map_navigation(target as usize);
+        let source_row = self.active_row;
+        let target_row = target as usize;
         let slot = &mut self.slots[self.active];
         slot.row = target as usize;
         self.active_row = target as usize;
         self.row_focus[self.active_row] = Some(slot.panel.entity_id());
+        let now = Instant::now();
+        self.normalize_row_widths(target_row, now);
+        self.normalize_row_widths(source_row, now);
         self.retarget_camera();
         self.focus_active(window, cx);
         self.learned("move_panel_strip", cx);
@@ -3518,7 +3634,7 @@ impl Workspace {
     }
 
     fn new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         let panel = cx.new(|cx| {
             Panel::new_terminal(
                 self.default_working_dir(),
@@ -3563,6 +3679,7 @@ impl Workspace {
                 restore_fraction: None,
             },
         );
+        self.demote_full_width_siblings_in_row(insert_at);
         crate::sounds::play(crate::sounds::Cue::PanelOpen, cx);
         self.set_active(insert_at, cx);
         self.retarget_camera();
@@ -3705,7 +3822,7 @@ impl Workspace {
         )
         .detach();
         self.subscribe_open_model_providers_settings(&panel, cx);
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(row);
         let insert_at = source_index + 1;
         self.slots.insert(
             insert_at,
@@ -3801,7 +3918,7 @@ impl Workspace {
             return;
         }
 
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         let panel = cx.new(|cx| Panel::new_code_file(path, self.bridge.clone(), cx));
         if self.single_panel {
             if let Err(error) = panel_window::open_panel_window(panel, None, window, cx) {
@@ -3837,6 +3954,7 @@ impl Workspace {
                 restore_fraction: None,
             },
         );
+        self.demote_full_width_siblings_in_row(insert_at);
         crate::sounds::play(crate::sounds::Cue::PanelOpen, cx);
         self.set_active(insert_at, cx);
         self.retarget_camera();
@@ -3859,7 +3977,7 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         }
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         let workspace = cx.weak_entity();
         let panel = cx.new(|cx| {
             Panel::new_unfinished_work(
@@ -3909,6 +4027,7 @@ impl Workspace {
                 restore_fraction: None,
             },
         );
+        self.demote_full_width_siblings_in_row(insert_at);
         crate::sounds::play(crate::sounds::Cue::PanelOpen, cx);
         self.set_active(insert_at, cx);
         self.retarget_camera();
@@ -4248,7 +4367,7 @@ impl Workspace {
             }
             return;
         }
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         let insert_at = if self.slots.is_empty() {
             0
         } else {
@@ -4295,7 +4414,7 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         }
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         let panel = cx.new(|cx| Panel::new_todoist(self.bridge.clone(), cx));
         if self.single_panel {
             if let Err(error) = panel_window::open_panel_window(panel, None, window, cx) {
@@ -4331,6 +4450,7 @@ impl Workspace {
                 restore_fraction: None,
             },
         );
+        self.demote_full_width_siblings_in_row(insert_at);
         crate::sounds::play(crate::sounds::Cue::PanelOpen, cx);
         self.set_active(insert_at, cx);
         self.retarget_camera();
@@ -4631,14 +4751,8 @@ impl Workspace {
         // A fading neighbour no longer owns canvas space. Restore the lone
         // ordinary column now, rather than leaving half the window empty after
         // the fade completes. Non-default widths remain the user's choice.
-        if let [index] = remaining.as_slice() {
-            let slot = &mut self.slots[*index];
-            if slot.width_fraction == DEFAULT_WIDTH {
-                slot.width_fraction = 1.0;
-                slot.animated_width.set(1.0, Instant::now());
-                slot.restore_fraction = None;
-            }
-        }
+        let closed_row = self.slots[closed].row;
+        self.promote_lone_panel_in_row(closed_row, Instant::now());
         self.active = if self.single_panel {
             0
         } else if self.slots[closed].panel.read(cx).is_changelog() {
@@ -4683,8 +4797,19 @@ impl Workspace {
         if finished.is_empty() {
             return;
         }
+        let mut affected_rows = std::collections::HashSet::new();
+        for &index in &finished {
+            affected_rows.insert(self.slots[index].row);
+        }
         for index in finished.into_iter().rev() {
             self.slots.remove(index);
+        }
+        // Removing the fading slot itself must not leave its row's survivor
+        // stranded at the split width when it is now alone (e.g. tabs closed
+        // from another row, or the close path ran before this row shrank).
+        let now = Instant::now();
+        for row in affected_rows {
+            self.promote_lone_panel_in_row(row, now);
         }
         self.active = active_id
             .and_then(|id| {
@@ -4726,6 +4851,9 @@ impl Workspace {
 
     fn toggle_showcase(&mut self, _: &ToggleShowcase, _: &mut Window, cx: &mut Context<Self>) {
         self.showcase_mode = !self.showcase_mode;
+        if let Err(error) = crate::config::persist_showcase_keys(self.showcase_mode) {
+            eprintln!("failed to persist showcase keys preference: {error}");
+        }
         self.showcase_cue = self.showcase_mode.then(|| ShowcaseCue {
             started_at: Some(Instant::now()),
             shortcut: if cfg!(target_os = "macos") {
@@ -5305,20 +5433,6 @@ impl Workspace {
             .h(px(panel_h));
 
         let folders = self.layout_mode == crate::config::LayoutMode::FolderTabs;
-        let visible_panels = {
-            let mut panel_left = 0.0;
-            let mut count = 0usize;
-            for &(index, width, order_offset, _) in &panels {
-                let left = panel_left + order_offset;
-                panel_left += width + GAP;
-                if index == self.active
-                    || strip_panel_meaningfully_visible(left, width, camera_x, viewport_w)
-                {
-                    count += 1;
-                }
-            }
-            count
-        };
         let mut panel_left = 0.0;
         let mut active_surface = None;
         // Capture actual painted bounds, including camera/width/order animation
@@ -5351,10 +5465,6 @@ impl Workspace {
             if !focused && !strip_panel_visible(left, width, camera_x, viewport_w) {
                 continue;
             }
-            // A maximized (full-width) panel is the only thing on screen, so
-            // never ring it even if a neighbor sliver peeks in.
-            let maximized = slot.width_fraction >= 0.99;
-            let show_focus_ring = focused && visible_panels > 1 && !maximized;
             let surface = div()
                 .id(("panel", index))
                 .absolute()
@@ -5373,11 +5483,7 @@ impl Workspace {
                 .when(!folders, |el| {
                     el.rounded(px(CORNER_RADIUS))
                         .border_1()
-                        .border_color(if show_focus_ring {
-                            Theme::global().PANEL_BORDER_FOCUS
-                        } else {
-                            Theme::global().PANEL_BORDER
-                        })
+                        .border_color(Theme::global().PANEL_BORDER)
                 })
                 .when(folders, |el| {
                     el.child(folder_surface::measure(
@@ -5395,6 +5501,14 @@ impl Workspace {
                         if event.button == gpui::MouseButton::Left {
                             this.clicked_to_focus(index, cx);
                             this.set_active(index, cx);
+                            // A rename editor owns the keyboard; a panel
+                            // press must not let the panel underneath steal
+                            // its focus.
+                            if this.rename_editor.is_some()
+                                || this.project_rename_editor.is_some()
+                            {
+                                cx.stop_propagation();
+                            }
                         }
                     },
                 ))
@@ -5404,29 +5518,58 @@ impl Workspace {
                         this.clicked_to_focus(index, cx);
                         this.set_active(index, cx);
                         this.focus_pending = false;
-                        if this
-                            .slots
-                            .get(index)
-                            .is_some_and(|slot| slot.panel.read(cx).session_id == "terminal")
-                        {
+                        // A press that reaches this bubble handler was not
+                        // consumed by selectable text, the composer or a
+                        // popup, so it is a plain panel click: focus the
+                        // clicked panel's primary surface (its composer, or
+                        // the terminal surface for terminal sessions)
+                        // instead of parking focus on the workspace.
+                        let blocked = this.rename_editor.is_some()
+                            || this.project_rename_editor.is_some()
+                            || this.slots.get(index).is_some_and(|slot| {
+                                let panel = slot.panel.read(cx);
+                                panel.transcript_only || panel.has_open_popup()
+                            });
+                        if !blocked {
                             this.focus_active(window, cx);
-                        } else {
-                            window.focus(&this.focus_handle, cx);
                         }
                         cx.notify();
                     }),
                 )
-                // Selectable transcript text intentionally consumes mouse-down
-                // so it can retain keyboard focus for copy. Mouse-up still
-                // bubbles, which lets an inactive panel become active without
-                // stealing that focus. This is especially important after a
-                // hot reload, when every restored panel contains a fresh text
-                // selection model.
+                // Selectable transcript text consumes mouse-down so a drag
+                // can retain keyboard focus for copy. Mouse-up still
+                // bubbles: a plain click (no nonempty selection) focuses
+                // the composer, while a completed drag keeps transcript
+                // focus for Ctrl+C. This is especially important after a
+                // hot reload, when every restored panel contains a fresh
+                // text selection model.
                 .on_mouse_up(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, _event, _window, cx| {
+                    cx.listener(move |this, _event, window, cx| {
                         this.clicked_to_focus(index, cx);
                         this.set_active(index, cx);
+                        if this.rename_editor.is_some()
+                            || this.project_rename_editor.is_some()
+                        {
+                            return;
+                        }
+                        // The panel's own mouse-up handler already applied
+                        // this decision for ordinary chat panels; repeating
+                        // it here covers early-return surfaces (terminal,
+                        // code files) whose root has no such handler. The
+                        // transcript-focused precondition keeps consumed
+                        // button clicks from losing the focus they chose.
+                        let should_focus = this.slots.get(index).is_some_and(|slot| {
+                            let panel = slot.panel.read(cx);
+                            if panel.transcript_only || panel.has_open_popup() {
+                                return false;
+                            }
+                            panel.transcript_selection_is_focused(window, cx)
+                                && !panel.has_nonempty_transcript_selection(cx)
+                        });
+                        if should_focus {
+                            this.focus_active(window, cx);
+                        }
                     }),
                 )
                 .child(
@@ -5456,17 +5599,6 @@ impl Workspace {
                         .size_full()
                         .child(slot.panel.clone())
                         .into_any_element()
-                })
-                .when(show_focus_ring, |el| {
-                    el.child(
-                        div()
-                            .debug_selector(|| "panel-focus-ring".into())
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(CORNER_RADIUS))
-                            .border_2()
-                            .border_color(Theme::global().PANEL_BORDER_FOCUS),
-                    )
                 });
             if focused {
                 active_surface = Some(surface);
@@ -6227,7 +6359,86 @@ impl Workspace {
                 .entry(id)
                 .or_insert_with(|| Panel::daemon_sidebar_mark(cx));
         }
+        self.sync_panel_swarm_status(cx);
         cx.notify();
+    }
+
+    fn set_swarm_global_status(
+        &mut self,
+        status: (bool, usize, String),
+        cx: &mut Context<Self>,
+    ) {
+        if self.swarm_global_status == status {
+            return;
+        }
+        self.swarm_global_status = status;
+        self.sync_panel_swarm_status(cx);
+    }
+
+    fn sync_panel_swarm_status(&mut self, cx: &mut Context<Self>) {
+        let groups = sidebar_swarm::groups(&self.sessions);
+        let (global_enabled, max_concurrent, ref root_effort) = self.swarm_global_status;
+        let root_effort = root_effort.clone();
+        let panels: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| !slot.closing)
+            .map(|slot| slot.panel.clone())
+            .collect();
+        for panel in panels {
+            let session_id = panel.read(cx).session_id.clone();
+            let (active_workers, total_workers) = groups
+                .children
+                .get(&session_id)
+                .map(|children| {
+                    let active = children
+                        .iter()
+                        .filter(|child| {
+                            // The daemon's running set covers workers with
+                            // no open panel; a locally open child panel that
+                            // is busy counts too, or its root would look idle.
+                            self.daemon_running
+                                .contains_key(&child.session.session_id)
+                                || self.slots.iter().any(|slot| {
+                                    !slot.closing
+                                        && slot.panel.read(cx).session_id
+                                            == child.session.session_id
+                                        && slot.panel.read(cx).is_busy()
+                                })
+                        })
+                        .count();
+                    (active, children.len())
+                })
+                .unwrap_or((0, 0));
+            panel.update(cx, |panel, cx| {
+                panel.set_swarm_runtime_status(
+                    active_workers,
+                    total_workers,
+                    global_enabled,
+                    max_concurrent,
+                    &root_effort,
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn refresh_wallpaper_countdown_if_visible(&mut self, cx: &mut Context<Self>) {
+        if !self.show_sidebar || self.sidebar_view != SidebarView::Theme {
+            self.last_wallpaper_countdown_bucket = None;
+            return;
+        }
+        let bucket = crate::wallpaper::remaining_auto_switch_secs().map(|secs| {
+            if secs < 60 {
+                secs
+            } else {
+                60 + secs.div_ceil(60)
+            }
+        });
+        if self.last_wallpaper_countdown_bucket != bucket {
+            self.last_wallpaper_countdown_bucket = bucket;
+            cx.notify();
+        }
     }
 
     /// Sidebar activity for a session without an open panel.
@@ -11219,14 +11430,6 @@ fn toggle_maximize(width: f32, restore: Option<f32>) -> (f32, Option<f32>) {
 fn strip_panel_visible(left: f32, width: f32, camera_x: f32, viewport: f32) -> bool {
     let start = left - camera_x;
     start < viewport && start + width > 0.0
-}
-
-/// True when enough of a panel is on screen to count as a second visible
-/// panel. A sliver peeking past the edge (strut or gap rounding) does not.
-fn strip_panel_meaningfully_visible(left: f32, width: f32, camera_x: f32, viewport: f32) -> bool {
-    let start = left - camera_x;
-    let shown = (start + width).min(viewport) - start.max(0.0);
-    shown >= (width * 0.25).max(48.0)
 }
 
 /// niri `center-focused-column "never"`: scroll the least amount that brings

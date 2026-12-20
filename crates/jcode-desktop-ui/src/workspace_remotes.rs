@@ -780,6 +780,7 @@ impl Workspace {
             .slots
             .get(self.active)
             .map(|slot| slot.panel.entity_id());
+        let removed_row = self.slots[index].row;
         let removed_id = self.slots.remove(index).panel.entity_id();
         crate::sounds::play(crate::sounds::Cue::PanelClose, cx);
         if self.previous == Some(removed_id) {
@@ -813,6 +814,7 @@ impl Workspace {
         }
         self.remotes.input = None;
         self.focus_pending = true;
+        self.promote_lone_panel_in_row(removed_row, Instant::now());
         self.retarget_camera();
         cx.notify();
     }

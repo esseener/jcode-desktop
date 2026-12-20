@@ -50,6 +50,9 @@ mod display_tests;
 #[cfg(test)]
 #[path = "panel_selection_tests.rs"]
 mod selection_tests;
+#[cfg(test)]
+#[path = "context_menu_tests.rs"]
+mod context_menu_tests;
 
 #[cfg(test)]
 #[path = "panel_file_drop_tests.rs"]
@@ -524,6 +527,12 @@ pub struct Panel {
     pub reasoning_effort: Option<String>,
     /// Effort requests the runtime has not answered yet.
     pending_effort: Option<effort_switch::PendingEffort>,
+    /// Live swarm subagent counts & global swarm settings pushed from workspace housekeeping.
+    swarm_active_workers: usize,
+    swarm_total_workers: usize,
+    swarm_global_enabled: bool,
+    swarm_max_concurrent: usize,
+    swarm_root_effort: String,
     /// `/save` or `/unsave` requests awaiting the daemon's confirmation, so
     /// the transcript only claims success once the bookmark persisted.
     pending_save_requests: usize,
@@ -577,6 +586,7 @@ pub struct Panel {
     /// The Publish button needs a second click within a short window.
     publish_armed_at: Option<Instant>,
     transcript_selection: Entity<TextSelection>,
+    transcript_context_menu: Option<gpui::Point<gpui::Pixels>>,
     transcript_text_document: text_document::TranscriptTextDocument,
     transcript_dragging: bool,
     changelog_view: crate::update_notes::View,
@@ -1024,6 +1034,11 @@ impl Panel {
             account_label: usage_fixture.then(|| "work@example.com".into()),
             reasoning_effort: usage_fixture.then(|| "high".into()),
             pending_effort: None,
+            swarm_active_workers: 0,
+            swarm_total_workers: 0,
+            swarm_global_enabled: true,
+            swarm_max_concurrent: 3,
+            swarm_root_effort: "xhigh".into(),
             pending_save_requests: 0,
             context_tokens: usage_fixture.then_some(100_000),
             response_stats: response_stats::Tracker::default(),
@@ -1127,6 +1142,7 @@ impl Panel {
                 && matches!(fixture.as_deref(), Some("orchestration" | "graphvis")))
             .then(|| orchestration::State::screenshot(fixture.as_deref() == Some("graphvis"))),
             recovery_picker_open: false,
+            transcript_context_menu: None,
             model_picker_open: false,
             model_popover: None,
             effort_popover_open: false,
@@ -3070,6 +3086,11 @@ impl Panel {
                 self.flush_streaming();
                 self.arriving_tools.insert(call_id.clone(), Instant::now());
                 self.tool_started.insert(call_id.clone(), Instant::now());
+                if matches!(name.as_str(), "swarm" | "subagent") {
+                    // Orchestration just lit up; the workspace tab bar
+                    // mirrors it and lives outside this panel.
+                    cx.refresh_windows();
+                }
                 self.items.push(Item::Tool {
                     call_id: call_id.clone(),
                     name: name.clone(),
@@ -3106,6 +3127,10 @@ impl Panel {
                     *done = true;
                     *slot = error.clone();
                     *output_slot = output.clone();
+                    if matches!(name.as_str(), "swarm" | "subagent") {
+                        // The swarm tool settled; dim the workspace tab badge.
+                        cx.refresh_windows();
+                    }
                     if let Some(started) = self.tool_started.remove(call_id) {
                         self.tool_durations
                             .insert(call_id.clone(), started.elapsed());
@@ -4621,6 +4646,7 @@ impl Panel {
                 .is_some_and(|text| !text.is_empty() && text.chars().all(|c| !c.is_control()))
             || self.transcript_only
             || self.login.is_some()
+            || self.transcript_context_menu.is_some()
             || self.recovery_picker_open
             || self.input_focus_handle(cx) != self.input.read(cx).focus_handle
             || !(workspace_focused
@@ -4656,6 +4682,179 @@ impl Panel {
                 .read(cx)
                 .focus_handle()
                 .is_focused(window)
+    }
+
+    /// Whether a popup owned by this panel currently owns keyboard focus.
+    /// A plain panel click must not pull focus back to the composer while
+    /// one of these is open.
+    pub(crate) fn has_transcript_context_menu(&self) -> bool {
+        self.transcript_context_menu.is_some()
+    }
+
+    pub(crate) fn close_transcript_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.transcript_context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn transcript_context_menu_item(
+        selector: &'static str,
+        label: &'static str,
+        shortcut: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let mut item = div()
+            .id(selector)
+            .debug_selector(move || selector.to_string())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .w_full()
+            .h(px(32.))
+            .px(px(10.))
+            .rounded_full()
+            .text_size(px(13.));
+        item = if enabled {
+            item.cursor_pointer()
+                .text_color(theme.TEXT)
+                .hover(|el| el.bg(theme.HEADER_BG))
+                .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+        } else {
+            item.cursor_default().text_color(theme.TEXT_FAINT)
+        };
+        item.child(crate::tr(label))
+            .child(div().text_size(px(11.)).text_color(theme.TEXT_FAINT).child(shortcut))
+            .into_any_element()
+    }
+
+    fn render_transcript_context_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(position) = self.transcript_context_menu else {
+            return div().into_any_element();
+        };
+        let theme = Theme::global();
+        let viewport = window.viewport_size();
+        let width = 208.;
+        let height = 3. * 32. + 14.;
+        let clamped = crate::input::clamp_context_menu_position(position, viewport, width, height);
+        let selection = self.transcript_selection.read(cx);
+        let has_selection = selection.has_nonempty_selection();
+        let has_text = selection.has_selectable_text();
+        let menu = div()
+            .debug_selector(|| "transcript-context-menu".into())
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.PANEL_BORDER)
+            .bg(theme.popover_background())
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(Self::transcript_context_menu_item(
+                "transcript-context-copy",
+                "Copy",
+                crate::input::context_menu_shortcut("C"),
+                has_selection,
+                cx,
+                |this, _, cx| {
+                    this.transcript_selection.update(cx, |selection, cx| selection.copy(cx));
+                    this.close_transcript_context_menu(cx);
+                },
+            ))
+            .child(Self::transcript_context_menu_item(
+                "transcript-context-select-all",
+                "Select all",
+                crate::input::context_menu_shortcut("A"),
+                has_text,
+                cx,
+                |this, window, cx| {
+                    let handle = this
+                        .transcript_selection
+                        .read(cx)
+                        .focus_handle();
+                    this.transcript_selection.update(cx, |selection, cx| selection.select_all(cx));
+                    window.focus(&handle, cx);
+                    this.close_transcript_context_menu(cx);
+                },
+            ))
+            .child(Self::transcript_context_menu_item(
+                "transcript-context-paste",
+                "Paste to input",
+                crate::input::context_menu_shortcut("V"),
+                true,
+                cx,
+                |this, window, cx| {
+                    this.close_transcript_context_menu(cx);
+                    let input = this.input.clone();
+                    let handle = input.read(cx).focus_handle.clone();
+                    window.focus(&handle, cx);
+                    input.update(cx, |input, cx| input.paste(&crate::input::Paste, window, cx));
+                },
+            ));
+        gpui::deferred(
+            gpui::anchored()
+                .position(point(px(0.), px(0.)))
+                .child(
+                    div()
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .child(
+                            div()
+                                .id("transcript-context-menu-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                    this.close_transcript_context_menu(cx);
+                                    cx.stop_propagation();
+                                }))
+                                .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
+                                    this.close_transcript_context_menu(cx);
+                                    cx.stop_propagation();
+                                })),
+                        )
+                        .child(div().absolute().left(clamped.x).top(clamped.y).child(menu)),
+                ),
+        )
+        .with_priority(90)
+        .into_any_element()
+    }
+
+    pub(crate) fn has_open_popup(&self) -> bool {
+        self.recovery_picker_open
+            || self.model_picker_open
+            || self.model_popover.is_some()
+            || self.effort_popover_open
+            || self.transcript_context_menu.is_some()
+            || self.login.is_some()
+    }
+
+    pub(crate) fn has_nonempty_transcript_selection(&self, cx: &App) -> bool {
+        self.transcript_selection.read(cx).has_nonempty_selection()
+    }
+
+    pub(crate) fn transcript_selection_is_focused(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.transcript_selection
+            .read(cx)
+            .focus_handle()
+            .is_focused(window)
     }
 
     pub fn input_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -5500,6 +5699,7 @@ impl Render for Panel {
             && !self.tail_gliding()
             && !startup_growing;
 
+        let transcript_context_menu_overlay = self.render_transcript_context_menu(window, cx);
         let chat = div()
             .flex()
             .flex_col()
@@ -5566,7 +5766,15 @@ impl Render for Panel {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if this.model_popover.is_some() && event.keystroke.key == "escape" {
+                if event.keystroke.key == "escape"
+                    && (this.has_transcript_context_menu()
+                        || this.input.read(cx).has_context_menu())
+                {
+                    this.close_transcript_context_menu(cx);
+                    this.input
+                        .update(cx, |input, cx| input.close_context_menu(cx));
+                    cx.stop_propagation();
+                } else if this.model_popover.is_some() && event.keystroke.key == "escape" {
                     this.close_model_popover(cx);
                     this.focus_input(window, cx);
                     cx.stop_propagation();
@@ -5806,14 +6014,57 @@ impl Render for Panel {
                     .children(self.render_preview_badge(cx))
             })
             // The docked composer floats over the transcript body above.
+            // A plain press on this surface focuses the composer at once.
+            // Selectable text stops mouse-down propagation, so a press that
+            // starts a text drag never reaches here; its release is handled
+            // by `on_mouse_up` below.
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.transcript_only {
+                        return;
+                    }
+                    this.input
+                        .update(cx, |input, cx| input.close_context_menu(cx));
+                    this.transcript_context_menu = Some(event.position);
+                    if !this.owns_keyboard_focus(window, cx) {
+                        window.focus(&this.focus_handle, cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _event, window, cx| {
-                    // A read-only preview must not steal focus from its host.
-                    if !this.transcript_only {
-                        window.focus(&this.transcript_selection.read(cx).focus_handle(), cx);
+                    // A read-only preview must not steal focus from its host,
+                    // and an open picker or popover keeps its own focus.
+                    if !this.transcript_only && !this.has_open_popup() {
+                        this.focus_input(window, cx);
                     }
                     cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _event, window, cx| {
+                    if this.transcript_only || this.has_open_popup() {
+                        return;
+                    }
+                    let focus_input = {
+                        let selection = this.transcript_selection.read(cx);
+                        // Only a release that began on the reading surface
+                        // can hand focus back: a drag that formed a nonempty
+                        // selection keeps transcript focus so Ctrl+C copies
+                        // it, while a plain click (empty range) focuses the
+                        // composer. Releases anywhere else leave the focus
+                        // set by the press untouched.
+                        selection.focus_handle().is_focused(window)
+                            && !selection.has_nonempty_selection()
+                    };
+                    if focus_input {
+                        this.focus_input(window, cx);
+                    }
                 }),
             )
             .child(self.startup_layout_observer(
@@ -5833,6 +6084,7 @@ impl Render for Panel {
             .children(self.render_image_preview(window, cx))
             .children(self.render_diff_review(cx))
             .children(self.render_login_picker(window, cx))
+            .child(transcript_context_menu_overlay)
             .into_any_element();
 
         // Inline mode retains the existing chat layout and event ancestry.

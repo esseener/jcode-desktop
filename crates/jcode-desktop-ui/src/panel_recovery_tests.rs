@@ -513,3 +513,45 @@ fn recovery_many_routes_stay_compact_until_choose_model_is_clicked(cx: &mut gpui
         assert_eq!(panel.input.read(cx).content.as_ref(), "preserve draft")
     });
 }
+
+#[test]
+fn openai_compatible_metadata_does_not_misclassify_invalid_request_as_model_error() {
+    let raw = concat!(
+        "OpenAI-compatible chat request failed\n",
+        "  endpoint: http://127.0.0.1:3425/v1/chat/completions\n",
+        "  model: openminds/gpt-6.1-sol\n",
+        "  auth: inline api_key\n",
+        "  status: 400 Bad Request\n",
+        "  response: {\"error\":{\"code\":\"invalid_request_error\",\"message\":\"openminds: 今日暂不支持发送图片，请用文字描述后重试。 (HTTP 400, invalid_request_error)\",\"type\":\"invalid_request_error\"}}\n",
+        "Local endpoint hint: make sure the server is running, the base URL includes /v1, the selected model is loaded, and the server supports streaming POST /chat/completions."
+    );
+    assert_eq!(recovery_kind(raw), RecoveryKind::Other);
+    assert_eq!(
+        native_error_message(raw),
+        "openminds: 今日暂不支持发送图片，请用文字描述后重试。 (HTTP 400, invalid_request_error)"
+    );
+
+    let genuine_missing_model = concat!(
+        "OpenAI-compatible chat request failed\n",
+        "  endpoint: http://127.0.0.1:3425/v1/chat/completions\n",
+        "  model: openminds/no-such-model\n",
+        "  auth: inline api_key\n",
+        "  status: 404 Not Found\n",
+        "  response: {\"error\":{\"code\":\"model_not_found\",\"message\":\"The model 'openminds/no-such-model' does not exist\"}}"
+    );
+    assert_eq!(recovery_kind(genuine_missing_model), RecoveryKind::Model);
+
+    let transient_503 = concat!(
+        "OpenAI-compatible chat request failed\n",
+        "  endpoint: http://127.0.0.1:3425/v1/chat/completions\n",
+        "  model: xingchi-api/gpt-6.1-sol\n",
+        "  auth: inline api_key\n",
+        "  status: 503 Service Unavailable\n",
+        "  response: {\"error\":{\"message\":\"星驰: Service temporarily unavailable (HTTP 503, api_error)\"}}"
+    );
+    assert_eq!(recovery_kind(transient_503), RecoveryKind::Other);
+    assert_eq!(
+        native_error_message(transient_503),
+        "星驰: Service temporarily unavailable (HTTP 503, api_error)"
+    );
+}

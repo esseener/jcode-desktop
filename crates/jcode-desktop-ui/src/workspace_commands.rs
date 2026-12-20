@@ -185,7 +185,10 @@ impl Workspace {
                     self.focus_active(window, cx);
                     return;
                 }
-                let panel = cx.new(|cx| Panel::new_graph(id, self.bridge.clone(), cx));
+                let opener = self.orchestration_opener(cx);
+                let panel = cx.new(|cx| {
+                    Panel::new_graph(id, self.bridge.clone(), cx).with_graph_opener(opener)
+                });
                 self.insert_spawned_panel(panel, window, cx);
             }
             WorkspaceCommand::Fork(None) => {

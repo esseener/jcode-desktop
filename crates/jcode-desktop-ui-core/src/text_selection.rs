@@ -165,6 +165,50 @@ impl TextSelection {
         self.selecting
     }
 
+    /// Whether the current selection covers any text. A plain click leaves
+    /// an empty range, so this distinguishes it from a completed drag.
+    pub fn has_nonempty_selection(&self) -> bool {
+        self.selected_text().is_some()
+    }
+
+    /// Whether there is any selectable text.
+    pub fn has_selectable_text(&self) -> bool {
+        self.document.iter().any(|(_, text)| !text.is_empty())
+            || self.selection.as_ref().is_some_and(|s| !s.text.is_empty())
+    }
+
+    /// Select whole registered document from first leaf start to last leaf end.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let Some((first_key, first_text)) = self.document.first() {
+            let (last_key, last_text) = self.document.last().unwrap();
+            let first_key = first_key.clone();
+            let last_key = last_key.clone();
+            let first_text = first_text.clone();
+            let last_len = last_text.len();
+            self.copied = None;
+            self.cross_head = Some(Endpoint { key: last_key, offset: last_len });
+            self.selection = Some(Selection {
+                key: first_key,
+                text: first_text.clone(),
+                range: 0..first_text.len(),
+                reversed: false,
+                mode: SelectMode::All,
+            });
+            self.finish();
+            cx.notify();
+            return;
+        }
+        if let Some(selection) = self.selection.as_mut() {
+            selection.range = 0..selection.text.len();
+            selection.reversed = false;
+            selection.mode = SelectMode::All;
+            self.cross_head = None;
+            self.copied = None;
+            self.finish();
+            cx.notify();
+        }
+    }
+
     fn document_drag(&self) -> bool {
         self.selecting
             && self
@@ -1291,6 +1335,42 @@ mod tests {
             .advance_clock(COPIED_DURATION + Duration::from_millis(50));
         cx.run_until_parked();
         selection.read_with(cx, |selection, _| assert!(!selection.copied_visible()));
+    }
+
+    #[gpui::test]
+    fn select_all_selects_document_and_copy_writes_clipboard(cx: &mut gpui::TestAppContext) {
+        let selection = cx.new(|cx| {
+            let mut selection = TextSelection::new(cx);
+            selection.set_document(document());
+            assert!(selection.has_selectable_text());
+            selection.select_all(cx);
+            assert_eq!(
+                selection.selected_text().as_deref(),
+                Some("Ask βeta\ncargo test\nAll passed")
+            );
+            assert!(selection.has_nonempty_selection());
+            assert_eq!(selection.range_for("prompt", 9), Some(0..9));
+            assert_eq!(selection.range_for("answer", 10), Some(0..10));
+            selection.copy(cx);
+            assert!(selection.copied_visible());
+            selection
+        });
+        let copied = selection.read_with(cx, |_, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        });
+        assert_eq!(copied.as_deref(), Some("Ask βeta\ncargo test\nAll passed"));
+    }
+
+    #[gpui::test]
+    fn select_all_with_empty_document_is_noop(cx: &mut gpui::TestAppContext) {
+        cx.new(|cx| {
+            let mut selection = TextSelection::new(cx);
+            selection.set_document(Vec::new());
+            assert!(!selection.has_selectable_text());
+            selection.select_all(cx);
+            assert!(selection.selected_text().is_none());
+            selection
+        });
     }
 
     #[test]

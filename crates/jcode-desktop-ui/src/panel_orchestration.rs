@@ -1028,7 +1028,7 @@ impl Panel {
             .child(crate::tr(if enabled { "Enabled" } else { "Disabled" }));
 
         let mut concurrent_group = div().flex().flex_wrap().items_center().gap(px(4.));
-        for (index, count) in [2usize, 4, 6, 8].into_iter().enumerate() {
+        for (index, count) in [2usize, 3, 4, 6, 8].into_iter().enumerate() {
             let selected = config.max_concurrent == count;
             let pill = div()
                 .id(("orchestration-max-concurrent", index))

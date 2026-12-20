@@ -54,6 +54,14 @@ actions!(
 
 fn rebuild_ui(force: bool) -> anyhow::Result<()> {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    // .cargo/config.toml configures a POSIX shell wrapper for Linux/macOS.
+    // On Windows an empty env var is unset by Win32 semantics, so clear it via
+    // Cargo's CLI `--config` override unless the caller supplied a wrapper.
+    #[cfg(windows)]
+    if env::var_os("CARGO_BUILD_RUSTC_WRAPPER").is_none() && env::var_os("RUSTC_WRAPPER").is_none()
+    {
+        command.args(["--config", "build.rustc-wrapper=\"\""]);
+    }
     // Unify dependency features with the host build. Building only the plugin
     // can give shared GPUI event types different Rust TypeIds, so native mouse
     // events silently fail their downcast across the plugin boundary.

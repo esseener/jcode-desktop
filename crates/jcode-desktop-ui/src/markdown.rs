@@ -1541,32 +1541,49 @@ static MERMAID_CACHE: LazyLock<Mutex<VecDeque<(u64, RenderedMermaid)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 fn mermaid_theme(theme: &Theme) -> mermaid_rs_renderer::Theme {
+    // Theme roles such as `QUOTE_BG`, `TOOL_BG`, and `PANEL_BORDER` use
+    // low-alpha tints (e.g. translucent white on dark/glass themes or
+    // translucent ink on light themes). Composite translucent roles over the
+    // opaque panel surface before serializing to `#rrggbb`, otherwise
+    // dropping alpha turns subgraph clusters into blinding white/black blocks.
+    fn over(fg: gpui::Rgba, bg: gpui::Rgba) -> gpui::Rgba {
+        let a = fg.a.clamp(0.0, 1.0);
+        gpui::Rgba {
+            r: fg.r * a + bg.r * (1.0 - a),
+            g: fg.g * a + bg.g * (1.0 - a),
+            b: fg.b * a + bg.b * (1.0 - a),
+            a: 1.0,
+        }
+    }
     fn hex(color: gpui::Rgba) -> String {
         format!(
             "#{:02x}{:02x}{:02x}",
-            (color.r * 255.0).round() as u8,
-            (color.g * 255.0).round() as u8,
-            (color.b * 255.0).round() as u8
+            (color.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color.b.clamp(0.0, 1.0) * 255.0).round() as u8
         )
     }
-    let mut diagram = if theme.PANEL_BG.r + theme.PANEL_BG.g + theme.PANEL_BG.b < 1.5 {
+    let base_bg = gpui::Rgba { a: 1.0, ..theme.BG };
+    let paper = over(theme.PANEL_BG, base_bg);
+    let on_paper = |color: gpui::Rgba| hex(over(color, paper));
+    let mut diagram = if paper.r + paper.g + paper.b < 1.5 {
         mermaid_rs_renderer::Theme::dark()
     } else {
         mermaid_rs_renderer::Theme::modern()
     };
     diagram.font_family = theme.FONT_UI.to_owned();
     diagram.font_size = 14.0;
-    diagram.background = hex(theme.PANEL_BG);
-    diagram.primary_color = hex(theme.USER_BG);
-    diagram.primary_text_color = hex(theme.TEXT);
-    diagram.primary_border_color = hex(theme.TEXT_DIM);
-    diagram.text_color = hex(theme.TEXT);
-    diagram.line_color = hex(theme.TEXT_DIM);
-    diagram.secondary_color = hex(theme.TOOL_BG);
-    diagram.tertiary_color = hex(theme.PANEL_BG);
-    diagram.edge_label_background = hex(theme.PANEL_BG);
-    diagram.cluster_background = hex(theme.QUOTE_BG);
-    diagram.cluster_border = hex(theme.PANEL_BORDER);
+    diagram.background = hex(paper);
+    diagram.primary_color = on_paper(theme.USER_BG);
+    diagram.primary_text_color = on_paper(theme.TEXT);
+    diagram.primary_border_color = on_paper(theme.TEXT_DIM);
+    diagram.text_color = on_paper(theme.TEXT);
+    diagram.line_color = on_paper(theme.TEXT_DIM);
+    diagram.secondary_color = on_paper(theme.TOOL_BG);
+    diagram.tertiary_color = hex(paper);
+    diagram.edge_label_background = hex(paper);
+    diagram.cluster_background = on_paper(theme.QUOTE_BG);
+    diagram.cluster_border = on_paper(theme.PANEL_BORDER);
     diagram.sequence_actor_fill = diagram.primary_color.clone();
     diagram.sequence_actor_border = diagram.primary_border_color.clone();
     diagram.sequence_actor_line = diagram.line_color.clone();
@@ -3498,6 +3515,43 @@ mod tests {
         assert_eq!(diagram.text_color, diagram.primary_text_color);
         assert_eq!(diagram.background, diagram.edge_label_background);
         assert_ne!(diagram.text_color, diagram.background);
+    }
+
+    #[test]
+    fn mermaid_composites_translucent_roles_for_all_theme_presets() {
+        fn luma(hex: &str) -> f32 {
+            let hex = hex.strip_prefix('#').expect("hex color");
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap() as f32 / 255.0;
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap() as f32 / 255.0;
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap() as f32 / 255.0;
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+
+        for preset in crate::theme::ThemePreset::ALL {
+            let desktop = Theme::preview(preset);
+            let diagram = mermaid_theme(desktop);
+            let dark_bg = luma(&diagram.background) < 0.5;
+            let cluster_luma = luma(&diagram.cluster_background);
+            let secondary_luma = luma(&diagram.secondary_color);
+            if dark_bg {
+                assert!(
+                    cluster_luma < 0.4,
+                    "{preset:?} cluster_background leaked raw light RGB: {}",
+                    diagram.cluster_background
+                );
+                assert!(
+                    secondary_luma < 0.4,
+                    "{preset:?} secondary_color leaked raw light RGB: {}",
+                    diagram.secondary_color
+                );
+            } else {
+                assert!(
+                    cluster_luma > 0.6,
+                    "{preset:?} cluster_background leaked raw dark RGB: {}",
+                    diagram.cluster_background
+                );
+            }
+        }
     }
 
     #[test]

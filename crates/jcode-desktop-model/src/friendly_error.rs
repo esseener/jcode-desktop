@@ -10,10 +10,46 @@ pub const MAX_SUMMARY_CHARS: usize = 140;
 /// A short, human summary of `raw`. Never empty for non-empty input.
 pub fn summarize(raw: &str) -> String {
     let message = strip_code_prefix(raw.trim());
+    if let Some(upstream) = extract_provider_response(message) {
+        let first_line = upstream.lines().next().unwrap_or(&upstream).trim();
+        if !first_line.is_empty() {
+            return truncate(first_line, MAX_SUMMARY_CHARS);
+        }
+    }
     if let Some(known) = known_summary(message) {
         return known.to_string();
     }
     truncate(first_sentence(message), MAX_SUMMARY_CHARS)
+}
+
+/// Extract the upstream provider error text from multi-line request failures
+/// formatted with a `response: ...` line (for example OpenAI-compatible HTTP
+/// errors whose JSON payload carries `error.message`).
+pub fn extract_provider_response(message: &str) -> Option<String> {
+    let response_body = message.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("response:")
+            .or_else(|| trimmed.strip_prefix("Response:"))?
+            .trim();
+        (!rest.is_empty()).then_some(rest)
+    })?;
+    if response_body.starts_with('{') {
+        let value = serde_json::from_str::<serde_json::Value>(response_body).ok()?;
+        let extracted = value
+            .get("error")
+            .and_then(|err| {
+                err.get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| err.as_str())
+            })
+            .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+            .or_else(|| value.get("detail").and_then(serde_json::Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())?;
+        return Some(extracted.to_owned());
+    }
+    (!matches!(response_body, "{}" | "[]")).then(|| response_body.to_owned())
 }
 
 /// Whether the summary drops information that Copy should preserve.
@@ -168,6 +204,30 @@ mod tests {
         assert_eq!(
             summarize("Failed to load v1.2.3 config at ~/.jcode/config.toml"),
             "Failed to load v1.2.3 config at ~/.jcode/config.toml"
+        );
+    }
+
+    #[test]
+    fn provider_json_error_message_is_extracted_from_multiline_failure() {
+        let raw = concat!(
+            "OpenAI-compatible chat request failed\n",
+            "  endpoint: http://127.0.0.1:3425/v1/chat/completions\n",
+            "  model: openminds/gpt-6.1-sol\n",
+            "  auth: inline api_key\n",
+            "  status: 400 Bad Request\n",
+            "  response: {\"error\":{\"code\":\"invalid_request_error\",\"message\":\"openminds: 今日暂不支持发送图片，请用文字描述后重试。 (HTTP 400, invalid_request_error)\",\"type\":\"invalid_request_error\"}}\n",
+            "Local endpoint hint: make sure the server is running, the selected model is loaded."
+        );
+        assert_eq!(
+            summarize(raw),
+            "openminds: 今日暂不支持发送图片，请用文字描述后重试。 (HTTP 400, invalid_request_error)"
+        );
+        assert!(summary_hides_details(raw));
+        assert_eq!(
+            summarize(
+                "OpenAI-compatible chat request failed\n  status: 401 Unauthorized\n  response: {}"
+            ),
+            "OpenAI-compatible chat request failed"
         );
     }
 }

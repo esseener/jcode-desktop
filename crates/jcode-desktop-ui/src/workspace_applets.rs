@@ -18,7 +18,7 @@ impl Workspace {
             }
             return;
         }
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         let insert_at = if self.slots.is_empty() {
             0
         } else {
@@ -47,6 +47,7 @@ impl Workspace {
                 restore_fraction: None,
             },
         );
+        self.demote_full_width_siblings_in_row(insert_at);
         crate::sounds::play(crate::sounds::Cue::PanelOpen, cx);
         self.set_active(insert_at, cx);
         self.retarget_camera();
@@ -164,7 +165,7 @@ impl Workspace {
         }
         let panel =
             cx.new(|cx| Panel::new_applet(SHOWCASE_INSTANCE.into(), self.bridge.clone(), cx));
-        let width_fraction = spawned_panel_width(self.slots.len());
+        let width_fraction = self.spawned_panel_width_in_row(self.active_row);
         self.slots.push(Slot {
             panel,
             row: self.active_row,

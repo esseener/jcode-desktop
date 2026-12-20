@@ -44,6 +44,77 @@ impl Panel {
         !self.is_acp_managed_agent() && self.effort_ladder().contains(&"swarm")
     }
 
+    pub(crate) fn is_swarm_mode(&self) -> bool {
+        !self.is_acp_managed_agent()
+            && self.reasoning_effort.as_deref() == Some("swarm")
+            && !self.is_side_document()
+            && self.preview_state.is_none()
+    }
+
+    pub(crate) fn swarm_active_workers(&self) -> usize {
+        self.swarm_active_workers
+    }
+
+    /// A `swarm` / `subagent` tool call is currently running in this
+    /// session. The model invoking the tool is the moment orchestration
+    /// actually starts, even before any worker panel reports busy.
+    pub(crate) fn has_running_swarm_tool(&self) -> bool {
+        !self.is_pending_session()
+            && self.preview_state.is_none()
+            && self.items.iter().rev().any(|item| {
+                matches!(
+                    item,
+                    Item::Tool {
+                        name,
+                        done: false,
+                        error: None,
+                        ..
+                    } if matches!(name.as_str(), "swarm" | "subagent")
+                )
+            })
+    }
+
+    /// The model is actually orchestrating right now: subagents are
+    /// running, or a swarm tool call is in flight. Merely having Swarm
+    /// effort selected (standby) does not count, so no banner, badge or
+    /// glow is shown until real parallel work exists.
+    pub(crate) fn is_swarm_orchestrating(&self) -> bool {
+        !self.is_side_document()
+            && self.preview_state.is_none()
+            && (self.swarm_active_workers > 0 || self.has_running_swarm_tool())
+    }
+
+    pub(crate) fn set_swarm_runtime_status(
+        &mut self,
+        active_workers: usize,
+        total_workers: usize,
+        global_enabled: bool,
+        max_concurrent: usize,
+        root_effort: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.swarm_active_workers == active_workers
+            && self.swarm_total_workers == total_workers
+            && self.swarm_global_enabled == global_enabled
+            && self.swarm_max_concurrent == max_concurrent
+            && self.swarm_root_effort == root_effort
+        {
+            return;
+        }
+        let active_changed = self.swarm_active_workers != active_workers;
+        self.swarm_active_workers = active_workers;
+        self.swarm_total_workers = total_workers;
+        self.swarm_global_enabled = global_enabled;
+        self.swarm_max_concurrent = max_concurrent;
+        self.swarm_root_effort = root_effort.to_string();
+        if active_changed {
+            // The top session tab mirrors the orchestrating state, and it
+            // lives in the workspace view, not this panel.
+            cx.refresh_windows();
+        }
+        cx.notify();
+    }
+
     /// Levels the serving model accepts.
     pub(super) fn effort_ladder(&self) -> Vec<&'static str> {
         effort::ladder_for_route(
@@ -96,6 +167,7 @@ impl Panel {
             operation: SessionOperation::SetEffort(level.to_string()),
         });
         self.sync_effort_menu(cx);
+        cx.refresh_windows();
         cx.notify();
         true
     }
@@ -233,6 +305,7 @@ impl Panel {
             self.pending_effort = None;
         }
         self.sync_effort_menu(cx);
+        cx.refresh_windows();
         cx.notify();
     }
 
@@ -467,5 +540,114 @@ mod tests {
             "",
             "the menu closes after choosing"
         );
+    }
+
+    /// Swarm has three faces: single-agent, Swarm standby, and the model
+    /// actually orchestrating. Only the last one lights the composer's
+    /// live dot and topology shortcut plus the top-tab badge, and it all
+    /// goes dark again when the workers and the swarm tool finish.
+    #[gpui::test]
+    fn swarm_indicator_lights_only_while_actually_orchestrating(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, vcx, commands) = setup(cx, "openai", "gpt-5.6-sol", Some("high"));
+        const DARK: [&str; 4] = [
+            "panel-swarm-banner",
+            "panel-swarm-live-dot",
+            "panel-swarm-live-graph",
+            "live-session-tab-0-swarm",
+        ];
+        let assert_dark = |vcx: &mut gpui::VisualTestContext, phase: &str| {
+            for selector in DARK {
+                assert!(
+                    vcx.debug_bounds(selector).is_none(),
+                    "{phase}: {selector} must stay dark"
+                );
+            }
+        };
+        vcx.run_until_parked();
+        assert_dark(vcx, "single-agent mode");
+
+        // Standby: Swarm effort is on, but nothing is orchestrating yet.
+        panel.update(vcx, |panel, cx| {
+            assert!(panel.toggle_swarm_mode(cx));
+            panel.set_swarm_runtime_status(0, 0, true, 3, "xhigh", cx);
+            assert!(panel.is_swarm_mode());
+            assert!(!panel.is_swarm_orchestrating());
+        });
+        vcx.run_until_parked();
+        assert_dark(vcx, "swarm standby");
+        assert!(
+            vcx.debug_bounds("panel-swarm-toggle").is_some(),
+            "standby keeps the quiet swarm toggle pill"
+        );
+
+        // Orchestrating via live worker counts.
+        panel.update(vcx, |panel, cx| {
+            panel.set_swarm_runtime_status(2, 3, true, 3, "xhigh", cx);
+            assert!(panel.is_swarm_orchestrating());
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("panel-swarm-banner").is_none(),
+            "the old banner above the composer must never come back"
+        );
+        for selector in [
+            "panel-swarm-live-dot",
+            "panel-swarm-live-graph",
+            "live-session-tab-0-swarm",
+        ] {
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("expected rendered bounds for {selector}"));
+            assert!(
+                f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
+                "{selector} should have non-zero size"
+            );
+        }
+
+        // Orchestrating via a running swarm tool alone (no worker yet).
+        panel.update(vcx, |panel, cx| {
+            panel.set_swarm_runtime_status(0, 3, true, 3, "xhigh", cx);
+            panel.items.push(Item::Tool {
+                call_id: "swarm-call".into(),
+                name: "swarm".into(),
+                input: "{}".into(),
+                output: String::new(),
+                done: false,
+                error: None,
+            });
+            assert!(panel.has_running_swarm_tool());
+            assert!(panel.is_swarm_orchestrating());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        for selector in [
+            "panel-swarm-live-dot",
+            "panel-swarm-live-graph",
+            "live-session-tab-0-swarm",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "a running swarm tool alone must light {selector}"
+            );
+        }
+
+        // Everything finishes: back to quiet standby, toggle still there.
+        panel.update(vcx, |panel, cx| {
+            if let Some(Item::Tool { done, .. }) = panel.items.iter_mut().last() {
+                *done = true;
+            }
+            panel.set_swarm_runtime_status(0, 0, true, 3, "xhigh", cx);
+            assert!(!panel.is_swarm_orchestrating());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert_dark(vcx, "orchestration finished");
+
+        panel.update(vcx, |panel, cx| {
+            assert!(panel.toggle_swarm_mode(cx));
+        });
+        assert_eq!(sent_efforts(&commands), ["swarm", "high"]);
     }
 }

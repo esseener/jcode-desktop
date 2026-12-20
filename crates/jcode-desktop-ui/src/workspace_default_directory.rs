@@ -91,6 +91,7 @@ impl Workspace {
             .slots
             .get(self.active)
             .map(|slot| slot.panel.entity_id());
+        let removed_row = self.slots[index].row;
         let removed = self.slots.remove(index);
         crate::sounds::play(crate::sounds::Cue::PanelClose, cx);
         let removed_id = removed.panel.entity_id();
@@ -125,6 +126,7 @@ impl Workspace {
         {
             self.row_focus[self.active_row] = Some(slot.panel.entity_id());
         }
+        self.promote_lone_panel_in_row(removed_row, Instant::now());
         self.retarget_camera();
     }
 

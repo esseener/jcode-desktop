@@ -247,7 +247,7 @@ impl Panel {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(Theme::global().TEXT)
-                    .child(notice.title().to_owned()),
+                    .child(jcode_desktop_i18n::tr_owned(notice.title())),
             )
             .when(notice.shows_error(), |el| {
                 el.child(self.render_recovery_error(index, &notice.detail, window, cx))
@@ -273,7 +273,13 @@ impl Panel {
                 notice
                     .provider_stop_reason
                     .as_ref()
-                    .map(|reason| div().child(format!("Provider stop reason: {reason}"))),
+                    .map(|reason| {
+                        div().child(if jcode_desktop_i18n::is_zh() {
+                            format!("服务商停止原因：{reason}")
+                        } else {
+                            format!("Provider stop reason: {reason}")
+                        })
+                    }),
             )
             .into_any_element()
     }

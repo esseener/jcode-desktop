@@ -21,6 +21,12 @@ const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/
 /// Read an image without accidentally choosing the text/URI flavour commonly
 /// published alongside copied images.
 pub fn read() -> Result<Option<ClipboardImage>, String> {
+    // Tests must be deterministic and must not touch the host clipboard: a
+    // screenshot the user just took would otherwise hijack text-paste tests
+    // that drive the in-process GPUI clipboard mock. Image paste itself is
+    // covered by tests calling `attach_image` directly.
+    #[cfg(test)]
+    return Ok(None);
     if let Some((media_type, bytes)) = read_wayland() {
         return decode_metadata(media_type, bytes).map(Some);
     }

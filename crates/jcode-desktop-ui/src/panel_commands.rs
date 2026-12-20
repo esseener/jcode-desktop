@@ -41,7 +41,10 @@ fn setting_choices(key: &str) -> &'static str {
 impl Panel {
     pub(super) fn handle_desktop_command(&mut self, content: &str, cx: &mut Context<Self>) -> bool {
         let (command, args) = split_command(content);
-        if let Some(key) = display_key(command) {
+        let is_git_diff_flag = command == "/diff" && matches!(args, "--staged" | "--cached");
+        if !is_git_diff_flag
+            && let Some(key) = display_key(command)
+        {
             let mut value = args.to_ascii_lowercase();
             if value.is_empty() && key == "diff_display" {
                 value = "cycle".into();
@@ -639,5 +642,22 @@ mod tests {
             std::fs::read_to_string(directory.path().join("untracked.txt")).unwrap(),
             "hello"
         );
+    }
+
+    #[gpui::test]
+    fn diff_staged_reaches_git_diff_instead_of_display_mode_error(cx: &mut gpui::TestAppContext) {
+        let (bridge, _commands) = crate::harness::spawn_recording();
+        let panel = cx.new(|cx| Panel::new("s".into(), None, None, bridge, cx));
+        panel.update(cx, |panel, cx| {
+            assert!(panel.handle_desktop_command("/diff --staged", cx));
+            let last = match panel.items.last() {
+                Some(Item::Error(msg)) => msg.clone(),
+                other => panic!("expected git diff error without working_dir, got {other:?}"),
+            };
+            assert!(
+                last.contains("working directory"),
+                "expected git diff path, got: {last}"
+            );
+        });
     }
 }

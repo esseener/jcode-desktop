@@ -12,11 +12,39 @@ enum RecoveryKind {
     Other,
 }
 
+fn classification_text(message: &str) -> String {
+    if !message.contains('\n') {
+        return message.to_ascii_lowercase();
+    }
+    // Exclude request metadata and troubleshooting hints (such as `model: ...`
+    // or `Local endpoint hint: ... selected model is loaded`) so unrelated 400
+    // or 503 responses are not misclassified as unavailable-model errors.
+    message
+        .lines()
+        .filter_map(|line| {
+            let lower = line.trim().to_ascii_lowercase();
+            if lower.starts_with("endpoint:")
+                || lower.starts_with("model:")
+                || lower.starts_with("auth:")
+                || lower.starts_with("local endpoint hint:")
+                || lower.starts_with("ollama hint:")
+                || lower.starts_with("lm studio hint:")
+                || lower.starts_with("hint:")
+            {
+                None
+            } else {
+                Some(lower)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn recovery_kind(message: &str) -> RecoveryKind {
     if jcode_base::provider::parse_failover_prompt_message(message).is_some() {
         return RecoveryKind::Failover;
     }
-    let message = message.to_ascii_lowercase();
+    let message = classification_text(message);
     if message.contains("no tokens/providers left") {
         return RecoveryKind::Quota;
     }

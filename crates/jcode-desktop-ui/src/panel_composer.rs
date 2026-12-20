@@ -10,8 +10,12 @@ use super::*;
 
 /// Pill height.
 pub(super) const TAB_HEIGHT: f32 = 22.;
-/// Diameter of the composer's primary send/stop control.
-const SEND_BUTTON_SIZE: f32 = 24.;
+/// Diameter shared by the in-box circular controls (attachment, microphone, send/stop), matching VOICE_BUTTON_SIZE.
+pub(super) const COMPOSER_CIRCLE_BUTTON_SIZE: f32 = jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE;
+pub(super) const SEND_BUTTON_SIZE: f32 = COMPOSER_CIRCLE_BUTTON_SIZE;
+pub(super) const ATTACH_BUTTON_SIZE: f32 = COMPOSER_CIRCLE_BUTTON_SIZE;
+const PLUS_ICON_SIZE: f32 = 12.;
+const PLUS_BAR_THICKNESS: f32 = 2.;
 /// Gap between the input and the pill row below it.
 const PILL_GAP: f32 = 6.;
 /// Clearance between the composer pill row and the panel's bottom edge.
@@ -25,7 +29,7 @@ const DOCK_FADE: f32 = 28.;
 const DOCK_VEIL_ALPHA: f32 = 0.86;
 /// Right padding reserves room for both the attachment and voice buttons.
 /// Extra space for the attachment pill includes the gap between controls.
-const ATTACHMENT_SPACE: f32 = TAB_HEIGHT + 4.;
+const ATTACHMENT_SPACE: f32 = ATTACH_BUTTON_SIZE + CONTROL_GAP;
 /// Gap between the controls inside the input's right edge.
 const CONTROL_GAP: f32 = 4.;
 /// Breathing room between the draft text and the right-side controls.
@@ -33,7 +37,7 @@ const CONTROL_BREATHING: f32 = 14.;
 /// Production right padding: attachment pill, microphone, and send/stop
 /// button, plus the edge inset and breathing room.
 const COMPACT_TRAILING_SPACE: f32 = VOICE_INSET
-    + TAB_HEIGHT
+    + ATTACH_BUTTON_SIZE
     + CONTROL_GAP
     + jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE
     + CONTROL_GAP
@@ -117,6 +121,20 @@ impl Panel {
         let swarm_on = !acp_managed && self.reasoning_effort.as_deref() == Some("swarm");
         let supports_swarm_effort = self.supports_swarm_orchestration();
         let show_swarm_toggle = !self.is_side_document() && self.preview_state.is_none();
+        let swarm_orchestrating = self.is_swarm_orchestrating();
+        let swarm_active_workers = self.swarm_active_workers;
+        let swarm_global_enabled = self.swarm_global_enabled;
+        let swarm_zh = jcode_desktop_i18n::is_zh();
+        let swarm_cyan = gpui::rgb(0x38d9f5);
+        if swarm_orchestrating
+            && !cx.reduce_motion()
+            && !crate::config::get().appearance.reduce_motion
+            && !crate::harness::screenshot_mode()
+        {
+            // The live pill's canvas glow repaints from this clock every
+            // frame; keep the panel animating while orchestration runs.
+            window.request_animation_frame();
+        }
         let limits = (!screenshot_mode)
             .then(|| self.limits_summary(cx))
             .flatten();
@@ -294,41 +312,220 @@ impl Panel {
                         )
                     })
                     .children(show_swarm_toggle.then(|| {
+                        let pill_label = if swarm_orchestrating {
+                            if swarm_active_workers > 0 {
+                                if swarm_zh {
+                                    format!("编排中 · {swarm_active_workers}")
+                                } else {
+                                    format!("Swarm · {swarm_active_workers}")
+                                }
+                            } else if swarm_zh {
+                                "编排中".to_string()
+                            } else {
+                                "Swarming".to_string()
+                            }
+                        } else if swarm_on && !swarm_global_enabled {
+                            if swarm_zh {
+                                "集群（总关）".to_string()
+                            } else {
+                                "Swarm (Off)".to_string()
+                            }
+                        } else if swarm_on {
+                            crate::tr("Swarm: On").to_string()
+                        } else {
+                            crate::tr("Swarm").to_string()
+                        };
                         composer_pill("panel-swarm-toggle")
-                            .flex_shrink(3.)
+                            .flex_shrink(if swarm_on || swarm_orchestrating {
+                                1.
+                            } else {
+                                3.
+                            })
                             .min_w(px(36.))
-                            .when(swarm_on, |pill| {
-                                pill.bg(theme.ACCENT_DIM).text_color(theme.ACCENT)
+                            .when(swarm_orchestrating, |pill| {
+                                pill.relative()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(swarm_cyan.opacity(0.7))
+                                    .text_color(swarm_cyan)
                             })
-                            .when(!swarm_on && supports_swarm_effort, |pill| {
-                                pill.text_color(theme.TEXT_DIM)
-                            })
-                            .when(!swarm_on && !supports_swarm_effort, |pill| {
-                                pill.text_color(theme.TEXT_FAINT)
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(if swarm_on {
-                                        crate::tr("Swarm: On")
-                                    } else {
-                                        crate::tr("Swarm")
-                                    }),
+                            .when(
+                                swarm_on && !swarm_orchestrating && swarm_global_enabled,
+                                |pill| {
+                                    pill.bg(theme.ACCENT_DIM)
+                                        .border_1()
+                                        .border_color(theme.ACCENT.opacity(0.45))
+                                        .text_color(theme.ACCENT)
+                                },
                             )
+                            .when(
+                                swarm_on && !swarm_orchestrating && !swarm_global_enabled,
+                                |pill| {
+                                    pill.bg(theme.WARN.opacity(0.10))
+                                        .border_1()
+                                        .border_color(theme.WARN.opacity(0.45))
+                                        .text_color(theme.WARN)
+                                },
+                            )
+                            .when(
+                                !swarm_on && !swarm_orchestrating && supports_swarm_effort,
+                                |pill| pill.text_color(theme.TEXT_DIM),
+                            )
+                            .when(
+                                !swarm_on && !swarm_orchestrating && !supports_swarm_effort,
+                                |pill| pill.text_color(theme.TEXT_FAINT),
+                            )
+                            .when(swarm_orchestrating, |pill| {
+                                pill.child(
+                                    gpui::canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, window, cx| {
+                                            if !bounds.intersects(&window.content_mask().bounds) {
+                                                return;
+                                            }
+                                            let reduce_motion = cx.reduce_motion()
+                                                || crate::config::get().appearance.reduce_motion;
+                                            let screenshot = crate::harness::screenshot_mode();
+                                            let now = swarm_glow_clock();
+                                            let breath = if reduce_motion || screenshot {
+                                                0.55
+                                            } else {
+                                                0.5 - 0.5
+                                                    * (now / 2.2 * std::f32::consts::TAU).cos()
+                                            };
+                                            let radius = f32::from(bounds.size.height)
+                                                .min(f32::from(bounds.size.width))
+                                                / 2.0;
+                                            window.paint_layer(bounds, |window| {
+                                                window.paint_quad(
+                                                    gpui::fill(
+                                                        bounds,
+                                                        swarm_cyan
+                                                            .opacity(0.10 + 0.14 * breath),
+                                                    )
+                                                    .corner_radii(px(radius)),
+                                                );
+                                                if !reduce_motion && !screenshot {
+                                                    let phase = (now / 1.8).fract();
+                                                    let center =
+                                                        (phase * 1.5 - 0.25).clamp(0.0, 1.0);
+                                                    let lo = (center - 0.28).clamp(0.0, 1.0);
+                                                    let hi = (center + 0.28).clamp(0.0, 1.0);
+                                                    let peak =
+                                                        swarm_cyan.opacity(0.18 + 0.10 * breath);
+                                                    let total_w = f32::from(bounds.size.width);
+                                                    let left = f32::from(bounds.origin.x);
+                                                    for (u0, u1, c0, c1) in [
+                                                        (lo, center, swarm_cyan.opacity(0.), peak),
+                                                        (center, hi, peak, swarm_cyan.opacity(0.)),
+                                                    ] {
+                                                        if u1 <= u0 || total_w <= 0.0 {
+                                                            continue;
+                                                        }
+                                                        let slice = gpui::Bounds::new(
+                                                            gpui::point(
+                                                                px(left + total_w * u0),
+                                                                bounds.origin.y,
+                                                            ),
+                                                            gpui::size(
+                                                                px(total_w * (u1 - u0)),
+                                                                bounds.size.height,
+                                                            ),
+                                                        )
+                                                        .intersect(&window.content_mask().bounds);
+                                                        window.with_content_mask(
+                                                            Some(gpui::ContentMask {
+                                                                bounds: slice,
+                                                            }),
+                                                            |window| {
+                                                                window.paint_quad(
+                                                                    gpui::fill(
+                                                                        bounds,
+                                                                        gpui::linear_gradient(
+                                                                            90.,
+                                                                            gpui::linear_color_stop(
+                                                                                c0, u0,
+                                                                            ),
+                                                                            gpui::linear_color_stop(
+                                                                                c1, u1,
+                                                                            ),
+                                                                        ),
+                                                                    )
+                                                                    .corner_radii(px(radius)),
+                                                                );
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                                window.paint_quad(gpui::quad(
+                                                    bounds,
+                                                    px(radius),
+                                                    gpui::transparent_black(),
+                                                    px(1.),
+                                                    swarm_cyan.opacity(0.45 + 0.45 * breath),
+                                                    gpui::BorderStyle::Solid,
+                                                ));
+                                            });
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            })
+                            .when(swarm_orchestrating, |pill| {
+                                pill.child(
+                                    div()
+                                        .debug_selector(|| "panel-swarm-live-dot".into())
+                                        .flex_none()
+                                        .relative()
+                                        .size(px(11.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(swarm_cyan.opacity(0.55))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .size(px(4.5))
+                                                .rounded_full()
+                                                .bg(swarm_cyan),
+                                        ),
+                                )
+                            })
+                            .child(div().min_w_0().truncate().child(pill_label))
                             .tooltip(move |_, cx| {
                                 let tip = if acp_managed {
-                                    if jcode_desktop_i18n::is_zh() {
+                                    if swarm_zh {
                                         "Antigravity ACP 由外部代理托管工具，不支持 Jcode 集群编排（点击切换直连模型）".to_string()
                                     } else {
                                         "Antigravity ACP cannot run Jcode Swarm (click to switch to a direct model)".to_string()
+                                    }
+                                } else if swarm_orchestrating {
+                                    if swarm_active_workers > 0 {
+                                        if swarm_zh {
+                                            format!("子代理编排运行中 · {swarm_active_workers} 个正在并行执行（点击切换 Swarm 开关）")
+                                        } else {
+                                            format!("Subagents orchestrating · {swarm_active_workers} running in parallel (click to toggle Swarm)")
+                                        }
+                                    } else if swarm_zh {
+                                        "Swarm 工具调度中（点击切换 Swarm 开关）".to_string()
+                                    } else {
+                                        "Swarm tool call in flight (click to toggle Swarm)".to_string()
+                                    }
+                                } else if swarm_on && !swarm_global_enabled {
+                                    if swarm_zh {
+                                        "全局总开关已关闭：点击打开编排中心开启全局开关，当前不会派生子代理".to_string()
+                                    } else {
+                                        "Global swarm toggle is off: open the orchestration center to turn it on; no subagents will spawn".to_string()
                                     }
                                 } else if swarm_on || supports_swarm_effort {
                                     crate::tr(
                                         "Toggle swarm orchestration mode (auto-delegate parallel subagents)",
                                     )
                                     .to_string()
-                                } else if jcode_desktop_i18n::is_zh() {
+                                } else if swarm_zh {
                                     "当前模型不支持 Swarm 编排档：点击可切换至支持编排的模型（如 OpenAI / Claude / DeepSeek）".to_string()
                                 } else {
                                     "Current model does not support Swarm effort: click to switch model".to_string()
@@ -341,6 +538,50 @@ impl Panel {
                                 }
                                 cx.stop_propagation();
                             }))
+                    }))
+                    .children((show_swarm_toggle && swarm_orchestrating).then(|| {
+                        let source_id = cx.entity_id();
+                        div()
+                            .id("panel-swarm-live-graph")
+                            .debug_selector(|| "panel-swarm-live-graph".into())
+                            .flex_none()
+                            .w(px(22.))
+                            .h(px(TAB_HEIGHT))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(theme.ACCENT_DIM)
+                            .border_1()
+                            .border_color(swarm_cyan.opacity(0.55))
+                            .text_color(swarm_cyan)
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.USER_BG))
+                            .child("◈")
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| {
+                                    super::usage::MeterTooltip(
+                                        if swarm_zh {
+                                            "查看实时编排拓扑图"
+                                        } else {
+                                            "View live orchestration graph"
+                                        }
+                                        .into(),
+                                    )
+                                })
+                                .into()
+                            })
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(crate::ui_actions::WorkspaceSlashCommand {
+                                        source: source_id,
+                                        content: "/graphvis".into(),
+                                    }),
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            })
                     }))
                     .children(self.render_context_meter()),
             )
@@ -462,13 +703,26 @@ impl Panel {
                             .gap_1()
                             .when(!self.demo, |el| {
                                 el.child(
-                                    composer_pill("attach-files")
+                                    div()
+                                        .id("attach-files")
+                                        .debug_selector(|| "attach-files".into())
+                                        .group("attach-files-hover")
                                         .flex_none()
-                                        .w(px(TAB_HEIGHT))
-                                        .px_0()
+                                        .size(px(ATTACH_BUTTON_SIZE))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
                                         .justify_center()
-                                        .text_size(px(16.))
-                                        .child("+")
+                                        .bg(theme.prompt_background(usize::MAX))
+                                        .text_color(theme.TEXT_DIM)
+                                        .cursor_pointer()
+                                        .hover(|el| {
+                                            el.text_color(theme.TEXT).bg(theme.USER_BG)
+                                        })
+                                        .child(attach_plus_icon(
+                                            theme.TEXT_DIM.into(),
+                                            theme.TEXT.into(),
+                                        ))
                                         .tooltip(|_, cx| {
                                             cx.new(|_| {
                                                 super::usage::MeterTooltip(
@@ -553,10 +807,21 @@ impl Panel {
                                                 .into()
                                             })
                                             .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                    .child("↑"),
+                                                gpui::svg()
+                                                    .debug_selector(|| {
+                                                        "composer-send-icon".into()
+                                                    })
+                                                    .data(
+                                                        include_bytes!(
+                                                            "../../../assets/icons/arrow-up.svg"
+                                                        ) as &'static [u8],
+                                                    )
+                                                    .text_color(if has_draft {
+                                                        theme.BG
+                                                    } else {
+                                                        theme.TEXT_FAINT
+                                                    })
+                                                    .size(px(14.)),
                                             )
                                             .on_click(cx.listener(move |panel, _, window, cx| {
                                                 if has_draft {
@@ -804,6 +1069,13 @@ impl Panel {
     }
 }
 
+/// Seconds since a process-wide epoch, shared by every glowing swarm pill
+/// so all of them breathe and sweep in lockstep.
+fn swarm_glow_clock() -> f32 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
+}
+
 pub(super) fn composer_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
     let theme = Theme::global();
     div()
@@ -822,6 +1094,43 @@ pub(super) fn composer_pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|el| el.text_color(theme.TEXT).bg(theme.USER_BG))
+}
+
+/// The attachment `+` drawn from two bars inset by exactly half the slack,
+/// so the cross is geometrically centred in its square box (and therefore
+/// in the circular button around it) instead of relying on font metrics,
+/// which dropped a text `+` below the centre.
+fn attach_plus_icon(color: gpui::Hsla, hover_color: gpui::Hsla) -> gpui::Div {
+    let offset = (PLUS_ICON_SIZE - PLUS_BAR_THICKNESS) / 2.;
+    div()
+        .debug_selector(|| "attach-files-plus-icon".into())
+        .relative()
+        .flex_none()
+        .size(px(PLUS_ICON_SIZE))
+        .child(
+            div()
+                .debug_selector(|| "attach-files-plus-horizontal".into())
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(offset))
+                .h(px(PLUS_BAR_THICKNESS))
+                .rounded_full()
+                .bg(color)
+                .group_hover("attach-files-hover", move |el| el.bg(hover_color)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "attach-files-plus-vertical".into())
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(offset))
+                .w(px(PLUS_BAR_THICKNESS))
+                .rounded_full()
+                .bg(color)
+                .group_hover("attach-files-hover", move |el| el.bg(hover_color)),
+        )
 }
 
 /// `claude-opus-4-8` reads `Opus 4.8`. The provider already appears in the

@@ -2,7 +2,7 @@
 use super::*;
 
 #[gpui::test]
-fn clicking_transcript_background_unfocuses_until_typing(cx: &mut gpui::TestAppContext) {
+fn clicking_transcript_background_focuses_input_directly(cx: &mut gpui::TestAppContext) {
     let (workspace, vcx) = two_conversations(cx);
     let first = workspace.read_with(vcx, |w, _| w.test_panel(0).unwrap());
     let bounds = vcx.debug_bounds("panel-0").unwrap();
@@ -12,25 +12,8 @@ fn clicking_transcript_background_unfocuses_until_typing(cx: &mut gpui::TestAppC
         Default::default(),
     );
     vcx.run_until_parked();
-    vcx.update(|window, cx| {
-        assert!(
-            !first
-                .read(cx)
-                .input
-                .read(cx)
-                .focus_handle
-                .is_focused(window)
-        );
-    });
-    let reading_focus = vcx.update(|window, cx| window.focused(cx).unwrap());
-    vcx.simulate_keystrokes("ctrl-c");
-    vcx.run_until_parked();
-    vcx.update(|window, _| assert!(reading_focus.is_focused(window)));
-    vcx.simulate_keystrokes("h e l l o");
-    vcx.run_until_parked();
-    first.read_with(vcx, |panel, cx| {
-        assert_eq!(panel.input.read(cx).content.as_ref(), "hello");
-    });
+    // A plain click with no selection formed focuses the composer at once,
+    // so the caret is visible without needing a first keystroke.
     vcx.update(|window, cx| {
         assert!(
             first
@@ -38,8 +21,148 @@ fn clicking_transcript_background_unfocuses_until_typing(cx: &mut gpui::TestAppC
                 .input
                 .read(cx)
                 .focus_handle
-                .is_focused(window)
+                .is_focused(window),
+            "plain click must focus the composer directly"
         );
+    });
+    vcx.simulate_keystrokes("h e l l o");
+    vcx.run_until_parked();
+    first.read_with(vcx, |panel, cx| {
+        assert_eq!(panel.input.read(cx).content.as_ref(), "hello");
+    });
+}
+
+#[gpui::test]
+fn dragging_transcript_text_keeps_selection_focus_for_copy(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::input::bind_keys);
+    // Few rows, so the first transcript leaf is actually painted (the
+    // 40-row fixture scrolls it out of the virtual list).
+    let (workspace, vcx) = two_panels(cx);
+    for index in 0..2 {
+        let panel = workspace.read_with(vcx, |w, _| w.test_panel(index).unwrap());
+        panel.update(vcx, |panel, cx| panel.test_settled_conversation(3, cx));
+    }
+    vcx.run_until_parked();
+    for _ in 0..120 {
+        if vcx.debug_bounds("composer-dock").is_some() {
+            break;
+        }
+        vcx.executor().advance_clock(Duration::from_millis(16));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+    }
+    assert!(vcx.debug_bounds("composer-dock").is_some());
+    let bounds = vcx.debug_bounds("selectable-text-0-0").unwrap();
+    let start = gpui::point(bounds.left() + px(1.), bounds.center().y);
+    let end = gpui::point(bounds.right() - px(1.), bounds.center().y);
+    vcx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: start,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    vcx.simulate_event(gpui::MouseMoveEvent {
+        position: end,
+        pressed_button: Some(gpui::MouseButton::Left),
+        modifiers: gpui::Modifiers::default(),
+    });
+    vcx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: end,
+        modifiers: gpui::Modifiers::default(),
+        click_count: 1,
+    });
+    vcx.run_until_parked();
+    // Whichever panel owns the dragged leaf, its selection must survive the
+    // release with transcript focus so Ctrl+C still copies it.
+    let owner = workspace.read_with(vcx, |w, cx| {
+        (0..2)
+            .find(|&index| {
+                w.test_panel(index).is_some_and(|panel| {
+                    panel.read(cx).has_nonempty_transcript_selection(cx)
+                })
+            })
+            .expect("drag must form a selection in exactly one panel")
+    });
+    let owner_panel = workspace.read_with(vcx, |w, _| w.test_panel(owner).unwrap());
+    vcx.update(|window, cx| {
+        assert!(
+            !owner_panel
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle
+                .is_focused(window),
+            "a completed drag must not hand focus to the composer"
+        );
+        assert!(
+            owner_panel
+                .read(cx)
+                .transcript_selection_is_focused(window, cx),
+            "a completed drag keeps transcript focus for Ctrl+C"
+        );
+    });
+    vcx.simulate_keystrokes("ctrl-c");
+    vcx.run_until_parked();
+    let copied = vcx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("message 0"));
+    // A later plain click in that panel focuses its composer; the stale
+    // selection must not trap focus on the transcript.
+    let panel_bounds = vcx
+        .debug_bounds(if owner == 0 { "panel-0" } else { "panel-1" })
+        .unwrap();
+    let transcript = vcx.debug_bounds("transcript").unwrap();
+    vcx.simulate_click(
+        gpui::point(panel_bounds.center().x, transcript.center().y),
+        Default::default(),
+    );
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        assert!(
+            owner_panel
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle
+                .is_focused(window),
+            "plain click after a drag must focus the composer"
+        );
+    });
+    workspace.read_with(vcx, |w, _| assert_eq!(w.active, owner));
+}
+
+#[gpui::test]
+fn clicking_inactive_panel_transcript_activates_and_focuses_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (workspace, vcx) = two_conversations(cx);
+    let second_bounds = vcx.debug_bounds("panel-1").unwrap();
+    let transcript = vcx.debug_bounds("transcript").unwrap();
+    vcx.simulate_click(
+        gpui::point(second_bounds.center().x, transcript.center().y),
+        Default::default(),
+    );
+    vcx.run_until_parked();
+    let second = workspace.read_with(vcx, |w, _| w.test_panel(1).unwrap());
+    workspace.read_with(vcx, |w, _| assert_eq!(w.active, 1));
+    vcx.update(|window, cx| {
+        assert!(
+            second
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle
+                .is_focused(window),
+            "clicking an inactive panel must focus its composer"
+        );
+    });
+    vcx.simulate_keystrokes("z");
+    vcx.run_until_parked();
+    second.read_with(vcx, |panel, cx| {
+        assert_eq!(panel.input.read(cx).content.as_ref(), "z");
     });
 }
 
@@ -292,11 +415,24 @@ fn clicking_the_dock_beside_the_composer_activates_its_panel(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn focus_ring_hidden_when_only_one_panel_is_shown(cx: &mut gpui::TestAppContext) {
+fn focus_ring_is_not_shown_in_multi_panel_or_single_panel_view(cx: &mut gpui::TestAppContext) {
     let (workspace, vcx) = two_conversations(cx);
     assert!(
-        vcx.debug_bounds("panel-focus-ring").is_some(),
-        "focus ring should be shown when multiple panels are visible"
+        vcx.debug_bounds("panel-focus-ring").is_none(),
+        "focus ring should not be shown when multiple panels are visible"
+    );
+
+    let composer = vcx.debug_bounds("prompt-input").unwrap();
+    let second = vcx.debug_bounds("panel-1").unwrap();
+    vcx.simulate_click(
+        gpui::point(second.center().x, composer.center().y),
+        gpui::Modifiers::default(),
+    );
+    vcx.run_until_parked();
+    workspace.read_with(vcx, |w, _| assert_eq!(w.active, 1));
+    assert!(
+        vcx.debug_bounds("panel-focus-ring").is_none(),
+        "focus ring should remain hidden after switching active panel"
     );
 
     workspace.update(vcx, |w, cx| {
@@ -309,8 +445,6 @@ fn focus_ring_hidden_when_only_one_panel_is_shown(cx: &mut gpui::TestAppContext)
         cx.notify();
     });
     vcx.run_until_parked();
-    // A sliver of the neighbor may still peek past the edge. That must not
-    // count as a second visible panel.
     assert!(
         vcx.debug_bounds("panel-focus-ring").is_none(),
         "focus ring should be hidden when only one panel is visible"

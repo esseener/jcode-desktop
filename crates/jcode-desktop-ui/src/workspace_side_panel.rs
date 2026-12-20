@@ -203,6 +203,10 @@ impl Workspace {
             }
         }
         // Inserting/removing slots must not change the user's active chat by index.
+        // The retain above may have deleted the only companion panel, and a
+        // revived closing document may have rejoined one: restore this row's
+        // lone-full-width / split-half widths either way.
+        self.normalize_row_widths(row, Instant::now());
         self.active = active_id
             .and_then(|id| {
                 self.slots

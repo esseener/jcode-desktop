@@ -133,6 +133,55 @@ impl Workspace {
         self.notify_wallpaper_changed(cx);
     }
 
+    fn random_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = crate::wallpaper::cycle_random_image() {
+            Self::log_wallpaper_error("random image", error);
+        }
+        self.notify_wallpaper_changed(cx);
+    }
+
+    fn set_wallpaper_auto_switch(
+        &mut self,
+        mode: crate::wallpaper::WallpaperAutoSwitch,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = crate::wallpaper::set_auto_switch(mode) {
+            Self::log_wallpaper_error("set auto-switch mode", error);
+        }
+        self.notify_wallpaper_changed(cx);
+    }
+
+    fn set_wallpaper_auto_switch_minutes(&mut self, minutes: u64, cx: &mut Context<Self>) {
+        if let Err(error) = crate::wallpaper::set_auto_switch_minutes(minutes) {
+            Self::log_wallpaper_error("set auto-switch interval", error);
+        }
+        self.notify_wallpaper_changed(cx);
+    }
+
+    fn adjust_wallpaper_auto_switch_minutes(&mut self, increase: bool, cx: &mut Context<Self>) {
+        let current = crate::wallpaper::state().auto_switch_minutes;
+        let next = if increase {
+            if current < 10 {
+                current + 1
+            } else if current < 60 {
+                (current + 5).min(60)
+            } else {
+                current
+                    .saturating_add(30)
+                    .min(crate::wallpaper::MAX_AUTO_SWITCH_MINUTES)
+            }
+        } else if current > 60 {
+            current.saturating_sub(30).max(60)
+        } else if current > 10 {
+            current.saturating_sub(5).max(10)
+        } else {
+            current
+                .saturating_sub(1)
+                .max(crate::wallpaper::MIN_AUTO_SWITCH_MINUTES)
+        };
+        self.set_wallpaper_auto_switch_minutes(next, cx);
+    }
+
     pub(super) fn pick_wallpaper_folder(&mut self, cx: &mut Context<Self>) {
         let prompt = if jcode_desktop_i18n::is_zh() {
             "选择壁纸文件夹"
@@ -365,6 +414,18 @@ impl Workspace {
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.step_wallpaper(1, cx)),
                     ),
+                )
+                .child(
+                    pill(
+                        "wallpaper-random".into(),
+                        "wallpaper-random".into(),
+                        (if zh { "随机一张" } else { "Shuffle" }).into(),
+                        false,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.random_wallpaper(cx)),
+                    ),
                 );
         }
         sources = sources
@@ -393,6 +454,186 @@ impl Workspace {
                 ),
             );
         section = section.child(sources);
+
+        // Row 2b: automatic rotation mode and interval.
+        if images.len() > 1
+            || !config.folders.is_empty()
+            || config.auto_switch != crate::wallpaper::WallpaperAutoSwitch::Off
+        {
+            let auto = config.auto_switch;
+            let mut mode_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(if zh { "定时切换" } else { "Auto" }),
+                );
+            for (auto_mode, slug, zh_label, en_label) in [
+                (
+                    crate::wallpaper::WallpaperAutoSwitch::Off,
+                    "off",
+                    "关闭",
+                    "Off",
+                ),
+                (
+                    crate::wallpaper::WallpaperAutoSwitch::Ordered,
+                    "ordered",
+                    "顺序",
+                    "Next",
+                ),
+                (
+                    crate::wallpaper::WallpaperAutoSwitch::Random,
+                    "random",
+                    "随机",
+                    "Random",
+                ),
+            ] {
+                mode_row = mode_row.child(
+                    pill(
+                        format!("wallpaper-auto-{slug}"),
+                        format!("wallpaper-auto-{slug}"),
+                        (if zh { zh_label } else { en_label }).into(),
+                        auto == auto_mode,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_wallpaper_auto_switch(auto_mode, cx)
+                        }),
+                    ),
+                );
+            }
+            section = section.child(mode_row);
+
+            let presets = [1u64, 5, 15, 30, 60];
+            let interval_label = if zh {
+                format!("间隔 {}分", config.auto_switch_minutes)
+            } else {
+                format!("Every {}m", config.auto_switch_minutes)
+            };
+            let mut interval_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(interval_label),
+                )
+                .child(
+                    pill(
+                        "wallpaper-auto-minutes-down".into(),
+                        "wallpaper-auto-minutes-down".into(),
+                        "-".into(),
+                        false,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.adjust_wallpaper_auto_switch_minutes(false, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    pill(
+                        "wallpaper-auto-minutes-up".into(),
+                        "wallpaper-auto-minutes-up".into(),
+                        "+".into(),
+                        false,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.adjust_wallpaper_auto_switch_minutes(true, cx)
+                        }),
+                    ),
+                );
+            for minutes in presets {
+                interval_row = interval_row.child(
+                    pill(
+                        format!("wallpaper-auto-minutes-{minutes}"),
+                        format!("wallpaper-auto-minutes-{minutes}"),
+                        (if zh {
+                            format!("{minutes}分")
+                        } else {
+                            format!("{minutes}m")
+                        })
+                        .into(),
+                        config.auto_switch_minutes == minutes,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_wallpaper_auto_switch_minutes(minutes, cx)
+                        }),
+                    ),
+                );
+            }
+            section = section.child(interval_row);
+
+            if auto != crate::wallpaper::WallpaperAutoSwitch::Off {
+                if images.len() < 2 {
+                    section = section.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.TEXT_DIM)
+                            .child(if zh {
+                                "添加至少 2 张壁纸后自动切换"
+                            } else {
+                                "Add at least 2 images to rotate"
+                            }),
+                    );
+                } else if mode != crate::wallpaper::WallpaperMode::Wallpaper {
+                    section = section.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.TEXT_DIM)
+                            .child(if zh {
+                                "切到壁纸模式后生效"
+                            } else {
+                                "Active in Wallpaper mode"
+                            }),
+                    );
+                } else if let Some(remaining_secs) = crate::wallpaper::remaining_auto_switch_secs()
+                {
+                    let status_text = if remaining_secs == 0 {
+                        if zh {
+                            "即将切换壁纸…".to_string()
+                        } else {
+                            "Switching wallpaper…".to_string()
+                        }
+                    } else if remaining_secs < 60 {
+                        if zh {
+                            format!("自动轮换中 · 约 {remaining_secs} 秒后切换")
+                        } else {
+                            format!("Rotating · next in ~{remaining_secs}s")
+                        }
+                    } else {
+                        let mins = remaining_secs.div_ceil(60);
+                        if zh {
+                            format!("自动轮换中 · 约 {mins} 分后切换")
+                        } else {
+                            format!("Rotating · next in ~{mins}m")
+                        }
+                    };
+                    section = section.child(
+                        div()
+                            .debug_selector(|| "wallpaper-auto-status".into())
+                            .text_size(px(10.0))
+                            .text_color(theme.ACCENT)
+                            .child(status_text),
+                    );
+                }
+            }
+        }
 
         // Row 3: dim overlay controls.
         if mode == crate::wallpaper::WallpaperMode::Wallpaper || config.selected.is_some() {
@@ -550,5 +791,122 @@ impl Workspace {
             section = section.child(chips);
         }
         section.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_ui_tests {
+    use super::*;
+
+    fn write_dummy_png(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"png").unwrap();
+    }
+
+    #[gpui::test]
+    fn wallpaper_auto_switch_controls_are_clickable_and_show_intervals(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("walls");
+        write_dummy_png(&folder.join("a.png"));
+        write_dummy_png(&folder.join("b.png"));
+        write_dummy_png(&folder.join("c.png"));
+        let folder_str = folder.to_string_lossy().into_owned();
+
+        let _ = crate::wallpaper::set_auto_switch(crate::wallpaper::WallpaperAutoSwitch::Off);
+        let _ = crate::wallpaper::set_auto_switch_minutes(
+            crate::wallpaper::DEFAULT_AUTO_SWITCH_MINUTES,
+        );
+        crate::wallpaper::add_folder(folder_str.clone()).unwrap();
+
+        let (_workspace, vcx) = cx.add_window_view(move |_, cx| {
+            let mut w = Workspace::for_test(learning::Coach::new(), cx);
+            w.sidebar_view = SidebarView::Theme;
+            w
+        });
+        vcx.run_until_parked();
+
+        // Interval controls must already be visible even when auto-switch is Off.
+        for selector in [
+            "wallpaper-random",
+            "wallpaper-auto-off",
+            "wallpaper-auto-ordered",
+            "wallpaper-auto-random",
+            "wallpaper-auto-minutes-down",
+            "wallpaper-auto-minutes-up",
+            "wallpaper-auto-minutes-1",
+            "wallpaper-auto-minutes-5",
+            "wallpaper-auto-minutes-15",
+            "wallpaper-auto-minutes-30",
+            "wallpaper-auto-minutes-60",
+        ] {
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("expected rendered bounds for {selector}"));
+            assert!(
+                f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
+                "{selector} should have non-zero size"
+            );
+        }
+
+        // Click "顺序"
+        let ordered = vcx.debug_bounds("wallpaper-auto-ordered").unwrap();
+        vcx.simulate_click(ordered.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            crate::wallpaper::state().auto_switch,
+            crate::wallpaper::WallpaperAutoSwitch::Ordered
+        );
+
+        // Click "5分", then "+", then "-"
+        let m5 = vcx.debug_bounds("wallpaper-auto-minutes-5").unwrap();
+        vcx.simulate_click(m5.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(crate::wallpaper::state().auto_switch_minutes, 5);
+
+        let up = vcx.debug_bounds("wallpaper-auto-minutes-up").unwrap();
+        vcx.simulate_click(up.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(crate::wallpaper::state().auto_switch_minutes, 6);
+
+        let down = vcx.debug_bounds("wallpaper-auto-minutes-down").unwrap();
+        vcx.simulate_click(down.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(crate::wallpaper::state().auto_switch_minutes, 5);
+
+        // Click "随机"
+        let random_mode = vcx.debug_bounds("wallpaper-auto-random").unwrap();
+        vcx.simulate_click(random_mode.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            crate::wallpaper::state().auto_switch,
+            crate::wallpaper::WallpaperAutoSwitch::Random
+        );
+        assert!(vcx.debug_bounds("wallpaper-auto-status").is_some());
+
+        // Click "随机一张"
+        let before = crate::wallpaper::state().selected;
+        let random_btn = vcx.debug_bounds("wallpaper-random").unwrap();
+        vcx.simulate_click(random_btn.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_ne!(crate::wallpaper::state().selected, before);
+
+        // Click "关闭" and verify interval controls stay visible while active countdown hides.
+        let off = vcx.debug_bounds("wallpaper-auto-off").unwrap();
+        vcx.simulate_click(off.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            crate::wallpaper::state().auto_switch,
+            crate::wallpaper::WallpaperAutoSwitch::Off
+        );
+        assert!(vcx.debug_bounds("wallpaper-auto-minutes-5").is_some());
+        assert!(vcx.debug_bounds("wallpaper-auto-status").is_none());
+
+        let _ = crate::wallpaper::remove_folder(&folder_str);
+        let _ = crate::wallpaper::set_selected(None);
+        let _ = crate::wallpaper::set_mode(crate::wallpaper::WallpaperMode::Default);
     }
 }

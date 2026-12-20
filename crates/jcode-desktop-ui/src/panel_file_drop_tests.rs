@@ -147,3 +147,76 @@ fn picked_video_survives_draft_restore_and_queue_recall_without_an_image_preview
             if item.is_video() && item.preview.is_none() && item.data == "GkXfow=="));
     });
 }
+
+/// The attachment button is one of the composer's three in-box circles: it
+/// must match the microphone (and send/stop) diameter, share their centre
+/// line, and carry a geometrically centred `+` rather than a text glyph
+/// dropped below the centre by font metrics.
+#[gpui::test]
+fn attach_button_is_a_centred_circle_aligned_with_the_voice_button(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+    // The send/stop button is not rendered in test builds, so pin its
+    // diameter to the shared circle size here; in production all three
+    // controls read this one constant.
+    assert_eq!(
+        composer::COMPOSER_CIRCLE_BUTTON_SIZE,
+        jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE
+    );
+    assert_eq!(
+        composer::ATTACH_BUTTON_SIZE,
+        jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE
+    );
+    assert_eq!(
+        composer::SEND_BUTTON_SIZE,
+        jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE
+    );
+    let (panel, vcx) = cx.add_window_view(|_, cx| Panel::new_preview(PreviewState::Empty, cx));
+    let handle = vcx.update(|window, _| window.window_handle());
+    for width in [240., 480., 1440.] {
+        vcx.simulate_window_resize(handle, gpui::size(px(width), px(600.)));
+        panel.update(vcx, |panel, cx| {
+            panel.model = Some("claude-opus-4-8".into());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let attach = vcx.debug_bounds("attach-files").unwrap();
+        let voice = vcx.debug_bounds("voice-toggle").unwrap();
+        let icon = vcx.debug_bounds("attach-files-plus-icon").unwrap();
+        let horizontal = vcx.debug_bounds("attach-files-plus-horizontal").unwrap();
+        let vertical = vcx.debug_bounds("attach-files-plus-vertical").unwrap();
+        let editor = vcx.debug_bounds("prompt-editor").unwrap();
+        // A circle matching the voice button height, centred on the same
+        // line, left of the microphone and clear of the editor text.
+        assert_eq!(attach.size.width, attach.size.height, "attach at {width}");
+        assert_eq!(
+            attach.size.height,
+            px(jcode_desktop_voice::chrome::VOICE_BUTTON_SIZE)
+        );
+        assert!(
+            (attach.center().y - voice.center().y).abs() <= px(0.5),
+            "attach and voice centres align at {width}: {attach:?} {voice:?}"
+        );
+        assert!(attach.right() <= voice.left(), "attach precedes voice");
+        assert!(editor.right() <= attach.left(), "editor clears attach");
+        // The 12x12 plus and each of its bars are centred on the circle.
+        assert_eq!(icon.size.width, px(12.));
+        assert_eq!(icon.size.height, px(12.));
+        assert!(
+            (icon.center().x - attach.center().x).abs() <= px(0.5)
+                && (icon.center().y - attach.center().y).abs() <= px(0.5),
+            "plus icon centred in attach at {width}: {icon:?} {attach:?}"
+        );
+        assert!(
+            (horizontal.center().y - attach.center().y).abs() <= px(0.5)
+                && (horizontal.center().x - attach.center().x).abs() <= px(0.5),
+            "horizontal bar centred at {width}: {horizontal:?}"
+        );
+        assert!(
+            (vertical.center().x - attach.center().x).abs() <= px(0.5)
+                && (vertical.center().y - attach.center().y).abs() <= px(0.5),
+            "vertical bar centred at {width}: {vertical:?}"
+        );
+        assert_eq!(horizontal.size.height, px(2.));
+        assert_eq!(vertical.size.width, px(2.));
+    }
+}

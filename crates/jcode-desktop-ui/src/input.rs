@@ -45,6 +45,30 @@ use crate::theme::{Theme, to_hsla};
 const PENDING_COMMAND_NOTICE: &str =
     "Commands are available once connected. Your command is still in the editor.";
 
+const CONTEXT_MENU_WIDTH: f32 = 208.;
+const CONTEXT_MENU_ITEM_HEIGHT: f32 = 32.;
+const CONTEXT_MENU_ITEMS: f32 = 4.;
+
+pub(crate) fn context_menu_shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("\u{2318}{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
+pub(crate) fn clamp_context_menu_position(
+    position: Point<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    width: f32,
+    height: f32,
+) -> Point<Pixels> {
+    let margin = px(8.);
+    let max_x = (viewport.width - px(width) - margin).max(margin);
+    let max_y = (viewport.height - px(height) - margin).max(margin);
+    point(position.x.min(max_x).max(margin), position.y.min(max_y).max(margin))
+}
+
 actions!(
     prompt_input,
     [
@@ -163,6 +187,8 @@ pub struct PromptInput {
     pub content: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,
+    /// Open context menu anchor in window coordinates, if any.
+    context_menu: Option<Point<Pixels>>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     last_layout: Option<PromptLayout>,
@@ -594,6 +620,7 @@ impl PromptInput {
             content: "".into(),
             placeholder: placeholder.into(),
             selected_range: 0..0,
+            context_menu: None,
             selection_reversed: false,
             marked_range: None,
             last_layout: None,
@@ -1180,7 +1207,7 @@ impl PromptInput {
         cx.notify();
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         match crate::clipboard_image::read() {
             Ok(Some(image)) => {
                 self.attach_image(image, cx);
@@ -1338,7 +1365,175 @@ impl PromptInput {
         }
     }
 
+    pub(crate) fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn open_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.context_menu = Some(position);
+        cx.notify();
+    }
+
+    fn on_context_menu_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        window.focus(&self.focus_handle, cx);
+        self.open_context_menu(event.position, cx);
+    }
+
+    fn context_menu_item(
+        selector: &'static str,
+        label: &'static str,
+        shortcut: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let mut item = div()
+            .id(selector)
+            .debug_selector(move || selector.to_string())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .w_full()
+            .h(px(CONTEXT_MENU_ITEM_HEIGHT))
+            .px(px(10.))
+            .rounded_full()
+            .text_size(px(13.));
+        item = if enabled {
+            item.cursor_pointer()
+                .text_color(theme.TEXT)
+                .hover(|el| el.bg(theme.HEADER_BG))
+                .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+        } else {
+            item.cursor_default().text_color(theme.TEXT_FAINT)
+        };
+        item.child(crate::tr(label))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.TEXT_FAINT)
+                    .child(shortcut),
+            )
+            .into_any_element()
+    }
+
+    fn render_context_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(position) = self.context_menu else {
+            return div().into_any_element();
+        };
+        let theme = Theme::global();
+        let viewport = window.viewport_size();
+        let menu_height = CONTEXT_MENU_ITEMS * CONTEXT_MENU_ITEM_HEIGHT + 14.;
+        let clamped = clamp_context_menu_position(position, viewport, CONTEXT_MENU_WIDTH, menu_height);
+        let has_selection = !self.selected_range.is_empty();
+        let has_content = !self.content.is_empty();
+        let menu = div()
+            .debug_selector(|| "input-context-menu".into())
+            .w(px(CONTEXT_MENU_WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.PANEL_BORDER)
+            .bg(theme.popover_background())
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_mouse_down(MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(Self::context_menu_item(
+                "input-context-cut",
+                "Cut",
+                context_menu_shortcut("X"),
+                has_selection,
+                cx,
+                |this, window, cx| {
+                    this.cut(&Cut, window, cx);
+                    this.close_context_menu(cx);
+                },
+            ))
+            .child(Self::context_menu_item(
+                "input-context-copy",
+                "Copy",
+                context_menu_shortcut("C"),
+                has_selection,
+                cx,
+                |this, window, cx| {
+                    this.copy(&Copy, window, cx);
+                    this.close_context_menu(cx);
+                },
+            ))
+            .child(Self::context_menu_item(
+                "input-context-paste",
+                "Paste",
+                context_menu_shortcut("V"),
+                true,
+                cx,
+                |this, window, cx| {
+                    this.paste(&Paste, window, cx);
+                    this.close_context_menu(cx);
+                },
+            ))
+            .child(Self::context_menu_item(
+                "input-context-select-all",
+                "Select all",
+                context_menu_shortcut("A"),
+                has_content,
+                cx,
+                |this, window, cx| {
+                    this.select_all(&SelectAll, window, cx);
+                    this.close_context_menu(cx);
+                },
+            ));
+        gpui::deferred(
+            gpui::anchored()
+                .position(point(px(0.), px(0.)))
+                .child(
+                    div()
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .child(
+                            div()
+                                .id("input-context-menu-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                    this.close_context_menu(cx);
+                                    cx.stop_propagation();
+                                }))
+                                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                                    this.close_context_menu(cx);
+                                    cx.stop_propagation();
+                                })),
+                        )
+                        .child(div().absolute().left(clamped.x).top(clamped.y).child(menu)),
+                ),
+        )
+        .with_priority(90)
+        .into_any_element()
+    }
+
     fn clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.is_some() {
+            self.close_context_menu(cx);
+            return;
+        }
         if let Some(cancel) = &self.on_overlay_cancel {
             if cancel(cx) {
                 return;
@@ -2401,6 +2596,7 @@ impl Render for PromptInput {
             });
         }
         let attachment_overlay = self.render_paste_preview(window);
+        let context_menu_overlay = self.render_context_menu(window, cx);
         let preview_index = attachment_overlay.as_ref().and_then(|_| {
             self.attachment_preview
                 .as_ref()
@@ -2479,6 +2675,7 @@ impl Render for PromptInput {
         div()
             .debug_selector(|| "prompt-input".into())
             .children(attachment_overlay)
+            .child(context_menu_overlay)
             .flex()
             .flex_col()
             .key_context("PromptInput")
@@ -2644,6 +2841,16 @@ impl Render for PromptInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::on_context_menu_mouse_down),
+            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.has_context_menu() {
+                    this.close_context_menu(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .w_full()
             .min_w_0()
             .flex_none()

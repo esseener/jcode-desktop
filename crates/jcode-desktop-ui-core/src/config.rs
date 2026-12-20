@@ -701,12 +701,33 @@ fn persist_wallpaper_at(
     let dim = config.dim.to_string();
     let uniform_dim = config.uniform_dim.to_string();
     let dims = toml_inline(&config.dims)?;
+    let auto_switch = toml_inline(&config.auto_switch)?;
+    let auto_switch_minutes = config.auto_switch_minutes.to_string();
+    let last_switched_at = config
+        .last_switched_at
+        .map(|ts| ts.to_string())
+        .unwrap_or_else(|| "0".to_owned());
     persist_value_at(path, standalone, "wallpaper", "mode", &mode)?;
     persist_value_at(path, standalone, "wallpaper", "folders", &folders)?;
     persist_value_at(path, standalone, "wallpaper", "selected", &selected)?;
     persist_value_at(path, standalone, "wallpaper", "dim", &dim)?;
     persist_value_at(path, standalone, "wallpaper", "uniform_dim", &uniform_dim)?;
     persist_value_at(path, standalone, "wallpaper", "dims", &dims)?;
+    persist_value_at(path, standalone, "wallpaper", "auto_switch", &auto_switch)?;
+    persist_value_at(
+        path,
+        standalone,
+        "wallpaper",
+        "auto_switch_minutes",
+        &auto_switch_minutes,
+    )?;
+    persist_value_at(
+        path,
+        standalone,
+        "wallpaper",
+        "last_switched_at",
+        &last_switched_at,
+    )?;
     Ok(())
 }
 
@@ -964,6 +985,49 @@ fn persist_remote_hosts_at(
     )
 }
 
+fn table_header_name(line: &str) -> Option<&str> {
+    let trimmed = line.split('#').next()?.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("[[")
+        .and_then(|value| value.strip_suffix("]]"))
+    {
+        Some(inner.trim())
+    } else if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+    {
+        Some(inner.trim())
+    } else {
+        None
+    }
+}
+
+/// Remove any `[<parent>.<key>]` (or nested) subtable before writing `<key> = <inline>`
+/// inside `[<parent>]`, since tools like `jcode` serialize map fields as subtables and
+/// keeping both produces a TOML duplicate-key error.
+fn strip_conflicting_subtables(lines: &mut Vec<String>, section_path: &str, key: &str) {
+    let target = format!("{section_path}.{key}");
+    let nested_prefix = format!("{target}.");
+    loop {
+        let Some(start) = lines.iter().position(|line| {
+            table_header_name(line)
+                .is_some_and(|header| header == target || header.starts_with(&nested_prefix))
+        }) else {
+            break;
+        };
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.trim_start().starts_with('['))
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        lines.drain(start..end);
+        if start == lines.len() {
+            while lines.last().is_some_and(|line| line.trim().is_empty()) {
+                lines.pop();
+            }
+        }
+    }
+}
+
 fn persist_value_at(
     path: &std::path::Path,
     standalone: bool,
@@ -971,11 +1035,12 @@ fn persist_value_at(
     key: &str,
     value: &str,
 ) -> std::io::Result<()> {
-    let section = if standalone {
-        format!("[{section_name}]")
+    let section_path = if standalone {
+        section_name.to_owned()
     } else {
-        format!("[desktop.{section_name}]")
+        format!("desktop.{section_name}")
     };
+    let section = format!("[{section_path}]");
     let mut text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -994,6 +1059,7 @@ fn persist_value_at(
         }
     };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    strip_conflicting_subtables(&mut lines, &section_path, key);
     let section_index = lines.iter().position(|line| {
         line.split('#')
             .next()
@@ -1078,6 +1144,22 @@ pub fn persist_show_account_email(show: bool) -> std::io::Result<()> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn persist_show_account_email(_show: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn persist_showcase_keys(enabled: bool) -> std::io::Result<()> {
+    persist_value_at(
+        &path(),
+        std::env::var_os("JCODE_DESKTOP_CONFIG").is_some(),
+        "workspace",
+        "showcase_keys",
+        if enabled { "true" } else { "false" },
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn persist_showcase_keys(_enabled: bool) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -1854,6 +1936,9 @@ mod workspace_preference_tests {
             dim: 55,
             uniform_dim: false,
             dims: BTreeMap::from([(r"D:\walls\a.png".to_string(), 80)]),
+            auto_switch: crate::wallpaper::WallpaperAutoSwitch::Random,
+            auto_switch_minutes: 15,
+            last_switched_at: Some(1_797_758_000),
         };
         for standalone in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -1866,6 +1951,62 @@ mod workspace_preference_tests {
             let config = parse(&text, standalone).unwrap().normalize();
             assert_eq!(config.wallpaper, wallpaper);
         }
+
+        // Older configs without auto_switch fields deserialize cleanly to defaults.
+        let legacy = "[desktop.wallpaper]\nmode = \"wallpaper\"\ndim = 65\n";
+        let parsed = parse(legacy, false).unwrap().normalize();
+        assert_eq!(
+            parsed.wallpaper.auto_switch,
+            crate::wallpaper::WallpaperAutoSwitch::Off
+        );
+        assert_eq!(
+            parsed.wallpaper.auto_switch_minutes,
+            crate::wallpaper::DEFAULT_AUTO_SWITCH_MINUTES
+        );
+        assert_eq!(parsed.wallpaper.last_switched_at, None);
+    }
+
+    #[test]
+    fn wallpaper_persist_replaces_existing_dims_subtable_without_duplicate_key() {
+        let existing = concat!(
+            "# keep me\n",
+            "model = \"openai:gpt-5\"\n\n",
+            "[desktop.wallpaper]\n",
+            "dim = 80\n",
+            "folders = ['D:\\BaiduNetdiskDownload\\CLI 壁纸']\n",
+            "mode = \"wallpaper\"\n",
+            "selected = 'D:\\BaiduNetdiskDownload\\CLI 壁纸\\a.png'\n",
+            "uniform_dim = false\n\n",
+            "[desktop.wallpaper.dims]\n",
+            "'D:\\BaiduNetdiskDownload\\CLI 壁纸\\a.png' = 80\n",
+            "'D:\\BaiduNetdiskDownload\\CLI 壁纸\\b -- test.png' = 75\n\n",
+            "[desktop.workspace]\n",
+            "account_sign_in_handled = true\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, existing).unwrap();
+
+        let mut wallpaper = parse(existing, false).unwrap().normalize().wallpaper;
+        assert_eq!(wallpaper.dims.len(), 2);
+        wallpaper.auto_switch = crate::wallpaper::WallpaperAutoSwitch::Random;
+        wallpaper.auto_switch_minutes = 15;
+
+        persist_wallpaper_at(&path, false, &wallpaper).unwrap();
+        let first_text = fs::read_to_string(&path).unwrap();
+        assert!(!first_text.contains("[desktop.wallpaper.dims]"));
+        assert!(first_text.contains("[desktop.workspace]"));
+        let parsed = parse(&first_text, false).unwrap().normalize();
+        assert_eq!(parsed.wallpaper, wallpaper);
+        assert!(parsed.workspace.account_sign_in_handled);
+
+        // Updating again after conversion to inline table also succeeds.
+        wallpaper.auto_switch = crate::wallpaper::WallpaperAutoSwitch::Ordered;
+        wallpaper.auto_switch_minutes = 5;
+        persist_wallpaper_at(&path, false, &wallpaper).unwrap();
+        let second_text = fs::read_to_string(&path).unwrap();
+        let parsed = parse(&second_text, false).unwrap().normalize();
+        assert_eq!(parsed.wallpaper, wallpaper);
     }
 
     #[test]

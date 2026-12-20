@@ -161,6 +161,48 @@ fn local(id: &str) -> bool {
         && !super::remote::is_remote(id)
 }
 
+/// One entry of `swarm-traffic.json` as written by
+/// `jcode_base::swarm_traffic`: a timestamp plus delivery metadata only.
+#[derive(Deserialize)]
+struct TrafficEntry {
+    flight: jcode_base::swarm_traffic::Flight,
+}
+
+/// Whether walking up the ownership chain from `start` reaches `target`.
+/// Used to reject a historical edge that would close a cycle.
+fn reaches(owners: &HashMap<&str, &str>, start: &str, target: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut current = Some(start);
+    while let Some(id) = current {
+        if id == target {
+            return true;
+        }
+        if !seen.insert(id) {
+            return false;
+        }
+        current = owners.get(id).copied();
+    }
+    false
+}
+
+/// Record one ownership link unless it is a self-pair, duplicates an
+/// existing owner, or would close a cycle.
+fn record_parent<'a>(
+    owners: &mut HashMap<&'a str, &'a str>,
+    children: &mut HashMap<&'a str, Vec<&'a str>>,
+    child: &'a str,
+    parent: &'a str,
+) {
+    if child == parent || owners.contains_key(child) || reaches(owners, parent, child) {
+        return;
+    }
+    owners.insert(child, parent);
+    let workers = children.entry(parent).or_default();
+    if !workers.contains(&child) {
+        workers.push(child);
+    }
+}
+
 /// Include the selected session and its entire ownership component, even
 /// when workers have finished and their presence markers have disappeared.
 pub fn snapshot(session_id: &str) -> Vec<Node> {
@@ -220,6 +262,47 @@ fn snapshot_in(
         if let Some(parent) = parent.filter(|&p| p != id && local(p)) {
             owners.insert(id, parent);
             children.entry(parent).or_default().push(id);
+        }
+    }
+    // Historical fallback: the daemon deletes `state/swarm/*.json` once a
+    // worker finishes, so a finished swarm would collapse to the selected
+    // session alone. The traffic feed (bounded, delivery metadata only)
+    // remembers who reported to whom, so rebuild those parent links from
+    // `swarm-traffic.json` alone. Reports name the parent exactly; plain
+    // messages only extend a root that is already connected (usually the
+    // coordinator dispatching work), which cannot invent a sibling parent.
+    let traffic: Vec<TrafficEntry> = read(home.join("swarm-traffic.json")).unwrap_or_default();
+    for entry in &traffic {
+        let flight = &entry.flight;
+        if flight.report && local(&flight.from) && local(&flight.to) && flight.from != flight.to
+        {
+            record_parent(&mut owners, &mut children, &flight.from, &flight.to);
+        }
+    }
+    for entry in &traffic {
+        let flight = &entry.flight;
+        if flight.report || !local(&flight.from) || !local(&flight.to) {
+            continue;
+        }
+        // A dispatch edge: the already-connected root side parents the
+        // still-unowned side. The selected session is never given a parent
+        // from a plain message, and non-root senders are ignored.
+        for (index, (child, parent)) in [
+            (flight.to.as_str(), flight.from.as_str()),
+            (flight.from.as_str(), flight.to.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if child != session_id
+                && !owners.contains_key(child)
+                && !owners.contains_key(parent)
+                && (owners.values().any(|&owner| owner == parent)
+                    || (index == 0 && parent == session_id))
+            {
+                record_parent(&mut owners, &mut children, child, parent);
+                break;
+            }
         }
     }
     // Traverse both directions: opening a worker includes its siblings too.
@@ -463,6 +546,43 @@ mod tests {
         assert_eq!(solo.len(), 1);
         assert_eq!(solo[0].session.session_id, "solo");
         assert!(snapshot_in("../bad", home, home, &presence).is_empty());
+    }
+
+    #[test]
+    fn finished_swarm_is_rebuilt_from_traffic_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for path in ["swarm", "todos", "session-telemetry"] {
+            fs::create_dir(home.join(path)).unwrap();
+        }
+        // No swarm/*.json survive a finished worker; only the bounded
+        // traffic feed remembers who reported to whom.
+        let flight = |id: &str, from: &str, to: &str, report: bool| {
+            json!({"at": 0, "flight": {"id": id, "from": from, "to": to,
+                "report": report, "estimated_tokens": 16}})
+        };
+        fs::write(
+            home.join("swarm-traffic.json"),
+            json!([
+                flight("1", "worker1", "lead", true),
+                flight("2", "worker1", "lead", true),
+                flight("3", "lead", "worker2", false),
+                flight("4", "lead", "worker1", true),
+                flight("5", "../bad", "lead", true),
+                flight("6", "worker1", "worker3", false),
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let presence = HashMap::new();
+        let nodes = snapshot_in("lead", home, home, &presence);
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes, snapshot_in("worker1", home, home, &presence));
+        let node = |id: &str| nodes.iter().find(|n| n.session.session_id == id).unwrap();
+        assert_eq!(node("worker1").parent.as_deref(), Some("lead"));
+        assert_eq!(node("worker2").parent.as_deref(), Some("lead"));
+        assert_eq!(node("lead").parent, None);
+        assert!(nodes.iter().all(|n| n.session.session_id != "worker3"));
     }
 
     #[test]

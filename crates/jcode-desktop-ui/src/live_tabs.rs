@@ -26,6 +26,34 @@ const TAB_GROUP_GAP: f32 = 28.0;
 const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2.25v11.5M2.25 8h11.5" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round"/></svg>"#;
 /// Hover group shared by the production plus pill and its icon.
 const PLUS_HOVER_GROUP: &str = "tab-new-session-plus";
+/// Geometrically centered close glyph (the cross is symmetric about the
+/// viewBox center), drawn as a vector so font baseline/line-height metrics
+/// cannot push it below the button's circular center like a multiplication
+/// character does.
+const CLOSE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round"/></svg>"#;
+/// Diameter of the circular rename/close pills floating over a hovered tab.
+const TAB_ACTION_SIZE: f32 = 20.0;
+/// Gradient strip ahead of the floating tab actions. The title must surrender
+/// this much width too when the actions' backing is translucent.
+const TAB_ACTION_FADE_WIDTH: f32 = 16.0;
+
+/// Extra right padding the hovered title must surrender to the floating
+/// rename/close actions when their translucent backing (wallpaper tabs)
+/// cannot hide glyphs underneath them. With an opaque backing the actions
+/// may float over the title's faded end as before, so nothing is reserved.
+fn hover_action_title_reserve(
+    hot: bool,
+    backing_translucent: bool,
+    show_actions: bool,
+    rename_shown: bool,
+) -> f32 {
+    if !hot || !backing_translucent || !show_actions {
+        return 0.0;
+    }
+    let buttons = TAB_ACTION_SIZE * if rename_shown { 2.0 } else { 1.0 };
+    // Fade strip plus a small safety gap so no glyph reaches the first pill.
+    buttons + TAB_ACTION_FADE_WIDTH + 4.0
+}
 
 /// Secondary minimap chrome must leave a usable navigation track. This is
 /// presentation-only: resizing wider restores the user's minimap preference.
@@ -536,7 +564,7 @@ impl Workspace {
     ) -> Vec<gpui::AnyElement> {
         let pill = |el: gpui::Stateful<gpui::Div>| {
             el.flex_none()
-                .size(px(20.0))
+                .size(px(TAB_ACTION_SIZE))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -549,10 +577,13 @@ impl Workspace {
                 })
         };
         let mut actions = Vec::new();
+        let rename_group: gpui::SharedString = format!("rename-session-hover-{index}").into();
+        let close_group: gpui::SharedString = format!("close-session-hover-{index}").into();
         if can_rename {
             actions.push(
                 pill(div().id("rename-session-button"))
                     .debug_selector(|| "rename-session-button".into())
+                    .group(rename_group.clone())
                     .hover(|style| {
                         style
                             .bg(Theme::global().PANEL_BG)
@@ -567,7 +598,8 @@ impl Workspace {
                         gpui::svg()
                             .data(include_bytes!("../../../assets/icons/pencil.svg"))
                             .size(px(12.0))
-                            .text_color(Theme::global().TEXT_DIM),
+                            .text_color(Theme::global().TEXT_DIM)
+                            .group_hover(rename_group, |el| el.text_color(Theme::global().TEXT)),
                     )
                     .into_any_element(),
             );
@@ -575,7 +607,7 @@ impl Workspace {
         actions.push(
             pill(div().id(("close-session-button", index)))
                 .debug_selector(move || format!("close-session-button-{index}"))
-                .text_size(px(16.0))
+                .group(close_group.clone())
                 .hover(|style| {
                     style
                         .bg(Theme::global().ERROR_BG)
@@ -596,7 +628,14 @@ impl Workspace {
                     this.set_active(index, cx);
                     this.close_panel(&ClosePanel, window, cx);
                 }))
-                .child("×")
+                .child(
+                    gpui::svg()
+                        .debug_selector(move || format!("close-session-icon-{index}"))
+                        .data(CLOSE_ICON)
+                        .size(px(12.0))
+                        .text_color(Theme::global().TEXT_DIM)
+                        .group_hover(close_group, |el| el.text_color(Theme::global().ERROR)),
+                )
                 .into_any_element(),
         );
         actions
@@ -873,7 +912,7 @@ impl Workspace {
                 self.live_tabs.hit_targets.push((index, x));
             }
             let padding = (visible / 12.0).min(6.0);
-            let (title, emoji, ring, outline) = match index {
+            let (title, emoji, ring, outline, swarm_orchestrating, swarm_workers) = match index {
                 Some(index) => {
                     let panel = self.slots[index].panel.read(cx);
                     (
@@ -883,9 +922,11 @@ impl Workspace {
                             .unwrap_or("💫"),
                         panel.tab_ring(),
                         Some(panel.tab_outline()),
+                        panel.is_swarm_orchestrating(),
+                        panel.swarm_active_workers(),
                     )
                 }
-                None => (crate::tr("Empty workspace").into(), "📁", None, None),
+                None => (crate::tr("Empty workspace").into(), "📁", None, None, false, 0),
             };
             let tab_bg = match ring {
                 Some(ring) => background.blend(ring.tint()),
@@ -915,6 +956,16 @@ impl Workspace {
             } else {
                 tab_surface(fill)
             };
+            // On translucent wallpaper tabs the floating actions cannot hide
+            // title glyphs behind them, so a hovered title surrenders the
+            // actions' footprint (fade strip + pills) on its right instead
+            // of letting long titles show through the pencil/close icons.
+            let hover_action_reserve = hover_action_title_reserve(
+                hot,
+                hover_bg.a < 0.99,
+                show_actions,
+                focused && can_rename,
+            );
             let text = div()
                 .absolute()
                 .left(px(exposed_left - current.left))
@@ -922,7 +973,8 @@ impl Workspace {
                 .w(px((visible - 2.0).max(0.0)))
                 .min_w_0()
                 .overflow_hidden()
-                .px(px(padding))
+                .pl(px(padding))
+                .pr(px(padding + hover_action_reserve))
                 .h_full()
                 .flex()
                 .items_center()
@@ -967,6 +1019,47 @@ impl Workspace {
                                     .w(px(20.0))
                                     .bg(fade(fill)),
                             ),
+                    )
+                })
+                .when(swarm_orchestrating && !compact && (focused || visible >= 96.0), |el| {
+                    let badge = if jcode_desktop_i18n::is_zh() {
+                        if swarm_workers > 0 {
+                            format!("编排·{swarm_workers}")
+                        } else {
+                            "编排".to_string()
+                        }
+                    } else if swarm_workers > 0 {
+                        format!("SWARM·{swarm_workers}")
+                    } else {
+                        "SWARM".to_string()
+                    };
+                    el.child(
+                        div()
+                            .debug_selector(move || match index {
+                                Some(index) => format!("live-session-tab-{index}-swarm"),
+                                None => "live-session-empty-tab-swarm".into(),
+                            })
+                            .flex_none()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .bg(gpui::rgb(0x38d9f5).opacity(0.16))
+                            .border_1()
+                            .border_color(gpui::rgb(0x38d9f5).opacity(0.65))
+                            .text_size(px(9.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(gpui::rgb(0x38d9f5))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(5.))
+                                    .rounded_full()
+                                    .bg(gpui::rgb(0x38d9f5)),
+                            )
+                            .child(badge),
                     )
                 });
             tab_bodies.push(
@@ -1053,7 +1146,12 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .opacity(if hot { 1.0 } else { 0.0 })
-                                .child(div().h_full().w(px(16.0)).bg(fade(hover_bg)))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(TAB_ACTION_FADE_WIDTH))
+                                        .bg(fade(hover_bg)),
+                                )
                                 .child(
                                     div()
                                         .h_full()
@@ -1239,7 +1337,6 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded_md()
-                    .when(!caption_plus, |el| el.text_size(px(20.0)))
                     .text_color(Theme::global().TEXT_DIM)
                     .cursor_pointer()
                     .occlude()
@@ -1270,6 +1367,7 @@ impl Workspace {
                     .when(caption_plus, |el| {
                         el.child(
                             gpui::svg()
+                                .debug_selector(|| "tab-new-session-plus-icon".into())
                                 .data(PLUS_ICON)
                                 .size(px(15.0))
                                 .text_color(Theme::global().TEXT_DIM)
@@ -1278,7 +1376,15 @@ impl Workspace {
                                 }),
                         )
                     })
-                    .when(!caption_plus, |el| el.child("+"))
+                    .when(!caption_plus, |el| {
+                        el.child(
+                            gpui::svg()
+                                .debug_selector(|| "tab-new-session-plus-icon".into())
+                                .data(PLUS_ICON)
+                                .size(px(15.0))
+                                .text_color(Theme::global().TEXT_DIM),
+                        )
+                    })
             })
             .when(!crate::window_caption::enabled(), |el| {
                 el.child(
@@ -1293,7 +1399,6 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .rounded_md()
-                        .text_size(px(20.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .cursor_pointer()
                         .occlude()
@@ -1317,7 +1422,13 @@ impl Workspace {
                                 window.dispatch_action(action, cx);
                             }
                         })
-                        .child("×"),
+                        .child(
+                            gpui::svg()
+                                .debug_selector(|| "tab-close-window-icon".into())
+                                .data(CLOSE_ICON)
+                                .size(px(15.0))
+                                .text_color(Theme::global().TEXT_DIM),
+                        ),
                 )
             })
             .into_any_element()
@@ -1674,7 +1785,12 @@ mod tests {
                         .debug_bounds(format!("live-session-tab-{}", row * 3).leak())
                         .unwrap();
                     assert!(label.left() >= track.left() - px(0.01));
-                    assert!(label.right() <= first.left() + px(0.01));
+                    // At tiny widths the per-group label width is fractional
+                    // (8.83px at a 360px window), so pixel snapping can round
+                    // the transparent label box up to a device pixel past the
+                    // tab's left edge. The visible pill is inset inside the
+                    // label box, so allow that single pixel of rounding.
+                    assert!(label.right() <= first.left() + px(1.0));
                     if row > 0 {
                         let previous = vcx
                             .debug_bounds(format!("live-session-tab-{}", row * 3 - 1).leak())
