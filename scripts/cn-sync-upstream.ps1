@@ -90,6 +90,60 @@ function Get-LatestTag {
     return @($result.Lines)[0]
 }
 
+function Assert-RefExists {
+    param(
+        [string]$RepoPath,
+        [string]$Label,
+        [string]$Ref
+    )
+    $check = Invoke-Git $RepoPath @('rev-parse', '--verify', '--quiet', $Ref)
+    if ($check.Code -ne 0 -or [string]::IsNullOrWhiteSpace($check.Text)) {
+        throw "[$Label] 上游目标分支 ref 不存在：$Ref。请先执行 git -C `"$RepoPath`" fetch upstream 并确认远程分支名（桌面端为 upstream/main，jcode 为 upstream/master）。"
+    }
+    Write-Host "[$Label] 上游目标分支 ref 已确认：$Ref ($($check.Text.Substring(0, [Math]::Min(9, $check.Text.Length))))"
+}
+
+# 中文定制核心高风险文件：上游一旦改动这些路径，合并后必须人工复核。
+$HighRiskPatterns = @(
+    'jcode-telemetry-core',
+    'pricing\.rs',
+    'dict_[^/]*\.rs',
+    'package-windows-cn\.ps1'
+)
+
+function Show-HighRiskChanges {
+    param(
+        [string]$RepoPath,
+        [string]$Label
+    )
+    # HEAD^1 为合并前的 cn-main，HEAD 为刚完成的合并提交，两者之差即本次合入的上游变更。
+    $diff = Invoke-Git $RepoPath @('diff', '--name-only', 'HEAD^1', 'HEAD')
+    if ($diff.Code -ne 0) {
+        Write-Host "[$Label] 无法计算本次合入的高风险文件清单（HEAD^1 不可用），请手动执行 git -C `"$RepoPath`" diff --name-only HEAD^1 HEAD 复核。"
+        return
+    }
+    $changed = @($diff.Lines | Where-Object { $_ -and $_.Trim().Length -gt 0 })
+    $hits = @($changed | Where-Object {
+        $path = $_
+        $HighRiskPatterns | Where-Object { $path -match $_ }
+    })
+    Write-Host "[$Label] 本次合入变更文件共 $($changed.Count) 个，其中中文定制核心高风险文件 $($hits.Count) 个："
+    if ($hits.Count -eq 0) {
+        Write-Host '  （未发现高风险文件变更）'
+    } else {
+        $hits | ForEach-Object { Write-Host "  高风险：$_" -ForegroundColor Yellow }
+        Write-Host '  请人工复核以上文件：遥测核心隔离、计价表、中文词典与中文打包脚本最容易被上游覆盖。'
+    }
+}
+
+function Show-RecommendedVerification {
+    Write-Host ''
+    Write-Host '推荐验证命令：'
+    Write-Host '  python scripts/cn-check-i18n.py'
+    Write-Host '  cargo test --config "build.rustc-wrapper=''" -p jcode-desktop-model -p jcode-desktop-updater'
+    Write-Host '  pwsh scripts/screenshot.py target/ui-review.png   # 如本次合入涉及 UI，请目视复核截图'
+}
+
 function Update-LocalBranchFastForward {
     param(
         [string]$RepoPath,
@@ -130,6 +184,10 @@ foreach ($entry in @(@{ Path = $Root; Label = 'jcode-desktop' }, @{ Path = $Jcod
         throw "拉取 $($entry.Label) 的 upstream 失败（退出码 $($fetch.Code)）。请检查网络连接与 upstream 远程配置。"
     }
 }
+
+# 合入前校验上游目标分支 ref 存在，避免在错误 ref 上合并。
+Assert-RefExists $Root 'jcode-desktop' 'upstream/main'
+Assert-RefExists $JcodeRepo 'jcode' 'upstream/master'
 
 # ---- 3. 展示上游变更概览 ---------------------------------------------------
 Write-Host ''
@@ -262,3 +320,10 @@ if ($checkCode -ne 0) {
 }
 Write-Host ''
 Write-Host '上游同步完成，i18n 检查通过。' -ForegroundColor Green
+
+# 合入完成后打印中文定制核心高风险文件变更清单与推荐验证命令。
+Write-Host ''
+Write-Host '===== 合入后高风险文件清单 ====='
+Show-HighRiskChanges $Root 'jcode-desktop'
+Show-HighRiskChanges $JcodeRepo 'jcode'
+Show-RecommendedVerification

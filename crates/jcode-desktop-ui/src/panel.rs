@@ -3354,8 +3354,14 @@ impl Panel {
                 input,
                 cache_read_input,
                 cache_creation_input,
+                effective_budget,
                 ..
             } => {
+                // The daemon-reported effective budget is authoritative for
+                // the context meter; only a positive value replaces it.
+                if let Some(budget) = effective_budget.filter(|&b| b > 0) {
+                    self.context_window = Some(budget as u64);
+                }
                 self.context_tokens =
                     Some(jcode_base::compaction::effective_context_tokens_from_usage(
                         self.provider.as_deref().unwrap_or_default(),
@@ -3363,6 +3369,11 @@ impl Panel {
                         *cache_read_input,
                         *cache_creation_input,
                     ));
+            }
+            ApiEvent::ContextCapChanged {
+                effective_budget, ..
+            } => {
+                self.context_window = (*effective_budget > 0).then_some(*effective_budget as u64);
             }
             ApiEvent::KvCacheMiss { .. } => {
                 if let Some(notice) = cache_miss::CacheMissNotice::from_event(event) {
@@ -6410,9 +6421,33 @@ fn compact_dir(path: &str) -> String {
     }
 }
 
-/// Use the same model capacity catalog as the CLI instead of desktop-only guesses.
+/// Use the same model capacity catalog as the CLI instead of desktop-only
+/// guesses, with a domestic-model family fallback for ids the catalog does
+/// not know (and for the Chinese edition's mainstream families below, whose
+/// contract values are fixed here). The daemon's authoritative
+/// `effective_budget` still wins whenever it is reported.
 fn context_window_for_model(model: &str) -> Option<u64> {
-    jcode_base::provider::context_limit_for_model_with_provider(model, None).map(|n| n as u64)
+    let lower = model.to_ascii_lowercase();
+    let domestic = if lower.contains("glm-5") {
+        Some(200_000)
+    } else if lower.contains("glm-4") {
+        Some(128_000)
+    } else if lower.contains("deepseek") {
+        Some(128_000)
+    } else if lower.contains("qwen") || lower.contains("qwq") {
+        Some(128_000)
+    } else if lower.contains("kimi") || lower.contains("moonshot") {
+        Some(128_000)
+    } else if lower.contains("minimax") {
+        Some(200_000)
+    } else if lower.contains("doubao") || lower.contains("seed") {
+        Some(128_000)
+    } else {
+        None
+    };
+    domestic.or_else(|| {
+        jcode_base::provider::context_limit_for_model_with_provider(model, None).map(|n| n as u64)
+    })
 }
 
 /// Match the TUI's output-token estimate and thresholds, using desktop theme
@@ -8502,6 +8537,19 @@ mod tests {
         );
         assert_eq!(context_window_for_model("gemini-3-pro"), Some(1_000_000));
         assert_eq!(context_window_for_model("mystery"), None);
+        // Mainstream domestic families.
+        assert_eq!(context_window_for_model("deepseek-chat"), Some(128_000));
+        assert_eq!(context_window_for_model("deepseek-v4-pro"), Some(128_000));
+        assert_eq!(context_window_for_model("glm-5-turbo"), Some(200_000));
+        assert_eq!(context_window_for_model("glm-5.1"), Some(200_000));
+        assert_eq!(context_window_for_model("glm-4-air"), Some(128_000));
+        assert_eq!(context_window_for_model("qwen2.5-72b"), Some(128_000));
+        assert_eq!(context_window_for_model("qwq-32b"), Some(128_000));
+        assert_eq!(context_window_for_model("kimi-k2"), Some(128_000));
+        assert_eq!(context_window_for_model("moonshot-v1-8k"), Some(128_000));
+        assert_eq!(context_window_for_model("MiniMax-M2"), Some(200_000));
+        assert_eq!(context_window_for_model("doubao-pro-32k"), Some(128_000));
+        assert_eq!(context_window_for_model("doubao-seed-1.6"), Some(128_000));
     }
 
     #[test]

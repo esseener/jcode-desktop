@@ -1,18 +1,17 @@
 //! Read-only public release metadata and platform release assets.
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
-use std::{
-    borrow::Cow,
-    io::Read,
-    time::Duration,
-};
+use std::{borrow::Cow, io::Read, time::Duration};
 
 /// Chinese edition release channel.
-pub const PUBLIC_RELEASES: &str =
-    "https://github.com/esseener/jcode-desktop/releases/download";
+pub const PUBLIC_RELEASES: &str = "https://github.com/esseener/jcode-desktop/releases/download";
 
 /// Optional base URL override for staging or local release tests.
 pub const RELEASES_URL_ENV: &str = "JCODE_DESKTOP_RELEASES_URL";
+
+/// Optional comma-separated mirror base URLs, tried in order after the
+/// primary channel when a metadata or asset fetch fails.
+pub const RELEASES_MIRRORS_ENV: &str = "JCODE_DESKTOP_RELEASES_MIRRORS";
 
 fn allowed_release_base(raw: &str) -> bool {
     let Some((scheme, rest)) = raw.split_once("://") else {
@@ -52,6 +51,37 @@ fn resolve_releases_base_url(configured: Option<&str>) -> Cow<'static, str> {
 /// public channel.
 pub fn releases_base_url() -> Cow<'static, str> {
     resolve_releases_base_url(std::env::var(RELEASES_URL_ENV).ok().as_deref())
+}
+
+/// Ordered release bases to try: the primary channel first, then each
+/// valid, de-duplicated mirror from `JCODE_DESKTOP_RELEASES_MIRRORS`.
+/// Mirrors must pass the same `allowed_release_base` check as the primary
+/// override (HTTPS, plus loopback HTTP for local tests); anything else is
+/// silently skipped so a hostile or malformed environment cannot downgrade
+/// the channel.
+pub fn candidate_releases_base_urls() -> Vec<String> {
+    candidate_releases_base_urls_from(
+        std::env::var(RELEASES_MIRRORS_ENV).ok().as_deref(),
+        releases_base_url().into_owned(),
+    )
+}
+
+fn candidate_releases_base_urls_from(mirrors: Option<&str>, primary: String) -> Vec<String> {
+    let primary = primary.trim_end_matches('/').to_owned();
+    let mut candidates = vec![primary];
+    let Some(mirrors) = mirrors else {
+        return candidates;
+    };
+    for raw in mirrors.split(',') {
+        let candidate = raw.trim().trim_end_matches('/');
+        if candidate.is_empty() || !allowed_release_base(candidate) {
+            continue;
+        }
+        if !candidates.iter().any(|seen| seen == candidate) {
+            candidates.push(candidate.to_owned());
+        }
+    }
+    candidates
 }
 
 pub fn parse_version(text: &str) -> Result<Version> {
@@ -94,19 +124,33 @@ pub(crate) fn client(user_agent: &str, timeout: Duration) -> Result<reqwest::blo
         .user_agent(user_agent)
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        // Keep HTTPS mandatory unless a loopback test override is active.
-        .https_only(!releases_base_url().starts_with("http://"))
+        // Keep HTTPS mandatory unless a loopback HTTP base (primary test
+        // override or loopback mirror) is among the candidates.
+        .https_only(
+            !candidate_releases_base_urls()
+                .iter()
+                .any(|base| base.starts_with("http://")),
+        )
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()?)
 }
 
 /// Fetch metadata only. No assets, file writes, installer, or platform callbacks.
+/// Tries each candidate base in order; the metadata is still fully parsed
+/// and validated by `fetch` before a result is accepted.
 pub fn latest() -> Result<Version> {
     let client = client("Jcode-Desktop-Release-Check", Duration::from_secs(20))?;
-    fetch(
-        &client,
-        &format!("{}/desktop-latest/latest.json", releases_base_url()),
-    )
+    let mut last_error: Option<anyhow::Error> = None;
+    for base in candidate_releases_base_urls() {
+        match fetch(&client, &format!("{base}/desktop-latest/latest.json")) {
+            Ok(version) => return Ok(version),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => bail!("No release candidate URLs configured"),
+    }
 }
 
 fn fetch(client: &reqwest::blocking::Client, url: &str) -> Result<Version> {
@@ -335,6 +379,64 @@ mod tests {
                 "{unsafe_value:?} must fall back to the public channel"
             );
         }
+    }
+
+    #[test]
+    fn mirror_candidates_keep_primary_first_and_filter_unsafe_values() {
+        assert_eq!(RELEASES_MIRRORS_ENV, "JCODE_DESKTOP_RELEASES_MIRRORS");
+        let primary = PUBLIC_RELEASES.to_string();
+        // No mirrors: just the primary.
+        assert_eq!(
+            candidate_releases_base_urls_from(None, primary.clone()),
+            [primary.clone()]
+        );
+        assert_eq!(
+            candidate_releases_base_urls_from(Some(""), primary.clone()),
+            [primary.clone()]
+        );
+        // Valid HTTPS mirrors append in order, trailing slashes trimmed.
+        assert_eq!(
+            candidate_releases_base_urls_from(
+                Some("https://mirror-a.example/releases/, https://mirror-b.example/r"),
+                primary.clone(),
+            ),
+            vec![
+                primary.clone(),
+                "https://mirror-a.example/releases".to_string(),
+                "https://mirror-b.example/r".to_string()
+            ]
+        );
+        // Duplicates of the primary or of each other are dropped.
+        assert_eq!(
+            candidate_releases_base_urls_from(
+                Some(&format!(
+                    "{primary}/,https://mirror-a.example/r/, https://mirror-a.example/r"
+                )),
+                primary.clone(),
+            ),
+            vec![primary.clone(), "https://mirror-a.example/r".to_string()]
+        );
+        // Non-HTTPS, non-loopback, malformed and unsafe values never appear.
+        for bad in [
+            "http://example.com/releases",
+            "http://127.0.0.1.evil.example/releases",
+            "ftp://mirror.example/r",
+            "https://",
+            "https://mirror.example/with space",
+            "/relative/path",
+            "mirror.example/r",
+        ] {
+            assert_eq!(
+                candidate_releases_base_urls_from(Some(bad), primary.clone()),
+                [primary.clone()],
+                "{bad:?} must be filtered out"
+            );
+        }
+        // The loopback exception from allowed_release_base still applies.
+        assert_eq!(
+            candidate_releases_base_urls_from(Some("http://127.0.0.1:8787/r"), primary.clone()),
+            vec![primary.clone(), "http://127.0.0.1:8787/r".to_string()]
+        );
     }
 
     #[test]

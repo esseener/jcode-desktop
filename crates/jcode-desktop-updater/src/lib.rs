@@ -15,7 +15,7 @@
 //!   while it is newer. A later system package upgrade that is newer wins.
 
 #![deny(unsafe_code)]
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use semver::Version;
 use std::{
     fs::{self, File},
@@ -30,7 +30,9 @@ mod managed;
 mod portable;
 pub mod release;
 
-pub use release::{Target, is_newer, latest, parse_version};
+pub use release::{
+    RELEASES_MIRRORS_ENV, Target, candidate_releases_base_urls, is_newer, latest, parse_version,
+};
 
 /// How this copy of Jcode Desktop was installed, as a telemetry-safe token.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,19 +172,32 @@ pub fn update(running: &Version, progress: &mut dyn FnMut(Progress)) -> Result<O
     let latest = latest().stage("check", None)?;
     let client = release::client("Jcode-Desktop-Updater", Duration::from_secs(600))
         .stage("platform", None)?;
-    let base = format!("{}/desktop-v{latest}", release::releases_base_url());
+    let bases: Vec<String> = release::candidate_releases_base_urls()
+        .iter()
+        .map(|base| format!("{base}/desktop-v{latest}"))
+        .collect();
     let fetch = |asset: &str, writer: &mut dyn std::io::Write| -> Result<()> {
         let limit = if asset.starts_with("SHA256SUMS") {
             64 * 1024
         } else {
             archive::MAX_ARCHIVE
         };
-        archive::download(
-            &client,
-            &format!("{base}/{asset}"),
-            &mut WriteRef(writer),
-            limit,
-        )
+        // Try each candidate base in order. Buffer the download first so a
+        // mirror that fails mid-transfer cannot leave partial bytes behind
+        // for the next attempt; HTTPS and the caller's SHA256SUMS check are
+        // unchanged for every mirror.
+        let mut last_error: Option<anyhow::Error> = None;
+        for base in &bases {
+            let mut buffered: Vec<u8> = Vec::new();
+            match archive::download(&client, &format!("{base}/{asset}"), &mut buffered, limit) {
+                Ok(()) => {
+                    writer.write_all(&buffered)?;
+                    return Ok(());
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| anyhow!("No release candidate URLs configured")))
     };
     let outcome = install_with(&environment, running, &latest, &fetch, &mut |version| {
         progress(Progress::Downloading {
@@ -203,17 +218,6 @@ fn ensure_not_source(executable: &Path) -> Result<()> {
 /// A function that writes the published bytes for `asset` of a release. The
 /// real implementation downloads from the public channel. Tests serve fixtures.
 pub(crate) type Fetch<'a> = dyn Fn(&str, &mut dyn std::io::Write) -> Result<()> + 'a;
-
-struct WriteRef<'a>(&'a mut dyn std::io::Write);
-
-impl std::io::Write for WriteRef<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.write(bytes)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
-    }
-}
 
 /// The platform-independent update transaction. `None` means up to date.
 pub(crate) fn install_with(

@@ -138,6 +138,14 @@ fn tokens(value: u64) -> String {
     }
 }
 
+fn cache_hit_label(zh: bool, pct: u64) -> String {
+    if zh {
+        format!("缓存命中 {pct}%")
+    } else {
+        format!("{pct}% cached")
+    }
+}
+
 struct StatsTooltip(String);
 impl Render for StatsTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -161,7 +169,9 @@ impl ResponseStats {
         self.labels().is_empty()
     }
     fn labels(&self) -> Vec<String> {
-        let zh = jcode_desktop_i18n::is_zh();
+        self.labels_for_locale(jcode_desktop_i18n::is_zh())
+    }
+    fn labels_for_locale(&self, zh: bool) -> Vec<String> {
         let mut labels = Vec::new();
         if let Some(duration) = self.duration_secs.and_then(duration_label) {
             labels.push(if zh {
@@ -184,17 +194,38 @@ impl ResponseStats {
                 format!("↓ {} out", tokens(output))
             });
         }
+        if let Some(pct) = self.cache_hit_percent() {
+            labels.push(cache_hit_label(zh, pct));
+        }
         if let Some(count) = self.tool_calls.filter(|count| *count > 0) {
             labels.push(if zh {
                 format!("{count} 个工具")
             } else {
-                format!(
-                    "{count} {}",
-                    if count == 1 { "tool" } else { "tools" }
-                )
+                format!("{count} {}", if count == 1 { "tool" } else { "tools" })
             });
         }
         labels
+    }
+
+    /// KV-cache hit rate for this response, capped at 100%.
+    ///
+    /// Providers disagree on whether `input_tokens` already includes cache
+    /// reads: when `input < cache_read` the read must be additional input,
+    /// so the denominator is `input + cache_read`; otherwise input already
+    /// includes it and the denominator is `input.max(cache_read)`.
+    fn cache_hit_percent(&self) -> Option<u64> {
+        let cache_read = self.cache_read_tokens.filter(|&read| read > 0)?;
+        let input = self.input_tokens.unwrap_or_default();
+        let denominator = if input < cache_read {
+            input.saturating_add(cache_read)
+        } else {
+            input.max(cache_read)
+        };
+        if denominator == 0 {
+            return None;
+        }
+        let pct = (cache_read as f64 / denominator as f64 * 100.0).round();
+        Some(pct.min(100.0) as u64)
     }
 
     fn detail(&self) -> String {
@@ -324,14 +355,8 @@ mod tests {
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("response-stats").is_none());
         panel.update(vcx, |panel, cx| {
-            panel.apply(
-                &jcode_desktop_harness::synthetic_turn_done("stats"),
-                cx,
-            );
-            panel.apply(
-                &jcode_desktop_harness::synthetic_turn_done("stats"),
-                cx,
-            );
+            panel.apply(&jcode_desktop_harness::synthetic_turn_done("stats"), cx);
+            panel.apply(&jcode_desktop_harness::synthetic_turn_done("stats"), cx);
             panel.apply(
                 &ApiEvent::SessionStatus {
                     session_id: "stats".into(),
@@ -353,7 +378,7 @@ mod tests {
             };
             assert_eq!(
                 stats.labels(),
-                ["Worked 1m 24s", "↑ 24.6k in", "↓ 1.8k out"]
+                ["Worked 1m 24s", "↑ 24.6k in", "↓ 1.8k out", "74% cached"]
             );
         });
         vcx.run_until_parked();
@@ -516,5 +541,65 @@ mod tests {
         assert_eq!(tokens(999), "999");
         assert_eq!(tokens(12_400), "12.4k");
         assert_eq!(tokens(1_500_000), "1.5m");
+    }
+
+    #[test]
+    fn cache_hit_badge_shows_in_both_locales_and_caps_at_100() {
+        let stats = ResponseStats {
+            input_tokens: Some(24_600),
+            output_tokens: Some(1_800),
+            cache_read_tokens: Some(18_200),
+            ..Default::default()
+        };
+        // 18200 / 24600 = 73.98% -> 74%.
+        assert_eq!(stats.cache_hit_percent(), Some(74));
+        assert!(
+            stats
+                .labels_for_locale(false)
+                .contains(&"74% cached".to_string())
+        );
+        assert!(
+            stats
+                .labels_for_locale(true)
+                .contains(&"缓存命中 74%".to_string())
+        );
+        assert_eq!(cache_hit_label(false, 74), "74% cached");
+        assert_eq!(cache_hit_label(true, 74), "缓存命中 74%");
+        // Cache reads beyond reported input use input + cache as denominator.
+        let beyond = ResponseStats {
+            input_tokens: Some(2_000),
+            cache_read_tokens: Some(8_000),
+            ..Default::default()
+        };
+        assert_eq!(beyond.cache_hit_percent(), Some(80));
+        // Everything cached caps at 100, never above.
+        let full = ResponseStats {
+            input_tokens: Some(100),
+            cache_read_tokens: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(full.cache_hit_percent(), Some(100));
+        assert!(
+            full.labels_for_locale(true)
+                .contains(&"缓存命中 100%".to_string())
+        );
+    }
+
+    #[test]
+    fn cache_hit_badge_is_hidden_without_cache_reads() {
+        for cache in [None, Some(0)] {
+            let stats = ResponseStats {
+                input_tokens: Some(10_000),
+                output_tokens: Some(500),
+                cache_read_tokens: cache,
+                ..Default::default()
+            };
+            assert_eq!(stats.cache_hit_percent(), None);
+            assert_eq!(stats.labels_for_locale(false), ["↑ 10.0k in", "↓ 500 out"]);
+            assert_eq!(
+                stats.labels_for_locale(true),
+                ["↑ 10.0k 输入", "↓ 500 输出"]
+            );
+        }
     }
 }

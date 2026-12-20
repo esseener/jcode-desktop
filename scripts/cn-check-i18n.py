@@ -7,7 +7,9 @@
   2. 是否存在重复 key（含跨表/跨文件重复）或空译文。
   3. crates/jcode-desktop-ui/src、jcode-desktop-accounts-ui/src、
      jcode-desktop-voice/src 中所有 tr("...") 引用的英文 key 是否已收录进词典；
-     --unused 可列出已不再被引用的词典条目。
+     tr_or("...") 的首个参数同样扫描，但缺失时仅告警不失败（其兜底文本
+     本身可直接展示）；--unused 可列出已不再被引用的词典条目，
+     --strict-unused 在此基础上把未使用条目视为失败（默认不开启）。
 
 存在排序错误、重复 key、空译文或缺失词条时返回非零退出码（可接入 CI）。
 """
@@ -426,6 +428,7 @@ class TrUsage:
     key: str
     file: str
     line: int
+    func: str = "tr"  # "tr" 或 "tr_or"
 
 
 def scan_tr_usage(path: pathlib.Path, root: pathlib.Path) -> List[TrUsage]:
@@ -437,12 +440,15 @@ def scan_tr_usage(path: pathlib.Path, root: pathlib.Path) -> List[TrUsage]:
     usages: List[TrUsage] = []
     for token in lexed.strings:
         before = code[max(0, token.start - 120):token.start]
-        if not re.search(r"\btr(?:\s*!\s*)?\(\s*$", before):
+        m = re.search(r"\b(tr_or|tr)(?:\s*!\s*)?\(\s*$", before)
+        if not m:
             continue
         after = code[token.end:token.end + 40]
         if not re.match(r"\s*[,)]", after):
             continue
-        usages.append(TrUsage(key=token.value, file=display, line=line_of(text, token.start)))
+        usages.append(
+            TrUsage(key=token.value, file=display, line=line_of(text, token.start), func=m.group(1))
+        )
     return usages
 
 
@@ -459,6 +465,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--unused",
         action="store_true",
         help="列出词典中已不再被任何 tr(\"...\") 引用的条目",
+    )
+    parser.add_argument(
+        "--strict-unused",
+        action="store_true",
+        help="把未被引用的词典条目视为失败（默认不开启，以免误杀保留词条；CI/维护者可按需启用）",
     )
     parser.add_argument(
         "--root",
@@ -587,11 +598,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             usages.extend(scan_tr_usage(path, root))
 
     used_keys: Dict[str, List[TrUsage]] = {}
+    tr_only_keys: set = set()
     for usage in usages:
         used_keys.setdefault(usage.key, []).append(usage)
-    missing_keys = sorted((k for k in used_keys if k not in dict_keys), key=lambda s: s.encode("utf-8"))
+        if usage.func == "tr":
+            tr_only_keys.add(usage.key)
+    missing_keys = sorted(
+        (k for k in tr_only_keys if k not in dict_keys), key=lambda s: s.encode("utf-8")
+    )
+    # tr_or(...) 首参数缺失仅告警：其兜底参数本身就是可展示文本，不阻断 CI。
+    tr_or_missing_keys = sorted(
+        (k for k in used_keys if k not in dict_keys and k not in tr_only_keys),
+        key=lambda s: s.encode("utf-8"),
+    )
 
-    print(f"  扫描 .rs 文件：{scanned_files} 个，tr(\"...\") 调用：{len(usages)} 处，唯一英文 key：{len(used_keys)} 个")
+    tr_or_count = sum(1 for u in usages if u.func == "tr_or")
+    print(f"  扫描 .rs 文件：{scanned_files} 个，tr(\"...\") 调用：{len(usages)} 处（其中 tr_or {tr_or_count} 处），唯一英文 key：{len(used_keys)} 个")
     if missing_keys:
         issues += 1
         print(f"  发现 {len(missing_keys)} 个尚未收录进词典的英文 key（缺失词条）：")
@@ -604,14 +626,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f'    "{escaped}" —— {loc_text}')
     else:
         print("  通过：所有 tr(\"...\") 引用的英文 key 均已收录。")
+    if tr_or_missing_keys:
+        print(f"  [告警] {len(tr_or_missing_keys)} 个 tr_or(...) 首参数 key 未收录进词典（仅告警，不失败）：")
+        for key in tr_or_missing_keys:
+            locations = used_keys[key]
+            loc_text = "、".join(f"{u.file}:{u.line}" for u in locations[:4])
+            if len(locations) > 4:
+                loc_text += f" 等 {len(locations)} 处"
+            escaped = key.replace("\\", "\\\\").replace('"', '\\"')
+            print(f'    "{escaped}" —— {loc_text}')
+    elif tr_or_count:
+        print("  通过：所有 tr_or(...) 首参数 key 均已收录（或确认无遗漏）。")
 
     # ---------- 7. 未使用词条（可选） ----------
-    if args.unused:
+    if args.unused or args.strict_unused:
         unused_entries = [e for e in all_entries if e.key not in used_keys]
         print(f"\n[可选] 未被 tr(\"...\") 引用的词典条目：{len(unused_entries)} 条")
         for entry in unused_entries:
             escaped = entry.key.replace("\\", "\\\\").replace('"', '\\"')
             print(f'  {entry.file}:{entry.key_line} 表 {entry.table} "{escaped}"')
+        if args.strict_unused and unused_entries:
+            issues += 1
+            print(f"[严格模式] --strict-unused：{len(unused_entries)} 条未使用词条视为失败（如确为保留词条，请勿开启此开关）。")
 
     # ---------- 8. 总结 ----------
     print("\n==== 检查结果 ====")

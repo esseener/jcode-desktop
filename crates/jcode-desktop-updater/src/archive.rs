@@ -34,6 +34,11 @@ pub const WINDOWS_FILES: [&str; 5] = [
     "jcode-desktop.exe.manifest",
     "Jcode.png",
 ];
+/// Optional companion executable shipped only in some Windows packages
+/// (the Chinese edition's Weixin bridge). Packages with or without it are
+/// both valid; when present it gets the same path, duplicate and size
+/// validation as every required file.
+pub const OPTIONAL_WINDOWS_FILES: [&str; 1] = ["jcode-weixin-bridge.exe"];
 
 pub fn files(target: &Target) -> &'static [&'static str; 5] {
     if target.zip {
@@ -44,7 +49,23 @@ pub fn files(target: &Target) -> &'static [&'static str; 5] {
 }
 
 pub fn is_executable(name: &str) -> bool {
-    UNIX_FILES[..3].contains(&name) || WINDOWS_FILES[..3].contains(&name)
+    UNIX_FILES[..3].contains(&name)
+        || WINDOWS_FILES[..3].contains(&name)
+        || OPTIONAL_WINDOWS_FILES.contains(&name)
+}
+
+/// Whether `expected` is a Windows file set that may also carry the optional
+/// companion executable.
+fn allows_optional(expected: &[&'static str]) -> bool {
+    expected.iter().any(|name| name.ends_with(".exe"))
+}
+
+fn require_all(expected: &[&'static str], seen: &HashSet<&'static str>) -> Result<()> {
+    ensure!(
+        expected.iter().all(|name| seen.contains(name)),
+        "Desktop archive is missing required files"
+    );
+    Ok(())
 }
 
 pub fn download(
@@ -170,13 +191,21 @@ pub fn extract_tar(
         }
         let name = expected
             .iter()
+            .copied()
+            .chain(
+                allows_optional(expected)
+                    .then_some(OPTIONAL_WINDOWS_FILES.as_slice())
+                    .unwrap_or(&[])
+                    .iter()
+                    .copied(),
+            )
             .find(|name| raw == format!("{archive_root}/{name}").as_bytes())
             .context("Archive contains an unexpected path")?;
         ensure!(
             entry.header().entry_type().is_file(),
             "Archive links and special files are forbidden"
         );
-        ensure!(seen.insert(*name), "Archive contains duplicate files");
+        ensure!(seen.insert(name), "Archive contains duplicate files");
         let size = entry.size();
         total = total.checked_add(size).context("Archive size overflow")?;
         ensure!(
@@ -190,10 +219,7 @@ pub fn extract_tar(
         );
         finish(output, name)?;
     }
-    ensure!(
-        seen.len() == expected.len(),
-        "Desktop archive is missing required files"
-    );
+    require_all(expected, &seen)?;
     // Consume the decoder to validate the gzip trailer/CRC even when tar stops
     // at its end marker. Bound padding to prevent decompression bombs.
     let mut decoder = archive.into_inner();
@@ -228,13 +254,21 @@ pub fn extract_zip(
         }
         let name = expected
             .iter()
+            .copied()
+            .chain(
+                allows_optional(expected)
+                    .then_some(OPTIONAL_WINDOWS_FILES.as_slice())
+                    .unwrap_or(&[])
+                    .iter()
+                    .copied(),
+            )
             .find(|name| raw == format!("{archive_root}/{name}"))
             .context("Archive contains an unexpected path")?;
         ensure!(
             !entry.is_symlink() && entry.is_file(),
             "Archive links and special files are forbidden"
         );
-        ensure!(seen.insert(*name), "Archive contains duplicate files");
+        ensure!(seen.insert(name), "Archive contains duplicate files");
         let size = entry.size();
         total = total.checked_add(size).context("Archive size overflow")?;
         ensure!(
@@ -247,10 +281,7 @@ pub fn extract_zip(
         ensure!(copied == size, "Truncated or oversized archive file");
         finish(output, name)?;
     }
-    ensure!(
-        seen.len() == expected.len(),
-        "Desktop archive is missing required files"
-    );
+    require_all(expected, &seen)?;
     Ok(())
 }
 
@@ -475,6 +506,78 @@ pub(crate) mod tests {
         empty[0].1 = b"";
         let dir = tempfile::tempdir().unwrap();
         assert!(extract_zip(zipfile(&empty), dir.path(), "release", &WINDOWS_FILES).is_err());
+    }
+
+    #[test]
+    fn zip_accepts_missing_and_present_optional_companion() {
+        assert!(is_executable("jcode-weixin-bridge.exe"));
+        // Without the optional file: still a complete package.
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = WINDOWS_FILES
+            .iter()
+            .map(|name| format!("release/{name}"))
+            .collect();
+        let entries: Vec<(&str, &[u8])> =
+            names.iter().map(|n| (n.as_str(), &b"test"[..])).collect();
+        extract_zip(zipfile(&entries), dir.path(), "release", &WINDOWS_FILES).unwrap();
+        assert!(!dir.path().join("jcode-weixin-bridge.exe").exists());
+        // With it: extracted alongside the required files.
+        let dir = tempfile::tempdir().unwrap();
+        let mut entries: Vec<(&str, &[u8])> =
+            names.iter().map(|n| (n.as_str(), &b"test"[..])).collect();
+        entries.push(("release/jcode-weixin-bridge.exe", &b"bridge"[..]));
+        extract_zip(zipfile(&entries), dir.path(), "release", &WINDOWS_FILES).unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("jcode-weixin-bridge.exe")).unwrap(),
+            b"bridge"
+        );
+        // A nested spelling of the optional file is rejected. (A duplicate
+        // entry cannot be built with ZipWriter, which rejects the second
+        // name itself; the seen-set duplicate check is format-shared.)
+        let mut nested: Vec<(&str, &[u8])> = entries[..entries.len() - 1].to_vec();
+        nested.push(("release/sub/jcode-weixin-bridge.exe", &b"x"[..]));
+        assert!(extract_zip(zipfile(&nested), dir.path(), "release", &WINDOWS_FILES).is_err());
+    }
+
+    #[test]
+    fn tar_accepts_present_optional_companion_for_windows_set() {
+        let mut paths: Vec<String> = WINDOWS_FILES
+            .iter()
+            .map(|name| format!("release/{name}"))
+            .collect();
+        paths.push(format!("release/{}", OPTIONAL_WINDOWS_FILES[0]));
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|path| (path.as_str(), tar::EntryType::Regular))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        extract_tar(
+            reader(tarball(&entries)),
+            dir.path(),
+            "release",
+            &WINDOWS_FILES,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(dir.path().join(OPTIONAL_WINDOWS_FILES[0])).unwrap(),
+            b"test"
+        );
+        // A duplicate optional entry is rejected like any duplicate file.
+        paths.push(format!("release/{}", OPTIONAL_WINDOWS_FILES[0]));
+        let dup_entries: Vec<_> = paths
+            .iter()
+            .map(|path| (path.as_str(), tar::EntryType::Regular))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            extract_tar(
+                reader(tarball(&dup_entries)),
+                dir.path(),
+                "release",
+                &WINDOWS_FILES
+            )
+            .is_err()
+        );
     }
 
     #[test]

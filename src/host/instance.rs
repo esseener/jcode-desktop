@@ -644,17 +644,54 @@ mod platform {
     /// Per-user, per-session pipe name. `USERNAME` keeps users on a shared
     /// machine apart. The pipe's default DACL enforces the same boundary.
     fn pipe_name(name: Option<&str>) -> String {
-        let user: String = std::env::var("USERNAME")
-            .unwrap_or_else(|_| "user".into())
-            .chars()
-            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-            .take(64)
-            .collect();
+        let user = std::env::var("USERNAME")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "user".into());
+        let domain = std::env::var("USERDOMAIN").ok().filter(|v| !v.is_empty());
+        let profile = std::env::var("USERPROFILE").ok().filter(|v| !v.is_empty());
+        let tag = sanitize_pipe_user_tag(&user, domain.as_deref(), profile.as_deref());
         let suffix = match name {
             Some(name) => format!("-{name}"),
             None => String::new(),
         };
-        format!(r"\\.\pipe\jcode-desktop-{user}{suffix}")
+        format!(r"\\.\pipe\jcode-desktop-{tag}{suffix}")
+    }
+
+    /// Stable, non-empty pipe-safe user tag for any username.
+    ///
+    /// A readable prefix keeps the common English case recognisable, but a
+    /// username made only of non-ASCII characters (for example Chinese)
+    /// yields an empty prefix, so a 16-hex-digit FNV-1a 64-bit hash of
+    /// `domain`, `user` and `profile` is always appended. Different users
+    /// therefore never collide on the empty tag even though the supplied
+    /// environment strings are inherently spoofable by the owning process;
+    /// the pipe DACL remains the actual access boundary. No extra Win32
+    /// Token/SID dependency is introduced for this.
+    fn sanitize_pipe_user_tag(user: &str, domain: Option<&str>, profile: Option<&str>) -> String {
+        let prefix: String = user
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            .take(32)
+            .collect();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        feed(domain.unwrap_or_default().as_bytes());
+        feed(&[0x1f]);
+        feed(user.as_bytes());
+        feed(&[0x1f]);
+        feed(profile.unwrap_or_default().as_bytes());
+        let suffix = format!("{hash:016x}");
+        if prefix.is_empty() {
+            format!("user-{suffix}")
+        } else {
+            format!("{prefix}-{suffix}")
+        }
     }
 
     fn wide(value: &str) -> Vec<u16> {
@@ -870,6 +907,46 @@ mod platform {
     mod tests {
         use super::*;
         use std::sync::atomic::AtomicU64;
+
+        #[test]
+        fn pipe_user_tag_keeps_english_prefix_and_is_stable() {
+            let tag = sanitize_pipe_user_tag("alice.smith", Some("CORP"), Some(r"C:\Users\alice"));
+            assert!(tag.starts_with("alice.smith-"), "{tag}");
+            assert_eq!(tag.len(), "alice.smith-".len() + 16);
+            assert_eq!(
+                tag,
+                sanitize_pipe_user_tag("alice.smith", Some("CORP"), Some(r"C:\Users\alice"))
+            );
+        }
+
+        #[test]
+        fn pipe_user_tag_distinguishes_chinese_usernames() {
+            let zhang = sanitize_pipe_user_tag("张三", Some("CORP"), Some(r"C:\Users\张三"));
+            let li = sanitize_pipe_user_tag("李四", Some("CORP"), Some(r"C:\Users\李四"));
+            assert_ne!(
+                zhang, li,
+                "chinese usernames must not collide on an empty tag"
+            );
+            for tag in [&zhang, &li] {
+                assert!(!tag.is_empty());
+                assert!(tag.is_ascii(), "{tag} must be a legal ASCII pipe tag");
+                assert!(
+                    tag.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+                    "{tag} contains an illegal pipe character"
+                );
+                assert!(tag.ends_with("-") || tag.contains('-'));
+                let suffix = tag.rsplit('-').next().unwrap();
+                assert_eq!(suffix.len(), 16, "{tag}");
+                assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()), "{tag}");
+            }
+            // Different domain or profile also separates otherwise equal names.
+            assert_ne!(
+                sanitize_pipe_user_tag("张三", Some("A"), None),
+                sanitize_pipe_user_tag("张三", Some("B"), None)
+            );
+            assert_ne!(sanitize_pipe_user_tag("", None, None), zhang,);
+        }
 
         fn primary() -> (String, Instance) {
             static NEXT: AtomicU64 = AtomicU64::new(0);

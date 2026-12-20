@@ -25,31 +25,76 @@ pub fn summarize(raw: &str) -> String {
 /// Extract the upstream provider error text from multi-line request failures
 /// formatted with a `response: ...` line (for example OpenAI-compatible HTTP
 /// errors whose JSON payload carries `error.message`).
+///
+/// The payload after `response:` may be a pretty-printed multi-line JSON
+/// object followed by stack-ish noise on later lines, so the whole rest of
+/// the message is scanned: the first complete JSON object (brace-depth and
+/// string-escape aware) is parsed, and any parse failure falls back to the
+/// plain text on the marker line itself.
 pub fn extract_provider_response(message: &str) -> Option<String> {
-    let response_body = message.lines().find_map(|line| {
-        let trimmed = line.trim();
-        let rest = trimmed
-            .strip_prefix("response:")
-            .or_else(|| trimmed.strip_prefix("Response:"))?
-            .trim();
-        (!rest.is_empty()).then_some(rest)
-    })?;
-    if response_body.starts_with('{') {
-        let value = serde_json::from_str::<serde_json::Value>(response_body).ok()?;
-        let extracted = value
-            .get("error")
-            .and_then(|err| {
-                err.get("message")
-                    .and_then(serde_json::Value::as_str)
-                    .or_else(|| err.as_str())
-            })
-            .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
-            .or_else(|| value.get("detail").and_then(serde_json::Value::as_str))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())?;
-        return Some(extracted.to_owned());
+    let (marker_at, marker_len) = ["response:", "Response:"]
+        .iter()
+        .filter_map(|marker| message.find(marker).map(|at| (at, marker.len())))
+        .min_by_key(|(at, _)| *at)?;
+    let after_marker = &message[marker_at + marker_len..];
+    let trimmed = after_marker.trim_start();
+    if let Some(json_text) = first_json_object(trimmed) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(json_text) {
+            let extracted = value
+                .get("error")
+                .and_then(|err| {
+                    err.get("message")
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| err.as_str())
+                })
+                .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+                .or_else(|| value.get("detail").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+            if let Some(extracted) = extracted {
+                return Some(extracted.to_owned());
+            }
+        }
     }
-    (!matches!(response_body, "{}" | "[]")).then(|| response_body.to_owned())
+    // Fallback: the non-empty text on the marker line itself.
+    let line_rest = after_marker.lines().next().unwrap_or("").trim();
+    (!matches!(line_rest, "" | "{" | "{}" | "[]")).then(|| line_rest.to_owned())
+}
+
+/// The first complete `{...}` object at the start of `text`, honouring
+/// nested braces and backslash escapes inside strings. Returns `None` when
+/// `text` does not start with `{` or the object never closes.
+fn first_json_object(text: &str) -> Option<&str> {
+    if !text.starts_with('{') {
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, ch) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(&text[..index + ch.len_utf8()]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether the summary drops information that Copy should preserve.
@@ -229,5 +274,62 @@ mod tests {
             ),
             "OpenAI-compatible chat request failed"
         );
+    }
+
+    #[test]
+    fn pretty_printed_multiline_json_error_is_extracted() {
+        let raw = concat!(
+            "chat request failed\n",
+            "  response: {\n",
+            "    \"error\": {\n",
+            "      \"message\": \"quota exhausted for today\",\n",
+            "      \"code\": 429\n",
+            "    }\n",
+            "  }"
+        );
+        assert_eq!(
+            extract_provider_response(raw).as_deref(),
+            Some("quota exhausted for today")
+        );
+        assert_eq!(summarize(raw), "quota exhausted for today");
+    }
+
+    #[test]
+    fn nested_braces_and_escaped_quotes_do_not_end_json_early() {
+        let raw = "failed\n  Response: {\"error\":{\"message\":\"bad \\\"input\\\" {nested} here\",\"detail\":{\"a\":{\"b\":1}}}} trailing";
+        assert_eq!(
+            extract_provider_response(raw).as_deref(),
+            Some("bad \"input\" {nested} here")
+        );
+    }
+
+    #[test]
+    fn json_followed_by_stack_noise_still_extracts_first_object() {
+        let raw = concat!(
+            "failed\n",
+            "  response: {\"message\":\"early stop\",\"error\":{\"message\":\"the real cause\"}}\n",
+            "    at provider::send (provider.rs:42)\n",
+            "    at panel::apply (panel.rs:7)"
+        );
+        assert_eq!(
+            extract_provider_response(raw).as_deref(),
+            Some("the real cause")
+        );
+    }
+
+    #[test]
+    fn plain_single_line_response_falls_back_without_json() {
+        assert_eq!(
+            extract_provider_response("failed\n  response: service unavailable, retry later")
+                .as_deref(),
+            Some("service unavailable, retry later")
+        );
+        // A malformed JSON body also falls back to its marker line.
+        assert_eq!(
+            extract_provider_response("failed\n  response: {not json").as_deref(),
+            Some("{not json")
+        );
+        assert_eq!(extract_provider_response("failed\n  response: {}"), None);
+        assert_eq!(extract_provider_response("no marker here"), None);
     }
 }

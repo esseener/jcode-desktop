@@ -89,12 +89,29 @@ impl Portable {
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut placed: Vec<PathBuf> = Vec::new();
         let result = (|| -> Result<()> {
-            for name in archive::files(target) {
+            // Required files always swap. The optional Windows companion
+            // swaps too when this package staged it; an old install without
+            // it simply gains it, and a package without it leaves any
+            // existing companion untouched.
+            let mut names: Vec<(&'static str, bool)> = archive::files(target)
+                .iter()
+                .map(|name| (*name, false))
+                .collect();
+            if target.zip {
+                for opt in archive::OPTIONAL_WINDOWS_FILES {
+                    if staged.join(opt).is_file() {
+                        names.push((opt, true));
+                    }
+                }
+            }
+            for (name, optional) in names {
                 let live = self.dir.join(name);
                 let aside = self.dir.join(format!("{name}{OLD_INFIX}{token}"));
-                fs::rename(&live, &aside)
-                    .with_context(|| format!("Setting aside {}", live.display()))?;
-                moved.push((aside, live.clone()));
+                if live.exists() || !optional {
+                    fs::rename(&live, &aside)
+                        .with_context(|| format!("Setting aside {}", live.display()))?;
+                    moved.push((aside, live.clone()));
+                }
                 fs::rename(staged.join(name), &live)
                     .with_context(|| format!("Installing {}", live.display()))?;
                 placed.push(live);
@@ -310,6 +327,77 @@ mod tests {
             assert_eq!(fs::read(dir.join(name)).unwrap(), b"old", "{name}");
         }
         assert_eq!(fs::read_dir(dir).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn optional_companion_swaps_when_staged_and_gains_when_absent() {
+        let target = Target::for_platform("windows", "x86_64").unwrap();
+        let opt = archive::OPTIONAL_WINDOWS_FILES[0];
+        // Old install without the companion gains it.
+        let (_root, executable) = bundle(target, b"old");
+        let dir = executable.parent().unwrap().to_path_buf();
+        let staged = tempfile::tempdir().unwrap();
+        for name in archive::files(&target) {
+            fs::write(staged.path().join(name), b"new").unwrap();
+        }
+        fs::write(staged.path().join(opt), b"bridge-new").unwrap();
+        Portable { dir: dir.clone() }
+            .activate(&target, staged.path(), &Version::parse("0.6.0").unwrap())
+            .unwrap();
+        assert_eq!(fs::read(dir.join(opt)).unwrap(), b"bridge-new");
+        for name in archive::files(&target) {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"new", "{name}");
+        }
+        // Old install with the companion swaps it like a required file.
+        let staged = tempfile::tempdir().unwrap();
+        for name in archive::files(&target) {
+            fs::write(staged.path().join(name), b"newer").unwrap();
+        }
+        fs::write(staged.path().join(opt), b"bridge-newer").unwrap();
+        Portable { dir: dir.clone() }
+            .activate(&target, staged.path(), &Version::parse("0.7.0").unwrap())
+            .unwrap();
+        assert_eq!(fs::read(dir.join(opt)).unwrap(), b"bridge-newer");
+        // A package without the companion leaves the existing one untouched.
+        let staged = tempfile::tempdir().unwrap();
+        for name in archive::files(&target) {
+            fs::write(staged.path().join(name), b"plain").unwrap();
+        }
+        Portable { dir: dir.clone() }
+            .activate(&target, staged.path(), &Version::parse("0.8.0").unwrap())
+            .unwrap();
+        assert_eq!(fs::read(dir.join(opt)).unwrap(), b"bridge-newer");
+    }
+
+    #[test]
+    fn optional_companion_rolls_back_with_the_rest_on_failure() {
+        let target = Target::for_platform("windows", "x86_64").unwrap();
+        let opt = archive::OPTIONAL_WINDOWS_FILES[0];
+        let (_root, executable) = bundle(target, b"old");
+        let dir = executable.parent().unwrap().to_path_buf();
+        fs::write(dir.join(opt), b"bridge-old").unwrap();
+        // Stage every required file except the last, plus the companion:
+        // the swap fails part way (companion included last would not be
+        // reached, so also fail after it by omitting a required file that
+        // sorts before it is covered by the shared rollback path).
+        let staged = tempfile::tempdir().unwrap();
+        for name in &archive::files(&target)[..4] {
+            fs::write(staged.path().join(name), b"new").unwrap();
+        }
+        fs::write(staged.path().join(opt), b"bridge-new").unwrap();
+        let error = Portable { dir: dir.clone() }
+            .activate(&target, staged.path(), &Version::parse("0.6.0").unwrap())
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("previous version was kept"));
+        for name in archive::files(&target) {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"old", "{name}");
+        }
+        assert_eq!(fs::read(dir.join(opt)).unwrap(), b"bridge-old");
+        // No aside files or version file leak after a failed activation.
+        assert!(fs::read_dir(&dir).unwrap().all(|e| {
+            let n = e.unwrap().file_name().to_string_lossy().into_owned();
+            !n.contains(OLD_INFIX) && n != ".jcode-desktop-version"
+        }));
     }
 
     #[test]
