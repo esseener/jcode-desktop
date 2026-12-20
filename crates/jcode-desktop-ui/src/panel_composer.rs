@@ -131,9 +131,10 @@ impl Panel {
             && !crate::config::get().appearance.reduce_motion
             && !crate::harness::screenshot_mode()
         {
-            // The live pill's canvas glow repaints from this clock every
-            // frame; keep the panel animating while orchestration runs.
-            window.request_animation_frame();
+            // The live pill's canvas glow repaints from this clock. A throttled
+            // ~80ms timer (see `schedule_swarm_glow_refresh`) drives it instead
+            // of a per-display-frame request that reran the whole panel render.
+            self.schedule_swarm_glow_refresh(cx);
         }
         let limits = (!screenshot_mode)
             .then(|| self.limits_summary(cx))

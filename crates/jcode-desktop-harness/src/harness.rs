@@ -416,6 +416,58 @@ fn runtime_info_session(update: &Update) -> Option<&str> {
 
 /// Ordinary updates are lossless FIFO. Identity snapshots are replaceable, so
 /// retain only the newest pending catalog per session, before the UI drains.
+/// Adjacent streaming deltas for the same session coalesce in place (see
+/// `merge_into_tail_delta`); everything else keeps its own queue slot.
+fn merge_into_tail_delta(tail: &mut Update, update: &Update) -> bool {
+    let (
+        Update::Event {
+            session_id: tail_session,
+            event: tail_event,
+        },
+        Update::Event {
+            session_id: session,
+            event,
+        },
+    ) = (tail, update)
+    else {
+        return false;
+    };
+    if tail_session != session {
+        return false;
+    }
+    match (&mut *tail_event, event) {
+        (
+            ApiEvent::TextDelta {
+                session_id: tail_sid,
+                text: tail_text,
+                message_id: tail_message,
+            },
+            ApiEvent::TextDelta {
+                session_id: inc_sid,
+                text: inc_text,
+                message_id: inc_message,
+            },
+        ) if tail_sid == inc_sid && tail_message == inc_message => {
+            tail_text.push_str(inc_text);
+            true
+        }
+        (
+            ApiEvent::ReasoningDelta {
+                session_id: tail_sid,
+                text: tail_text,
+            },
+            ApiEvent::ReasoningDelta {
+                session_id: inc_sid,
+                text: inc_text,
+            },
+        ) if tail_sid == inc_sid => {
+            tail_text.push_str(inc_text);
+            true
+        }
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct UpdateQueue {
     pending: std::collections::BTreeMap<u64, Update>,
@@ -463,6 +515,17 @@ impl UpdateSender {
         let mut queue = self.queue.lock().unwrap_or_else(|error| error.into_inner());
         if self.wake.is_closed() {
             return Err(async_channel::SendError(update));
+        }
+        // Coalesce into the queue tail only when it is the same kind of
+        // delta for the same session: a streaming burst then occupies one
+        // slot instead of hundreds, while any intervening event (tool,
+        // usage, lifecycle) still breaks the run and is never merged over.
+        if let Some((_, tail)) = queue.pending.iter_mut().next_back()
+            && merge_into_tail_delta(tail, &update)
+        {
+            drop(queue);
+            let _ = self.wake.try_send(());
+            return Ok(());
         }
         let sequence = queue.sequence;
         queue.sequence = sequence.checked_add(1).expect("update sequence exhausted");
@@ -3243,6 +3306,95 @@ mod tests {
             });
         }
         assert_eq!(seen, ["delta-1", "delta-2", "new-a", "lost-a", "new-b"]);
+    }
+
+    #[test]
+    fn adjacent_text_and_reasoning_deltas_merge_into_queue_tail() {
+        let (sender, receiver) = update_channel();
+        let text_delta = |session: &str, text: &str| Update::Event {
+            session_id: session.into(),
+            event: ApiEvent::TextDelta {
+                session_id: session.into(),
+                text: text.into(),
+                message_id: None,
+            },
+        };
+        let reasoning_delta = |session: &str, text: &str| Update::Event {
+            session_id: session.into(),
+            event: ApiEvent::ReasoningDelta {
+                session_id: session.into(),
+                text: text.into(),
+            },
+        };
+        sender.send(text_delta("a", "hel")).unwrap();
+        sender.send(text_delta("a", "lo")).unwrap();
+        sender.send(text_delta("a", " world")).unwrap();
+        sender.send(reasoning_delta("a", "think ")).unwrap();
+        sender.send(reasoning_delta("a", "harder")).unwrap();
+        // Text run coalesced to one slot, reasoning run to another; the two
+        // kinds never merge into each other.
+        assert_eq!(receiver.len(), 2);
+        match receiver.try_recv().unwrap() {
+            Update::Event {
+                event: ApiEvent::TextDelta { text, .. },
+                ..
+            } => assert_eq!(text, "hello world"),
+            other => panic!("unexpected update: {other:?}"),
+        }
+        match receiver.try_recv().unwrap() {
+            Update::Event {
+                event: ApiEvent::ReasoningDelta { text, .. },
+                ..
+            } => assert_eq!(text, "think harder"),
+            other => panic!("unexpected update: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deltas_do_not_merge_across_other_events_or_sessions() {
+        let (sender, receiver) = update_channel();
+        let text_delta = |session: &str, text: &str| Update::Event {
+            session_id: session.into(),
+            event: ApiEvent::TextDelta {
+                session_id: session.into(),
+                text: text.into(),
+                message_id: None,
+            },
+        };
+        sender.send(text_delta("a", "one")).unwrap();
+        // An intervening lifecycle event breaks the run.
+        sender
+            .send(Update::Event {
+                session_id: "a".into(),
+                event: ApiEvent::ToolStart {
+                    session_id: "a".into(),
+                    call_id: "call-1".into(),
+                    name: "bash".into(),
+                },
+            })
+            .unwrap();
+        sender.send(text_delta("a", "two")).unwrap();
+        assert_eq!(receiver.len(), 3);
+        // A different session's delta is never merged into this tail, and
+        // returning to session a after b does not reach back over b.
+        sender.send(text_delta("b", "bee")).unwrap();
+        sender.send(text_delta("a", "three")).unwrap();
+        assert_eq!(receiver.len(), 5);
+        let mut seen = Vec::new();
+        while let Ok(update) = receiver.try_recv() {
+            seen.push(match update {
+                Update::Event {
+                    event: ApiEvent::TextDelta { text, .. },
+                    ..
+                } => text,
+                Update::Event {
+                    event: ApiEvent::ToolStart { .. },
+                    ..
+                } => "tool".into(),
+                other => panic!("unexpected update: {other:?}"),
+            });
+        }
+        assert_eq!(seen, ["one", "tool", "two", "bee", "three"]);
     }
 
     #[test]

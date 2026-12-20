@@ -707,28 +707,25 @@ fn persist_wallpaper_at(
         .last_switched_at
         .map(|ts| ts.to_string())
         .unwrap_or_else(|| "0".to_owned());
-    persist_value_at(path, standalone, "wallpaper", "mode", &mode)?;
-    persist_value_at(path, standalone, "wallpaper", "folders", &folders)?;
-    persist_value_at(path, standalone, "wallpaper", "selected", &selected)?;
-    persist_value_at(path, standalone, "wallpaper", "dim", &dim)?;
-    persist_value_at(path, standalone, "wallpaper", "uniform_dim", &uniform_dim)?;
-    persist_value_at(path, standalone, "wallpaper", "dims", &dims)?;
-    persist_value_at(path, standalone, "wallpaper", "auto_switch", &auto_switch)?;
-    persist_value_at(
+    // One read, one in-memory edit of all nine keys, one atomic rename:
+    // no nine-round-trip disk churn and no window where a crash (or a
+    // competing writer) leaves a torn mix of old and new wallpaper fields.
+    persist_values_at(
         path,
         standalone,
         "wallpaper",
-        "auto_switch_minutes",
-        &auto_switch_minutes,
-    )?;
-    persist_value_at(
-        path,
-        standalone,
-        "wallpaper",
-        "last_switched_at",
-        &last_switched_at,
-    )?;
-    Ok(())
+        &[
+            ("mode", &*mode),
+            ("folders", &*folders),
+            ("selected", &*selected),
+            ("dim", &*dim),
+            ("uniform_dim", &*uniform_dim),
+            ("dims", &*dims),
+            ("auto_switch", &*auto_switch),
+            ("auto_switch_minutes", &*auto_switch_minutes),
+            ("last_switched_at", &*last_switched_at),
+        ],
+    )
 }
 
 pub fn get() -> &'static DesktopConfig {
@@ -1035,6 +1032,20 @@ fn persist_value_at(
     key: &str,
     value: &str,
 ) -> std::io::Result<()> {
+    persist_values_at(path, standalone, section_name, &[(key, value)])
+}
+
+/// Apply every `(key, value)` edit to one section with a single read of
+/// the file, a single in-memory pass, and a single atomic write+rename.
+/// This is the shared implementation behind `persist_value_at`; batching
+/// callers (wallpaper's nine keys) avoid one disk round-trip per key and
+/// the torn intermediate states those round-trips used to expose.
+fn persist_values_at(
+    path: &std::path::Path,
+    standalone: bool,
+    section_name: &str,
+    entries: &[(&str, &str)],
+) -> std::io::Result<()> {
     let section_path = if standalone {
         section_name.to_owned()
     } else {
@@ -1059,42 +1070,46 @@ fn persist_value_at(
         }
     };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    strip_conflicting_subtables(&mut lines, &section_path, key);
-    let section_index = lines.iter().position(|line| {
-        line.split('#')
-            .next()
-            .is_some_and(|value| value.trim() == section)
-    });
-    if let Some(start) = section_index {
-        let end = lines[start + 1..]
-            .iter()
-            .position(|line| line.trim_start().starts_with('['))
-            .map_or(lines.len(), |offset| start + 1 + offset);
-        if let Some(index) = (start + 1..end).find(|&index| {
-            lines[index]
-                .split_once('=')
-                .is_some_and(|(candidate, _)| candidate.trim() == key)
-        }) {
-            // Replace only the parsed value span. This also handles hand-edited
-            // multiline arrays without losing the key's trailing comment or
-            // rewriting neighboring settings.
-            let mut tail = lines[index..end].join("\n");
-            let values: BTreeMap<String, toml::Spanned<toml::Value>> = toml::from_str(&tail)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-            let span = values[key].span();
-            tail.replace_range(span, value);
-            // `split`, not `lines`: a trailing blank line before the next
-            // table must survive the round trip.
-            lines.splice(index..end, tail.split('\n').map(str::to_owned));
+    let mut needs_separator = !text.is_empty() && !text.ends_with('\n');
+    for &(key, value) in entries {
+        strip_conflicting_subtables(&mut lines, &section_path, key);
+        let section_index = lines.iter().position(|line| {
+            line.split('#')
+                .next()
+                .is_some_and(|value| value.trim() == section)
+        });
+        if let Some(start) = section_index {
+            let end = lines[start + 1..]
+                .iter()
+                .position(|line| line.trim_start().starts_with('['))
+                .map_or(lines.len(), |offset| start + 1 + offset);
+            if let Some(index) = (start + 1..end).find(|&index| {
+                lines[index]
+                    .split_once('=')
+                    .is_some_and(|(candidate, _)| candidate.trim() == key)
+            }) {
+                // Replace only the parsed value span. This also handles hand-edited
+                // multiline arrays without losing the key's trailing comment or
+                // rewriting neighboring settings.
+                let mut tail = lines[index..end].join("\n");
+                let values: BTreeMap<String, toml::Spanned<toml::Value>> = toml::from_str(&tail)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+                let span = values[key].span();
+                tail.replace_range(span, value);
+                // `split`, not `lines`: a trailing blank line before the next
+                // table must survive the round trip.
+                lines.splice(index..end, tail.split('\n').map(str::to_owned));
+            } else {
+                lines.insert(start + 1, format!("{key} = {value}"));
+            }
         } else {
-            lines.insert(start + 1, format!("{key} = {value}"));
+            if needs_separator {
+                lines.push(String::new());
+                needs_separator = false;
+            }
+            lines.push(section.clone());
+            lines.push(format!("{key} = {value}"));
         }
-    } else {
-        if !text.is_empty() && !text.ends_with('\n') {
-            lines.push(String::new());
-        }
-        lines.push(section.into());
-        lines.push(format!("{key} = {value}"));
     }
     text = lines.join("\n");
     text.push('\n');
@@ -2007,6 +2022,71 @@ mod workspace_preference_tests {
         let second_text = fs::read_to_string(&path).unwrap();
         let parsed = parse(&second_text, false).unwrap().normalize();
         assert_eq!(parsed.wallpaper, wallpaper);
+    }
+
+    #[test]
+    fn wallpaper_persist_writes_all_nine_fields_once() {
+        let existing = concat!(
+            "model = \"openai:gpt-5\"\n\n",
+            "[desktop.wallpaper]\n",
+            "mode = \"default\"\n",
+            "folders = []\n",
+            "selected = \"\"\n",
+            "dim = 20\n",
+            "uniform_dim = true\n",
+            "dims = {}\n",
+            "auto_switch = \"off\"\n",
+            "auto_switch_minutes = 1\n",
+            "last_switched_at = 0\n"
+        );
+        let wallpaper = crate::wallpaper::WallpaperConfig {
+            mode: crate::wallpaper::WallpaperMode::Wallpaper,
+            folders: vec![r"D:\walls".to_string()],
+            selected: Some(r"D:\walls\a.png".to_string()),
+            dim: 55,
+            uniform_dim: false,
+            dims: BTreeMap::from([(r"D:\walls\a.png".to_string(), 80)]),
+            auto_switch: crate::wallpaper::WallpaperAutoSwitch::Random,
+            auto_switch_minutes: 15,
+            last_switched_at: Some(1_797_758_000),
+        };
+        for standalone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            let seed = if standalone {
+                existing.replace("[desktop.wallpaper]", "[wallpaper]")
+            } else {
+                existing.to_owned()
+            };
+            fs::write(&path, seed).unwrap();
+            persist_wallpaper_at(&path, standalone, &wallpaper).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            // All nine keys survive exactly once with the new values, the
+            // shared keys are untouched, and the atomic temp file is gone
+            // (the single rename landed).
+            for key in [
+                "mode",
+                "folders",
+                "selected",
+                "dim",
+                "uniform_dim",
+                "dims",
+                "auto_switch",
+                "auto_switch_minutes",
+                "last_switched_at",
+            ] {
+                assert_eq!(
+                    text.matches(&format!("\n{key} =")).count()
+                        + usize::from(text.starts_with(&format!("{key} ="))),
+                    1,
+                    "{key} must appear exactly once"
+                );
+            }
+            assert!(text.contains("model = \"openai:gpt-5\""));
+            assert!(!path.with_extension("toml.tmp").exists());
+            let parsed = parse(&text, standalone).unwrap().normalize();
+            assert_eq!(parsed.wallpaper, wallpaper);
+        }
     }
 
     #[test]

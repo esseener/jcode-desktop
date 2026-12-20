@@ -28,6 +28,14 @@ const WRAP_PITCH: f32 = 188.;
 const TOP_PAD: f32 = 72.;
 const BOTTOM_PAD: f32 = 114.;
 const SIDE_PAD: f32 = 16.;
+/// Live-pulse repaint cadence outside replay (~15fps). Replay keeps the
+/// per-frame request so scrubbing stays smooth; idle pulsing does not need
+/// a full display-rate repaint of the whole graph.
+const PULSE_REFRESH: Duration = Duration::from_millis(66);
+/// Idle scan cadence when no session is running: poll ladder steps
+/// 1s (POLL) -> 3s -> 10s so a quiet swarm costs almost no disk rescan.
+const IDLE_POLL_MID: Duration = Duration::from_secs(3);
+const IDLE_POLL: Duration = Duration::from_secs(10);
 
 /// Square-root scaling makes the dot's area convey message size. Keep tiny
 /// messages visible, cap large handoffs and preserve the old fallback size.
@@ -345,6 +353,9 @@ pub(super) struct Graph {
     last_scale: Cell<f32>,
     last_content: Cell<(f32, f32)>,
     drag: Option<Point<Pixels>>,
+    /// Pending ~66ms pulse refresh. `render` takes `&self`, so the handle
+    /// lives in a `RefCell`; the task clears itself before notifying.
+    pulse_timer: RefCell<Option<gpui::Task<()>>>,
 }
 
 impl State {
@@ -456,6 +467,7 @@ impl Panel {
         if !fixture && !cfg!(test) {
             state._poll = Some(cx.spawn(async move |this, cx| {
                 let mut initial = true;
+                let mut idle_streak = 0u32;
                 loop {
                     let session = id.clone();
                     let (nodes, events) = cx
@@ -463,6 +475,9 @@ impl Panel {
                         .spawn(async move { (snapshot(&session), deliveries(initial)) })
                         .await;
                     initial = false;
+                    // (changed, any_running) reported back by the UI update
+                    // below so the next sleep can back off when idle.
+                    let outcome = std::cell::Cell::new((false, false));
                     if this
                         .update(cx, |panel, cx| {
                             let Some(state) = panel.orchestration.as_mut() else {
@@ -471,7 +486,10 @@ impl Panel {
                             let Some(graph) = state.graph.as_mut() else {
                                 return;
                             };
-                            if graph.refresh(nodes, events) || !state.loaded {
+                            let any_running = nodes.iter().any(|n| n.session.running);
+                            let changed = graph.refresh(nodes, events) || !state.loaded;
+                            outcome.set((changed, any_running));
+                            if changed {
                                 state.loaded = true;
                                 cx.notify();
                             }
@@ -480,7 +498,19 @@ impl Panel {
                     {
                         break;
                     }
-                    cx.background_executor().timer(POLL).await;
+                    let (changed, any_running) = outcome.get();
+                    let delay = if changed || any_running {
+                        idle_streak = 0;
+                        POLL
+                    } else {
+                        idle_streak = idle_streak.saturating_add(1);
+                        match idle_streak {
+                            1 => POLL,
+                            2 => IDLE_POLL_MID,
+                            _ => IDLE_POLL,
+                        }
+                    };
+                    cx.background_executor().timer(delay).await;
                 }
             }));
         }
@@ -498,6 +528,29 @@ impl Panel {
 }
 
 impl Graph {
+    /// Arm the ~66ms pulse refresh used outside replay. At most one timer
+    /// is pending at a time; it clears its own handle and notifies once,
+    /// and the next render re-arms it only while a node is still running.
+    fn schedule_pulse_refresh(&self, cx: &mut Context<Panel>) {
+        if self.pulse_timer.borrow().is_some() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PULSE_REFRESH).await;
+            let _ = this.update(cx, |panel, cx| {
+                if let Some(graph) = panel
+                    .orchestration
+                    .as_mut()
+                    .and_then(|state| state.graph.as_mut())
+                {
+                    *graph.pulse_timer.borrow_mut() = None;
+                }
+                cx.notify();
+            });
+        });
+        *self.pulse_timer.borrow_mut() = Some(task);
+    }
+
     fn refresh(&mut self, nodes: Vec<Node>, events: Vec<(SystemTime, Flight)>) -> bool {
         let changed = self.nodes != nodes;
         self.nodes = nodes;
@@ -638,14 +691,16 @@ impl Graph {
             .unwrap_or(&self.nodes);
         let reduce_motion = cx.reduce_motion() || crate::config::get().appearance.reduce_motion;
         let phase = graph_phase(self.fixture, reduce_motion);
-        if playing.is_some()
-            || wants_animation(
-                nodes.iter().any(|n| n.session.running),
-                reduce_motion,
-                self.fixture,
-            )
-        {
+        if playing.is_some() {
+            // Replay/scrubbing stays per-frame smooth.
             window.request_animation_frame();
+        } else if wants_animation(
+            nodes.iter().any(|n| n.session.running),
+            reduce_motion,
+            self.fixture,
+        ) {
+            // Steady-state pulse repaints at ~15fps instead of display rate.
+            self.schedule_pulse_refresh(cx);
         }
         let scroll_size = state.scroll.bounds().size;
         let measured = (f32::from(scroll_size.width), f32::from(scroll_size.height));

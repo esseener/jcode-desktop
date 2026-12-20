@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use crate::text_selection::{self, TextSelection};
 use crate::theme::{Theme, to_hsla};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Block {
     Heading(u8, String),
     Paragraph(String),
@@ -64,6 +64,91 @@ fn parse(source: &str) -> Vec<Block> {
 const PARSE_CACHE_ENTRIES: usize = 128;
 const PARSE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const PARSE_CACHE_ENTRY_BYTES: usize = 256 * 1024;
+/// Minimum source length for streaming-prefix reuse: below this a full
+/// reparse is cheaper than scanning for a stable boundary.
+const STREAMING_PREFIX_MIN_LEN: usize = 512;
+/// How many trailing `\n\n` boundaries to try for a cached prefix before
+/// giving up and parsing in full. Bounds the lookup cost per render.
+const STREAMING_PREFIX_TRIES: usize = 16;
+
+/// A `[ref]: url` link/footnote definition can change how earlier blocks
+/// render once a later chunk lands, so prefix reuse is disabled whenever
+/// the source contains one anywhere.
+fn has_link_reference_definition(source: &str) -> bool {
+    source.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with('[') && trimmed.contains("]:")
+    })
+}
+
+/// Byte offsets just past every `\n\n` that sits outside fenced code
+/// (```` ``` ```` / `~~~`) and `$$`/`\[` math blocks. Splitting at such a
+/// boundary is block-safe for this line-based parser: every construct it
+/// builds either flushes at a blank line or is consumed whole above.
+/// Reasoning lines are the one exception the parser merges across blank
+/// lines, so a boundary after a reasoning line whose tail also starts
+/// with reasoning lines is skipped.
+fn stable_prefix_boundaries(source: &str) -> Vec<usize> {
+    if has_link_reference_definition(source) {
+        return Vec::new();
+    }
+    let segments: Vec<&str> = source.split('\n').collect();
+    let mut boundaries = Vec::new();
+    let mut fence: Option<char> = None;
+    let mut math_close: Option<&str> = None;
+    let mut prev_reasoning = false;
+    let mut offset = 0usize;
+    for (index, raw) in segments.iter().enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if fence.is_some() {
+            let trimmed = line.trim();
+            if trimmed.len() >= 3 && trimmed.chars().all(|c| c == fence.unwrap()) {
+                fence = None;
+            }
+            prev_reasoning = false;
+        } else if let Some(close) = math_close {
+            if line.trim() == close {
+                math_close = None;
+            }
+            prev_reasoning = false;
+        } else if line.trim().is_empty() {
+            if index > 0 && index + 1 < segments.len() {
+                let next_reasoning = segments[index + 1..]
+                    .iter()
+                    .find(|segment| !segment.trim().is_empty())
+                    .is_some_and(|segment| {
+                        jcode_render_core::reasoning_line_content(segment.trim_start()).is_some()
+                    });
+                if !(prev_reasoning && next_reasoning) {
+                    boundaries.push(offset + raw.len() + 1);
+                }
+            }
+        } else if jcode_render_core::reasoning_line_content(line.trim_start()).is_some() {
+            // The parser checks reasoning before fences/math, so such a
+            // line never toggles fence or math state here either.
+            prev_reasoning = true;
+        } else {
+            prev_reasoning = false;
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fence = trimmed.chars().next();
+            } else if trimmed == "$$" {
+                math_close = Some("$$");
+            } else if trimmed == "\\[" {
+                math_close = Some("\\]");
+            }
+        }
+        offset += raw.len() + 1;
+    }
+    boundaries
+}
+
+/// Exact-hit or stable-prefix-hit result for one cache lookup.
+enum CacheLookup {
+    Exact(Arc<Vec<Block>>),
+    /// `(prefix_len, blocks)`: parse only `source[prefix_len..]` and append.
+    Prefix(usize, Arc<Vec<Block>>),
+}
 
 struct ParsedEntry {
     source: Box<str>,
@@ -87,6 +172,46 @@ impl ParseCache {
         let blocks = Arc::clone(&entry.blocks);
         self.entries.push_back(entry);
         Some(blocks)
+    }
+
+    /// Find a cached stable prefix of a longer streaming source. Tries the
+    /// newest few `\n\n` boundaries (with and without the trailing blank
+    /// line, matching how snapshots actually end) and returns the matched
+    /// prefix length plus its blocks. The caller parses only the tail, so
+    /// the result is identical to a full parse: `stable_prefix_boundaries`
+    /// only offers splits the parser itself treats as block boundaries.
+    fn get_stable_prefix(
+        &mut self,
+        source: &str,
+        preserve_line_breaks: bool,
+    ) -> Option<(usize, Arc<Vec<Block>>)> {
+        if source.len() < STREAMING_PREFIX_MIN_LEN {
+            return None;
+        }
+        for boundary in stable_prefix_boundaries(source)
+            .into_iter()
+            .rev()
+            .take(STREAMING_PREFIX_TRIES)
+        {
+            if let Some(blocks) = self.get(&source[..boundary], preserve_line_breaks) {
+                return Some((boundary, blocks));
+            }
+            let trimmed = boundary.saturating_sub(2);
+            if trimmed > 0
+                && let Some(blocks) = self.get(&source[..trimmed], preserve_line_breaks)
+            {
+                return Some((trimmed, blocks));
+            }
+        }
+        None
+    }
+
+    fn lookup(&mut self, source: &str, preserve_line_breaks: bool) -> Option<CacheLookup> {
+        if let Some(blocks) = self.get(source, preserve_line_breaks) {
+            return Some(CacheLookup::Exact(blocks));
+        }
+        self.get_stable_prefix(source, preserve_line_breaks)
+            .map(|(len, blocks)| CacheLookup::Prefix(len, blocks))
     }
 
     fn insert(&mut self, source: &str, preserve_line_breaks: bool, blocks: Arc<Vec<Block>>) {
@@ -150,11 +275,28 @@ static PARSE_CACHE: LazyLock<Mutex<ParseCache>> =
 fn prepared_blocks(source: &str, preserve_line_breaks: bool) -> Arc<Vec<Block>> {
     // Large streaming responses bypass lookup and retention, but still render.
     let cacheable = source.len() <= PARSE_CACHE_ENTRY_BYTES;
-    if cacheable
-        && let Ok(mut cache) = PARSE_CACHE.lock()
-        && let Some(blocks) = cache.get(source, preserve_line_breaks)
-    {
-        return blocks;
+    if cacheable {
+        let lookup = PARSE_CACHE
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.lookup(source, preserve_line_breaks));
+        match lookup {
+            Some(CacheLookup::Exact(blocks)) => return blocks,
+            Some(CacheLookup::Prefix(len, prefix_blocks)) => {
+                // Parsing happens outside the lock, including recursive
+                // reasoning renders. The merged result equals a full parse
+                // because `len` is a parser block boundary (see
+                // `stable_prefix_boundaries`).
+                let mut blocks = (*prefix_blocks).clone();
+                blocks.extend(parse_with_line_breaks(&source[len..], preserve_line_breaks));
+                let blocks = Arc::new(blocks);
+                if let Ok(mut cache) = PARSE_CACHE.lock() {
+                    cache.insert(source, preserve_line_breaks, Arc::clone(&blocks));
+                }
+                return blocks;
+            }
+            None => {}
+        }
     }
     // Parsing happens outside the lock, including recursive reasoning renders.
     let blocks = Arc::new(parse_with_line_breaks(source, preserve_line_breaks));
@@ -2424,6 +2566,108 @@ mod tests {
         let blocks = Arc::new(parse_with_line_breaks(source, prompt));
         cache.insert(source, prompt, Arc::clone(&blocks));
         blocks
+    }
+
+    /// Mirrors `prepared_blocks` against a local cache: exact hit, else
+    /// stable-prefix hit (parse tail only), else full parse.
+    fn cached_blocks(cache: &mut ParseCache, source: &str, prompt: bool) -> Arc<Vec<Block>> {
+        match cache.lookup(source, prompt) {
+            Some(CacheLookup::Exact(blocks)) => blocks,
+            Some(CacheLookup::Prefix(len, prefix_blocks)) => {
+                let mut blocks = (*prefix_blocks).clone();
+                blocks.extend(parse_with_line_breaks(&source[len..], prompt));
+                let blocks = Arc::new(blocks);
+                cache.insert(source, prompt, Arc::clone(&blocks));
+                blocks
+            }
+            None => cache_document(cache, source, prompt),
+        }
+    }
+
+    #[test]
+    fn streaming_prefix_reuse_matches_full_parse() {
+        let prefix = format!(
+            "# Title\n\n{}",
+            "streaming paragraph with **bold** text.\n\n".repeat(20)
+        );
+        assert!(prefix.len() >= STREAMING_PREFIX_MIN_LEN);
+        let full = format!("{prefix}## Next\n\nTail paragraph.\n\n- one\n- two\n");
+        for prompt in [false, true] {
+            let mut cache = ParseCache::default();
+            let cached_prefix = cache_document(&mut cache, &prefix, prompt);
+            // The earlier snapshot is found as a stable prefix (trying the
+            // trailing boundaries first), not merely re-parsed.
+            let (len, blocks) = cache.get_stable_prefix(&full, prompt).unwrap();
+            assert_eq!(&full[..len], prefix.as_str());
+            assert_eq!(blocks, cached_prefix);
+            let merged = cached_blocks(&mut cache, &full, prompt);
+            assert_eq!(*merged, parse_with_line_breaks(&full, prompt));
+            assert_eq!(
+                *merged,
+                *cached_blocks(&mut cache, &full, prompt),
+                "second call is an exact cache hit with identical output"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_prefix_global_cache_matches_full_parse() {
+        let prefix = format!(
+            "# streaming-prefix-prepared-blocks-marker\n\n{}\n\n",
+            "filler text here. ".repeat(40)
+        );
+        let full = format!("{prefix}tail paragraph for the marker.\n");
+        assert!(full.len() >= STREAMING_PREFIX_MIN_LEN);
+        let _ = prepared_blocks(&prefix, false);
+        assert_eq!(
+            *prepared_blocks(&full, false),
+            parse_with_line_breaks(&full, false)
+        );
+    }
+
+    #[test]
+    fn streaming_prefix_boundaries_skip_fenced_and_math_blanks() {
+        let source =
+            "intro\n\n```rust\nlet a = 1;\n\n\nlet b = 2;\n```\n\n$$\nx +\n\ny\n$$\n\noutro\n";
+        assert_eq!(
+            stable_prefix_boundaries(source),
+            vec![
+                "intro\n\n".len(),
+                "intro\n\n```rust\nlet a = 1;\n\n\nlet b = 2;\n```\n\n".len(),
+                "intro\n\n```rust\nlet a = 1;\n\n\nlet b = 2;\n```\n\n$$\nx +\n\ny\n$$\n\n".len(),
+            ]
+        );
+        // Tilde fences are boundaries-safe too.
+        let tilde = "a\n\n~~~\ncode\n\nmore code\n~~~\n\nb\n";
+        assert_eq!(
+            stable_prefix_boundaries(tilde),
+            vec!["a\n\n".len(), "a\n\n~~~\ncode\n\nmore code\n~~~\n\n".len()]
+        );
+        // A long fenced document still round-trips through prefix reuse
+        // exactly like a full parse once its pre-fence prefix is cached.
+        let prefix = format!("intro\n\n{}", "body text.\n\n".repeat(60));
+        let fenced = "```rust\nlet a = 1;\n\n\nlet b = 2;\n```\n\noutro\n";
+        let full = format!("{prefix}{fenced}");
+        let mut cache = ParseCache::default();
+        let _ = cache_document(&mut cache, &prefix, false);
+        let merged = cached_blocks(&mut cache, &full, false);
+        assert_eq!(*merged, parse_with_line_breaks(&full, false));
+        assert!(matches!(merged.last(), Some(Block::Paragraph(_))));
+    }
+
+    #[test]
+    fn streaming_prefix_disabled_with_link_reference_definitions() {
+        let body = "word ".repeat(200);
+        let source = format!("{body}\n\n[ref]: https://example.com\n\ntail\n");
+        assert!(source.len() >= STREAMING_PREFIX_MIN_LEN);
+        assert!(stable_prefix_boundaries(&source).is_empty());
+        let mut cache = ParseCache::default();
+        let _ = cache_document(&mut cache, &body, false);
+        assert!(cache.get_stable_prefix(&source, false).is_none());
+        assert_eq!(
+            *cached_blocks(&mut cache, &source, false),
+            parse_with_line_breaks(&source, false)
+        );
     }
 
     #[test]

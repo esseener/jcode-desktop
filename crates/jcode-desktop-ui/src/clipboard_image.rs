@@ -18,6 +18,22 @@ impl ClipboardImage {
 
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
+/// Upper bounds accepted from the clipboard. Beyond these the RGBA buffer
+/// and the PNG re-encode would allocate hundreds of megabytes for what is
+/// almost certainly a paste mistake, so they are refused up front.
+const MAX_IMAGE_PIXELS: u64 = 50_000_000;
+const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn validate_image_size(width: u32, height: u32, bytes_len: usize) -> Result<(), String> {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if pixels > MAX_IMAGE_PIXELS || bytes_len > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "clipboard image is too large: {width}x{height} ({pixels} pixels, {bytes_len} bytes; limits are {MAX_IMAGE_PIXELS} pixels and {MAX_IMAGE_BYTES} bytes)"
+        ));
+    }
+    Ok(())
+}
+
 /// Read an image without accidentally choosing the text/URI flavour commonly
 /// published alongside copied images.
 pub fn read() -> Result<Option<ClipboardImage>, String> {
@@ -39,6 +55,9 @@ pub fn read() -> Result<Option<ClipboardImage>, String> {
         Ok(image) => {
             let width = image.width as u32;
             let height = image.height as u32;
+            // Refuse oversized images before `into_owned()` copies the
+            // RGBA buffer and PNG encoding multiplies it again.
+            validate_image_size(width, height, image.bytes.len())?;
             let rgba: Cow<'_, [u8]> = image.bytes;
             let mut cursor = std::io::Cursor::new(Vec::new());
             image::DynamicImage::ImageRgba8(
@@ -85,6 +104,7 @@ fn decode_metadata(media_type: String, bytes: Vec<u8>) -> Result<ClipboardImage,
     let (width, height) = reader
         .into_dimensions()
         .map_err(|error| format!("could not read clipboard image: {error}"))?;
+    validate_image_size(width, height, bytes.len())?;
     Ok(ClipboardImage {
         media_type,
         bytes,
@@ -118,5 +138,21 @@ mod tests {
             Some("image/png")
         );
         assert_eq!(preferred_type(["text/plain", "text/uri-list"]), None);
+    }
+
+    #[test]
+    fn oversized_images_are_rejected_before_decoding() {
+        // Exactly at both limits is accepted.
+        assert!(validate_image_size(10_000, 5_000, MAX_IMAGE_BYTES).is_ok());
+        assert!(validate_image_size(1920, 1080, 1024).is_ok());
+        // Pixel count over the cap.
+        let error = validate_image_size(8000, 8000, 1024).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        assert!(error.contains("8000x8000"), "{error}");
+        // Raw byte count over the cap, even for modest dimensions.
+        let error = validate_image_size(100, 100, MAX_IMAGE_BYTES + 1).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        // Extreme dimensions saturate instead of overflowing the check.
+        assert!(validate_image_size(u32::MAX, u32::MAX, 0).is_err());
     }
 }

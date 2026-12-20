@@ -533,6 +533,10 @@ pub struct Panel {
     swarm_global_enabled: bool,
     swarm_max_concurrent: usize,
     swarm_root_effort: String,
+    /// Throttled (~80ms) refresh timer for the live swarm pill glow. The
+    /// stored task clears itself when it fires; while it is pending,
+    /// renders keep the handle so the composer does not spawn per frame.
+    swarm_glow_timer: Option<gpui::Task<()>>,
     /// `/save` or `/unsave` requests awaiting the daemon's confirmation, so
     /// the transcript only claims success once the bookmark persisted.
     pending_save_requests: usize,
@@ -1047,6 +1051,7 @@ impl Panel {
             swarm_global_enabled: true,
             swarm_max_concurrent: 3,
             swarm_root_effort: "xhigh".into(),
+            swarm_glow_timer: None,
             pending_save_requests: 0,
             context_tokens: usage_fixture.then_some(100_000),
             context_window: None,
@@ -1165,6 +1170,32 @@ impl Panel {
             login: None,
             available_models: Vec::new(),
         }
+    }
+
+    /// Drive the swarm pill glow at ~12.5fps instead of every display frame.
+    /// Starts at most one pending timer; when it fires it clears its own
+    /// handle and notifies once, and the next composer render re-arms it
+    /// only while orchestration is still live (no reduce-motion, no
+    /// screenshot fixture), so stopping orchestration ends the chain.
+    pub(super) fn schedule_swarm_glow_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.swarm_glow_timer.is_some() {
+            return;
+        }
+        self.swarm_glow_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.swarm_glow_timer = None;
+                if panel.is_swarm_orchestrating()
+                    && !cx.reduce_motion()
+                    && !crate::config::get().appearance.reduce_motion
+                    && !crate::harness::screenshot_mode()
+                {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn glide_transcript_wheel(&mut self, pixels: f32, cx: &mut Context<Self>) {

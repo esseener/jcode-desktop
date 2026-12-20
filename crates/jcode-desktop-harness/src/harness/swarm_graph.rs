@@ -11,7 +11,9 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +170,55 @@ struct TrafficEntry {
     flight: jcode_base::swarm_traffic::Flight,
 }
 
+/// Cached parse of `swarm-traffic.json`, keyed by the file's
+/// `(len, modified)` metadata. The graph poll rescans on a timer; when the
+/// feed is untouched this lets `snapshot_in` reuse the parsed entries
+/// instead of re-reading and re-parsing the whole JSON file every round
+/// (the unchanged case is the empty-increment fast path).
+struct TrafficCacheEntry {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    entries: Arc<Vec<TrafficEntry>>,
+}
+
+fn traffic_cache() -> &'static Mutex<Option<TrafficCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<TrafficCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn traffic_entries(home: &Path) -> Arc<Vec<TrafficEntry>> {
+    let path = home.join("swarm-traffic.json");
+    let metadata = fs::metadata(&path).ok();
+    let len = metadata.as_ref().map(|meta| meta.len());
+    let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+    {
+        let cache = traffic_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache.as_ref()
+            && entry.path == path
+            && Some(entry.len) == len
+            && entry.modified == modified
+        {
+            return Arc::clone(&entry.entries);
+        }
+    }
+    let entries: Arc<Vec<TrafficEntry>> = Arc::new(read(&path).unwrap_or_default());
+    if let Some(len) = len {
+        let mut cache = traffic_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cache = Some(TrafficCacheEntry {
+            path,
+            len,
+            modified,
+            entries: Arc::clone(&entries),
+        });
+    }
+    entries
+}
+
 /// Whether walking up the ownership chain from `start` reaches `target`.
 /// Used to reject a historical edge that would close a cycle.
 fn reaches(owners: &HashMap<&str, &str>, start: &str, target: &str) -> bool {
@@ -271,15 +322,15 @@ fn snapshot_in(
     // `swarm-traffic.json` alone. Reports name the parent exactly; plain
     // messages only extend a root that is already connected (usually the
     // coordinator dispatching work), which cannot invent a sibling parent.
-    let traffic: Vec<TrafficEntry> = read(home.join("swarm-traffic.json")).unwrap_or_default();
-    for entry in &traffic {
+    let traffic_cache_hit = traffic_entries(home);
+    let traffic: &[TrafficEntry] = &traffic_cache_hit;
+    for entry in traffic {
         let flight = &entry.flight;
-        if flight.report && local(&flight.from) && local(&flight.to) && flight.from != flight.to
-        {
+        if flight.report && local(&flight.from) && local(&flight.to) && flight.from != flight.to {
             record_parent(&mut owners, &mut children, &flight.from, &flight.to);
         }
     }
-    for entry in &traffic {
+    for entry in traffic {
         let flight = &entry.flight;
         if flight.report || !local(&flight.from) || !local(&flight.to) {
             continue;
@@ -583,6 +634,32 @@ mod tests {
         assert_eq!(node("worker2").parent.as_deref(), Some("lead"));
         assert_eq!(node("lead").parent, None);
         assert!(nodes.iter().all(|n| n.session.session_id != "worker3"));
+    }
+
+    #[test]
+    fn traffic_entries_reuse_parse_until_metadata_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let flight = |id: &str| {
+            json!([{"at": 0, "flight": {"id": id, "from": "a", "to": "b",
+                "report": false, "estimated_tokens": 1}}])
+        };
+        fs::write(home.join("swarm-traffic.json"), flight("1").to_string()).unwrap();
+        let first = traffic_entries(home);
+        assert_eq!(first.len(), 1);
+        // Unchanged (len, modified): the same parsed Arc is handed back
+        // without re-reading the file.
+        let second = traffic_entries(home);
+        assert!(Arc::ptr_eq(&first, &second));
+        // A longer rewrite changes the metadata key and forces a reparse.
+        fs::write(
+            home.join("swarm-traffic.json"),
+            flight("longer-id").to_string(),
+        )
+        .unwrap();
+        let third = traffic_entries(home);
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third[0].flight.id, "longer-id");
     }
 
     #[test]

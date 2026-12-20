@@ -2,7 +2,7 @@
 //! Long prompts soft-wrap in a bounded, scrollable editor. Enter submits via a callback.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,6 +48,11 @@ const PENDING_COMMAND_NOTICE: &str =
 const CONTEXT_MENU_WIDTH: f32 = 208.;
 const CONTEXT_MENU_ITEM_HEIGHT: f32 = 32.;
 const CONTEXT_MENU_ITEMS: f32 = 4.;
+/// Undo history bounds: at most this many snapshots, and at most this many
+/// total bytes across them. Every edit pushes a full draft copy, so an
+/// unbounded stack on a long editing session grows without limit.
+const UNDO_MAX_STEPS: usize = 100;
+const UNDO_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) fn context_menu_shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
@@ -198,7 +203,7 @@ pub struct PromptInput {
     composer_bounds: paste_preview::MeasuredBounds,
     visual_line_count: usize,
     is_selecting: bool,
-    undo: Vec<String>,
+    undo: VecDeque<String>,
     redo: Vec<String>,
     history: Vec<String>,
     history_index: Option<usize>,
@@ -630,7 +635,7 @@ impl PromptInput {
             composer_bounds: Default::default(),
             visual_line_count: 1,
             is_selecting: false,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             redo: Vec::new(),
             history: Vec::new(),
             history_index: None,
@@ -1317,8 +1322,22 @@ impl PromptInput {
         self.replace_text_in_range(None, "", window, cx);
     }
 
+    /// Push one undo snapshot, evicting the oldest entries until both the
+    /// step cap (`UNDO_MAX_STEPS`) and the total-bytes cap
+    /// (`UNDO_MAX_BYTES`) hold. A single snapshot larger than the byte cap
+    /// is not retained at all.
+    fn push_undo_history(&mut self, entry: String) {
+        self.undo.push_back(entry);
+        while !self.undo.is_empty()
+            && (self.undo.len() > UNDO_MAX_STEPS
+                || self.undo.iter().map(String::len).sum::<usize>() > UNDO_MAX_BYTES)
+        {
+            self.undo.pop_front();
+        }
+    }
+
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(previous) = self.undo.pop() {
+        if let Some(previous) = self.undo.pop_back() {
             self.redo.push(self.content.to_string());
             self.set_content(previous, cx);
         }
@@ -1326,7 +1345,7 @@ impl PromptInput {
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.redo.pop() {
-            self.undo.push(self.content.to_string());
+            self.push_undo_history(self.content.to_string());
             self.set_content(next, cx);
         }
     }
@@ -1591,7 +1610,7 @@ impl PromptInput {
         if text.is_empty() {
             return;
         }
-        self.undo.push(self.content.to_string());
+        self.push_undo_history(self.content.to_string());
         self.redo.clear();
         let mut draft = self.content.to_string();
         if !draft.is_empty() && !draft.ends_with('\n') {
@@ -2049,7 +2068,7 @@ impl EntityInputHandler for PromptInput {
             .map(|range| self.clamp_byte_range(range))
             .unwrap_or_else(|| self.clamp_byte_range(self.selected_range.clone()));
 
-        self.undo.push(self.content.to_string());
+        self.push_undo_history(self.content.to_string());
         self.redo.clear();
         self.clear_slash_dismissal();
         self.content =
@@ -3238,7 +3257,8 @@ mod tests {
                 input.history_index = Some(0);
                 input.append_dictation("  spoken words\n", cx);
                 assert_eq!(input.content.as_ref(), expected);
-                assert_eq!(input.undo, vec![before.to_owned()]);
+                assert_eq!(input.undo.len(), 1);
+                assert_eq!(input.undo[0], before);
                 assert!(input.redo.is_empty());
                 assert_eq!(input.selected_range, expected.len()..expected.len());
                 assert!(input.marked_range.is_none());
@@ -3319,7 +3339,7 @@ mod tests {
         input.update(cx, |input, cx| {
             input.set_content("keep this ".into(), cx);
             input.selected_range = 0..4;
-            input.undo = vec!["previous".into()];
+            input.undo = VecDeque::from(["previous".into()]);
             input.redo = vec!["next".into()];
             input.append_dictation(" \n\t", cx);
             for preview in [Some(String::new()), Some("partial words".into()), None] {
@@ -3327,9 +3347,38 @@ mod tests {
                 assert_eq!(input.voice_preview, preview);
                 assert_eq!(input.content.as_ref(), "keep this ");
                 assert_eq!(input.selected_range, 0..4);
-                assert_eq!(input.undo, vec!["previous"]);
+                assert_eq!(input.undo.len(), 1);
+                assert_eq!(input.undo[0], "previous");
                 assert_eq!(input.redo, vec!["next"]);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn undo_history_is_bounded_by_steps_and_bytes(cx: &mut TestAppContext) {
+        let input = cx.new(|cx| PromptInput::new(cx, "test", |_, _, _, _| {}));
+        input.update(cx, |input, _cx| {
+            // Step cap: oldest snapshots are evicted first.
+            for index in 0..(UNDO_MAX_STEPS + 50) {
+                input.push_undo_history(format!("entry-{index}"));
+            }
+            assert_eq!(input.undo.len(), UNDO_MAX_STEPS);
+            assert_eq!(input.undo[0], "entry-50");
+            assert_eq!(input.undo.back().unwrap(), "entry-149");
+
+            // Byte cap: five 512KiB snapshots exceed 2MiB, so the oldest
+            // one goes and exactly four remain.
+            input.undo.clear();
+            for index in 0..5 {
+                input.push_undo_history(format!("{index}{}", "x".repeat(512 * 1024 - 1)));
+            }
+            assert_eq!(input.undo.len(), 4);
+            assert!(input.undo[0].starts_with('1'));
+            assert!(input.undo.iter().map(String::len).sum::<usize>() <= UNDO_MAX_BYTES);
+
+            // A single snapshot over the byte cap is not retained.
+            input.push_undo_history("y".repeat(UNDO_MAX_BYTES + 1));
+            assert!(input.undo.is_empty());
         });
     }
 

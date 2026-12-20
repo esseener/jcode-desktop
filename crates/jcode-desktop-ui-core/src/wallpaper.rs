@@ -113,6 +113,17 @@ static AUTO_SWITCH_MINUTES: AtomicU64 = AtomicU64::new(DEFAULT_AUTO_SWITCH_MINUT
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static WALLPAPER: OnceLock<RwLock<WallpaperConfig>> = OnceLock::new();
+/// Lightweight mirror of the active wallpaper for per-frame reads.
+/// Refreshed only when the config changes (inside `sync_render_mode`, the
+/// single funnel used by initialization and every mutation path), which
+/// is also the only time `path.is_file()` runs. `active_wallpaper` reads
+/// just this instead of cloning the whole config and stat-ing per frame.
+static ACTIVE_WALLPAPER_CACHE: OnceLock<RwLock<Option<(PathBuf, f32)>>> = OnceLock::new();
+
+fn active_wallpaper_cache() -> &'static RwLock<Option<(PathBuf, f32)>> {
+    ACTIVE_WALLPAPER_CACHE.get_or_init(|| RwLock::new(None))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SwitchClock {
     instant: Instant,
@@ -225,11 +236,29 @@ fn ensure_initialized() {
 }
 
 fn sync_render_mode(config: &WallpaperConfig) {
+    // One `is_file()` check feeds both the render mode and the active
+    // wallpaper cache, so per-frame reads never touch the filesystem.
+    let active = match config.mode {
+        WallpaperMode::Wallpaper => config
+            .selected
+            .as_deref()
+            .filter(|selected| !selected.is_empty() && Path::new(selected).is_file())
+            .map(|selected| {
+                (
+                    PathBuf::from(selected),
+                    f32::from(effective_dim(config)) / 100.0,
+                )
+            }),
+        _ => None,
+    };
     let render = match config.mode {
         WallpaperMode::PureBlack => RENDER_PURE_BLACK,
-        WallpaperMode::Wallpaper if selected_exists(config) => RENDER_WALLPAPER,
+        WallpaperMode::Wallpaper if active.is_some() => RENDER_WALLPAPER,
         _ => RENDER_DEFAULT,
     };
+    *active_wallpaper_cache()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = active;
     RENDER_MODE.store(render, Ordering::Release);
     let auto = match config.auto_switch {
         WallpaperAutoSwitch::Off => AUTO_OFF,
@@ -267,20 +296,15 @@ pub fn is_pure_black_mode() -> bool {
     RENDER_MODE.load(Ordering::Acquire) == RENDER_PURE_BLACK
 }
 
-/// Active wallpaper path and dim opacity. The default and pure-black modes
-/// return immediately without locking.
+/// Active wallpaper path and dim opacity, served from the lightweight
+/// cache refreshed on every config change. No config clone and no
+/// `is_file()` syscall on this per-frame path.
 pub fn active_wallpaper() -> Option<(PathBuf, f32)> {
     ensure_initialized();
-    if RENDER_MODE.load(Ordering::Acquire) != RENDER_WALLPAPER {
-        return None;
-    }
-    let config = state();
-    let selected = config.selected.as_deref()?;
-    let path = PathBuf::from(selected);
-    if !path.is_file() {
-        return None;
-    }
-    Some((path, f32::from(effective_dim(&config)) / 100.0))
+    active_wallpaper_cache()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub fn effective_dim(config: &WallpaperConfig) -> u8 {
@@ -860,6 +884,48 @@ mod tests {
         assert_eq!(render_surface_mode(), WallpaperMode::Default);
         assert!(!is_pure_black_mode());
         reset_test_state();
+    }
+
+    #[test]
+    fn active_wallpaper_cache_syncs_on_selection_dim_and_mode_changes() {
+        let _guard = test_state_lock();
+        reset_test_state();
+        assert!(active_wallpaper().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("wall.png");
+        write_image(&image);
+        let image_string = path_string(&image);
+
+        // Selecting an existing file activates it with the default dim.
+        set_selected(Some(image_string.clone())).unwrap();
+        assert_eq!(
+            active_wallpaper(),
+            Some((image.clone(), f32::from(DEFAULT_DIM) / 100.0))
+        );
+
+        // A dim change flows through the same cache without re-selection.
+        set_dim(33).unwrap();
+        assert_eq!(active_wallpaper(), Some((image.clone(), 0.33)));
+
+        // Leaving wallpaper mode clears the cache; returning restores it.
+        set_mode(WallpaperMode::Default).unwrap();
+        assert!(active_wallpaper().is_none());
+        set_mode(WallpaperMode::Wallpaper).unwrap();
+        assert_eq!(active_wallpaper(), Some((image.clone(), 0.33)));
+
+        // A selected path that is not a file never enters the cache.
+        let missing = dir.path().join("missing.png");
+        set_selected(Some(path_string(&missing))).unwrap();
+        assert!(active_wallpaper().is_none());
+        assert_ne!(render_surface_mode(), WallpaperMode::Wallpaper);
+
+        // Clearing the selection also clears the cache.
+        set_selected(Some(image_string)).unwrap();
+        assert!(active_wallpaper().is_some());
+        set_selected(None).unwrap();
+        assert!(active_wallpaper().is_none());
+        reset_test_state();
+        assert!(active_wallpaper().is_none());
     }
 
     #[test]
