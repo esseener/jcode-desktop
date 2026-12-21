@@ -93,10 +93,10 @@ $weixinBridgeExe = Join-Path $Root "target/$Target/release/jcode-weixin-bridge.e
 if (-not $SkipDesktopBuild) {
     if (-not (Get-Command 'cargo' -ErrorAction SilentlyContinue)) { throw '未找到 cargo，请先安装 Rust 工具链' }
     Write-Host "[1/5] 编译 jcode-desktop (release, $Target)..."
-    & cargo build --manifest-path $desktopManifest --release --target $Target --bin jcode-desktop
+    & cargo build --config "build.rustc-wrapper=''" --manifest-path $desktopManifest --release --target $Target --bin jcode-desktop
     if ($LASTEXITCODE -ne 0) { throw "jcode-desktop 编译失败（退出码 $LASTEXITCODE）" }
     Write-Host "[1/5] 编译 jcode-weixin-bridge (release, $Target)..."
-    & cargo build --manifest-path $desktopManifest --release --target $Target -p jcode-weixin-bridge --bin jcode-weixin-bridge
+    & cargo build --config "build.rustc-wrapper=''" --manifest-path $desktopManifest --release --target $Target -p jcode-weixin-bridge --bin jcode-weixin-bridge
     if ($LASTEXITCODE -ne 0) { throw "jcode-weixin-bridge 编译失败（退出码 $LASTEXITCODE）" }
 } else {
     Write-Host '[1/5] 跳过桌面端与微信桥编译（-SkipDesktopBuild）'
@@ -150,10 +150,10 @@ if ($ReuseEngineZip) {
     if (-not (Get-Command 'cargo' -ErrorAction SilentlyContinue)) { throw '未找到 cargo，请先安装 Rust 工具链' }
     $engineManifest = Join-Path $JcodeRepo 'Cargo.toml'
     Write-Host "[2/5] 编译 jcode CLI (release-lto, $Target)..."
-    & cargo build --manifest-path $engineManifest --profile release-lto --target $Target --bin jcode
+    & cargo build --config "build.rustc-wrapper=''" --manifest-path $engineManifest --profile release-lto --target $Target --bin jcode
     if ($LASTEXITCODE -ne 0) { throw "jcode 编译失败（退出码 $LASTEXITCODE）" }
     Write-Host "[2/5] 编译 jcode-harness-api-bridge (release-lto, $Target)..."
-    & cargo build --manifest-path $engineManifest --profile release-lto --target $Target --package jcode-harness-api-server --bin jcode-harness-api-bridge
+    & cargo build --config "build.rustc-wrapper=''" --manifest-path $engineManifest --profile release-lto --target $Target --package jcode-harness-api-server --bin jcode-harness-api-bridge
     if ($LASTEXITCODE -ne 0) { throw "jcode-harness-api-bridge 编译失败（退出码 $LASTEXITCODE）" }
     $engineOut = Join-Path $JcodeRepo "target/$Target/release-lto"
     foreach ($engineFile in @('jcode.exe', 'jcode-harness-api-bridge.exe')) {
