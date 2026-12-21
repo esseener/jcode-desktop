@@ -4,14 +4,38 @@
 //! Keep the full runtime catalog so users can see both connected accounts and
 //! supported providers they have not configured yet.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static AUTH_REFRESH: (Mutex<u64>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+static LAST_UPDATED_UNIX_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Whether a refresh is in flight.
+pub fn is_refreshing() -> bool {
+    REFRESHING.load(Ordering::SeqCst)
+}
+
+/// Unix epoch milliseconds of the last published snapshot, if any.
+pub fn last_updated_unix_ms() -> Option<u64> {
+    match LAST_UPDATED_UNIX_MS.load(Ordering::SeqCst) {
+        0 => None,
+        ms => Some(ms),
+    }
+}
 
 /// Wake account feeds after a native login without waiting for the slow poll.
 pub fn request_refresh() {
+    REFRESHING.store(true, Ordering::SeqCst);
     if let Ok(mut generation) = AUTH_REFRESH.0.lock() {
         *generation = generation.wrapping_add(1);
         AUTH_REFRESH.1.notify_all();
@@ -157,6 +181,31 @@ impl UsageReport {
             .map(|(_, value)| value.as_str())
     }
 
+    pub fn plan_label(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == "Plan" && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    pub fn balance_summary(&self) -> Option<(&str, &str)> {
+        const KEYS: [&str; 5] = [
+            "Balance",
+            "Remaining",
+            "Inference spending limit remaining",
+            "Credits",
+            "Credit balance",
+        ];
+        self.extra_info
+            .iter()
+            .find(|(key, value)| KEYS.contains(&key.as_str()) && !value.trim().is_empty())
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.usage_error().is_some()
+    }
+
     /// Short, human reason quota could not be fetched, if it failed.
     pub fn usage_error(&self) -> Option<String> {
         let (_, error) = self
@@ -215,6 +264,43 @@ impl Account {
             },
             _ => None,
         }
+    }
+
+    pub fn max_usage_percent(&self) -> Option<f32> {
+        let limits: &[UsageLimit] = match self.active_limits() {
+            Some(limits) if !limits.is_empty() => limits,
+            _ => &self.limits,
+        };
+        limits
+            .iter()
+            .map(|limit| limit.usage_percent)
+            .filter(|percent| percent.is_finite())
+            .map(|percent| percent.clamp(0.0, 100.0))
+            .reduce(f32::max)
+    }
+
+    pub fn primary_limit(&self) -> Option<&UsageLimit> {
+        let limits: &[UsageLimit] = match self.active_limits() {
+            Some(limits) if !limits.is_empty() => limits,
+            _ => &self.limits,
+        };
+        let mut best: Option<&UsageLimit> = None;
+        for limit in limits {
+            if !limit.usage_percent.is_finite() {
+                continue;
+            }
+            match best {
+                Some(current) if current.usage_percent >= limit.usage_percent => {}
+                _ => best = Some(limit),
+            }
+        }
+        best
+    }
+
+    pub fn usage_error(&self) -> Option<String> {
+        self.active_report()
+            .and_then(UsageReport::usage_error)
+            .or_else(|| self.usage_reports.iter().find_map(UsageReport::usage_error))
     }
 
     pub fn available(&self) -> bool {
@@ -389,6 +475,8 @@ pub fn spawn() -> Feed {
             }] } else { Vec::new() },
         })
         .collect();
+        LAST_UPDATED_UNIX_MS.store(now_unix_ms(), Ordering::SeqCst);
+        REFRESHING.store(false, Ordering::SeqCst);
         let _ = tx.send(accounts);
         return Feed {
             updates: Arc::new(Mutex::new(rx)),
@@ -434,9 +522,13 @@ fn shared_poller() -> &'static Poller {
             .spawn(|| {
                 loop {
                     let generation = *AUTH_REFRESH.0.lock().unwrap();
-                    if let Some(accounts) = fetch() {
+                    REFRESHING.store(true, Ordering::SeqCst);
+                    let fetched = fetch();
+                    if let Some(accounts) = fetched {
+                        LAST_UPDATED_UNIX_MS.store(now_unix_ms(), Ordering::SeqCst);
                         shared_poller().publish(accounts);
                     }
+                    REFRESHING.store(false, Ordering::SeqCst);
                     let _ = AUTH_REFRESH.1.wait_timeout_while(
                         AUTH_REFRESH.0.lock().unwrap(),
                         Duration::from_secs(60),
@@ -594,9 +686,50 @@ fn usage_provider_matches(account: &Account, provider_name: &str) -> bool {
         "openai" => name.starts_with("openai (chatgpt)") || name.starts_with("openai - "),
         "openai-api" => name.starts_with("openai api"),
         "jcode" => name.starts_with("jcode subscription"),
+        "copilot" => {
+            name == "copilot"
+                || name == "github copilot"
+                || name.starts_with("github copilot ")
+                || name.starts_with("copilot ")
+        }
+        "gemini" => {
+            name == "gemini"
+                || name.starts_with("google gemini (oauth)")
+                || name.starts_with("gemini code assist")
+                || name.starts_with("google gemini - ")
+        }
+        "gemini-api" => {
+            name.starts_with("google gemini (api key)") || name.starts_with("gemini api")
+        }
+        "zai" => {
+            name == "zai" || name == "z.ai" || name.starts_with("z.ai ") || name.starts_with("zai ")
+        }
+        "moonshotai" => {
+            name == "moonshotai"
+                || name == "moonshot ai"
+                || name.starts_with("moonshot ai ")
+                || name.starts_with("moonshotai ")
+        }
+        "kimi" => name == "kimi" || name.starts_with("kimi "),
+        "meta-muse" => {
+            name == "meta model api"
+                || name.starts_with("meta model api ")
+                || name.starts_with("muse")
+        }
         id => {
-            let id = id.replace(['-', '_'], " ");
-            name == id || name.starts_with(&format!("{id} "))
+            let stripped = name.strip_suffix(" (api key)").unwrap_or(name.as_str());
+            let normalized_id = id.replace(['-', '_'], " ");
+            let display_name = account.display_name.to_ascii_lowercase();
+            [normalized_id.as_str(), display_name.as_str()]
+                .into_iter()
+                .filter(|key| !key.is_empty())
+                .filter(|key| !(id == "openai-compatible" && *key == "openai"))
+                .any(|key| {
+                    name == key
+                        || name.starts_with(&format!("{key} "))
+                        || stripped == key
+                        || stripped.starts_with(&format!("{key} "))
+                })
         }
     }
 }
@@ -1181,6 +1314,287 @@ mod tests {
                 seen_expired = true;
             }
         }
+    }
+
+    fn acct(id: &str, display_name: &str) -> Account {
+        Account {
+            id: id.into(),
+            display_name: display_name.into(),
+            status: "available".into(),
+            auth_kind: "OAuth".into(),
+            method: String::new(),
+            limits: Vec::new(),
+            usage_reports: Vec::new(),
+        }
+    }
+
+    fn limit(name: &str, usage_percent: f32) -> UsageLimit {
+        UsageLimit {
+            name: name.into(),
+            usage_percent,
+            reset_in: None,
+        }
+    }
+
+    fn report(
+        provider_name: &str,
+        limits: Vec<UsageLimit>,
+        extra_info: Vec<(&str, &str)>,
+    ) -> UsageReport {
+        UsageReport {
+            provider_name: provider_name.into(),
+            account_label: None,
+            limits,
+            extra_info: extra_info
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+            banked_reset: None,
+        }
+    }
+
+    #[test]
+    fn provider_matchers_cover_new_providers_without_cross_matching() {
+        let cases: &[(&str, &str, &str, bool)] = &[
+            ("copilot", "GitHub Copilot", "GitHub Copilot", true),
+            ("copilot", "GitHub Copilot", "Copilot", true),
+            ("copilot", "GitHub Copilot", "GitHub Copilot Pro", true),
+            ("copilot", "GitHub Copilot", "Copilot individual", true),
+            ("copilot", "GitHub Copilot", "OpenAI (ChatGPT)", false),
+            ("gemini", "Google Gemini", "Gemini", true),
+            ("gemini", "Google Gemini", "Google Gemini (OAuth) a@b", true),
+            ("gemini", "Google Gemini", "Gemini Code Assist", true),
+            ("gemini", "Google Gemini", "Google Gemini - personal", true),
+            ("gemini", "Google Gemini", "Google Gemini (API key)", false),
+            ("gemini", "Google Gemini", "Gemini API", false),
+            (
+                "gemini-api",
+                "Google Gemini (API key)",
+                "Google Gemini (API key)",
+                true,
+            ),
+            ("gemini-api", "Google Gemini (API key)", "Gemini API", true),
+            (
+                "gemini-api",
+                "Google Gemini (API key)",
+                "Google Gemini (OAuth) a@b",
+                false,
+            ),
+            ("zai", "Z.AI", "Z.AI", true),
+            ("zai", "Z.AI", "Z.AI Coding Plan", true),
+            ("zai", "Z.AI", "Zai", true),
+            ("zai", "Z.AI", "Zai unlimited", true),
+            ("zai", "Z.AI", "Moonshot AI", false),
+            ("moonshotai", "Moonshot AI", "Moonshot AI", true),
+            ("moonshotai", "Moonshot AI", "MoonshotAI", true),
+            ("moonshotai", "Moonshot AI", "Moonshot AI (Kimi Code)", true),
+            ("moonshotai", "Moonshot AI", "MoonshotAI premium", true),
+            ("moonshotai", "Moonshot AI", "Kimi Code", false),
+            ("kimi", "Kimi Code", "Kimi", true),
+            ("kimi", "Kimi Code", "Kimi Code", true),
+            ("kimi", "Kimi Code", "Moonshot AI", false),
+            ("deepseek", "DeepSeek", "DeepSeek", true),
+            ("deepseek", "DeepSeek", "DeepSeek V3", true),
+            ("deepseek", "DeepSeek", "DeepSeek (API key)", true),
+            ("deepseek", "DeepSeek", "OpenAI API", false),
+            ("antigravity", "Antigravity", "Antigravity", true),
+            ("antigravity", "Antigravity", "Antigravity Pro", true),
+            ("antigravity", "Antigravity", "Gemini Code Assist", false),
+            ("openai", "OpenAI", "OpenAI (ChatGPT) a@b", true),
+            ("openai", "OpenAI", "OpenAI - personal", true),
+            ("openai", "OpenAI", "OpenAI API", false),
+            ("openai-api", "OpenAI API", "OpenAI API", true),
+            ("openai-api", "OpenAI API", "OpenAI (ChatGPT) a@b", false),
+            ("openai-api", "OpenAI API", "OpenAI - personal", false),
+            ("claude", "Anthropic/Claude", "Anthropic (Claude)", true),
+            ("claude", "Anthropic/Claude", "Anthropic - personal", true),
+            ("claude", "Anthropic/Claude", "Anthropic API", false),
+            ("anthropic-api", "Anthropic API", "Anthropic API", true),
+            (
+                "anthropic-api",
+                "Anthropic API",
+                "Anthropic (Claude)",
+                false,
+            ),
+            ("jcode", "Jcode", "Jcode subscription", true),
+            ("jcode", "Jcode", "Jcode router", false),
+            ("meta-muse", "Meta Model API", "Meta Model API", true),
+            (
+                "meta-muse",
+                "Meta Model API",
+                "Meta Model API premium",
+                true,
+            ),
+            ("meta-muse", "Meta Model API", "Muse Spark", true),
+            ("meta-muse", "Meta Model API", "OpenAI API", false),
+            ("openai-compatible", "OpenAI", "OpenAI", false),
+            (
+                "openai-compatible",
+                "OpenAI",
+                "OpenAI compatible local",
+                true,
+            ),
+        ];
+        for (id, display_name, provider_name, expected) in cases {
+            let account = acct(id, display_name);
+            assert_eq!(
+                usage_provider_matches(&account, provider_name),
+                *expected,
+                "{id} vs {provider_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_merge_attaches_new_providers_to_canonical_rows() {
+        let mut accounts = parse(r#"{"providers":[
+            {"id":"copilot","display_name":"GitHub Copilot","status":"available","auth_kind":"device code"},
+            {"id":"gemini","display_name":"Google Gemini","status":"available","auth_kind":"OAuth"},
+            {"id":"gemini-api","display_name":"Google Gemini (API key)","status":"available","auth_kind":"API key"},
+            {"id":"zai","display_name":"Z.AI","status":"available","auth_kind":"API key"},
+            {"id":"moonshotai","display_name":"Moonshot AI","status":"available","auth_kind":"API key"},
+            {"id":"kimi","display_name":"Kimi Code","status":"available","auth_kind":"API key"},
+            {"id":"deepseek","display_name":"DeepSeek","status":"available","auth_kind":"API key"},
+            {"id":"antigravity","display_name":"Antigravity","status":"available","auth_kind":"API key"},
+            {"id":"openai","display_name":"OpenAI","status":"available","auth_kind":"OAuth"},
+            {"id":"openai-api","display_name":"OpenAI API","status":"available","auth_kind":"API key"}
+        ]}"#).unwrap();
+        merge_usage(
+            &mut accounts,
+            r#"{"providers":[
+            {"provider_name":"GitHub Copilot","limits":[]},
+            {"provider_name":"Google Gemini (OAuth) a@b","limits":[]},
+            {"provider_name":"Google Gemini (API key)","limits":[]},
+            {"provider_name":"Z.AI Coding Plan","limits":[]},
+            {"provider_name":"Moonshot AI","limits":[]},
+            {"provider_name":"Kimi Code","limits":[]},
+            {"provider_name":"DeepSeek","limits":[]},
+            {"provider_name":"Antigravity","limits":[]},
+            {"provider_name":"OpenAI (ChatGPT) a@b","limits":[]},
+            {"provider_name":"OpenAI API","limits":[]}
+        ]}"#,
+        );
+        for account in &accounts {
+            assert_eq!(
+                account.usage_reports.len(),
+                1,
+                "{} should get exactly one report",
+                account.id
+            );
+        }
+    }
+
+    #[test]
+    fn usage_report_helpers_plan_balance_and_error() {
+        let sample = report(
+            "P",
+            vec![],
+            vec![("Plan", "  Plus  "), ("Balance", "  "), ("Credits", "$5")],
+        );
+        assert_eq!(sample.plan_label(), Some("Plus"));
+        assert_eq!(sample.balance_summary(), Some(("Credits", "$5")));
+        assert!(!sample.has_error());
+
+        assert_eq!(report("P", vec![], vec![("Plan", "  ")]).plan_label(), None);
+        assert_eq!(report("P", vec![], vec![]).plan_label(), None);
+        for key in [
+            "Balance",
+            "Remaining",
+            "Inference spending limit remaining",
+            "Credits",
+            "Credit balance",
+        ] {
+            let report = report("P", vec![], vec![(key, "value")]);
+            assert_eq!(report.balance_summary(), Some((key, "value")), "{key}");
+        }
+        assert_eq!(
+            report("P", vec![], vec![("Other", "x")]).balance_summary(),
+            None
+        );
+        let failing = report("P", vec![], vec![(USAGE_ERROR_KEY, "boom")]);
+        assert!(failing.has_error());
+        assert_eq!(failing.usage_error().as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn account_helpers_max_primary_and_fallback_rules() {
+        let mut account = acct("claude", "Claude");
+        account.limits = vec![
+            limit("low", 10.),
+            limit("high", 120.),
+            limit("neg", -5.),
+            limit("nan", f32::NAN),
+            limit("inf", f32::INFINITY),
+        ];
+        assert_eq!(account.max_usage_percent(), Some(100.));
+        assert_eq!(
+            account.primary_limit().map(|l| l.name.as_str()),
+            Some("high")
+        );
+        account.limits = vec![limit("a", 50.), limit("b", 50.)];
+        assert_eq!(account.primary_limit().map(|l| l.name.as_str()), Some("a"));
+        assert_eq!(account.max_usage_percent(), Some(50.));
+        let empty = acct("claude", "Claude");
+        assert_eq!(empty.max_usage_percent(), None);
+        assert!(empty.primary_limit().is_none());
+        let mut nan_only = acct("claude", "Claude");
+        nan_only.limits = vec![limit("nan", f32::NAN)];
+        assert_eq!(nan_only.max_usage_percent(), None);
+        assert!(nan_only.primary_limit().is_none());
+        let mut active = acct("claude", "Claude");
+        active.limits = vec![limit("self", 90.)];
+        active.usage_reports = vec![report(
+            "Anthropic (Claude)",
+            vec![limit("r1", 30.), limit("r2", 40.)],
+            vec![],
+        )];
+        assert_eq!(active.max_usage_percent(), Some(40.));
+        assert_eq!(active.primary_limit().map(|l| l.name.as_str()), Some("r2"));
+        active.usage_reports[0].limits.clear();
+        assert_eq!(active.max_usage_percent(), Some(90.));
+        assert_eq!(
+            active.primary_limit().map(|l| l.name.as_str()),
+            Some("self")
+        );
+    }
+
+    #[test]
+    fn account_usage_error_prefers_active_then_any_report() {
+        let mut account = acct("openai", "OpenAI");
+        account.usage_reports = vec![
+            report(
+                "OpenAI - first",
+                vec![],
+                vec![(USAGE_ERROR_KEY, "first-boom")],
+            ),
+            report(
+                "OpenAI - active \u{2726}",
+                vec![],
+                vec![(USAGE_ERROR_KEY, "active-boom")],
+            ),
+        ];
+        assert_eq!(account.usage_error().as_deref(), Some("active-boom"));
+        account.usage_reports[1].provider_name = "OpenAI - active".into();
+        assert_eq!(account.usage_error().as_deref(), Some("first-boom"));
+        account.usage_reports.clear();
+        assert_eq!(account.usage_error(), None);
+    }
+
+    #[test]
+    fn refresh_state_tracks_request_and_timestamp() {
+        let was_refreshing = REFRESHING.load(Ordering::SeqCst);
+        let was_updated = LAST_UPDATED_UNIX_MS.load(Ordering::SeqCst);
+        REFRESHING.store(false, Ordering::SeqCst);
+        LAST_UPDATED_UNIX_MS.store(0, Ordering::SeqCst);
+        assert!(!is_refreshing());
+        assert_eq!(last_updated_unix_ms(), None);
+        LAST_UPDATED_UNIX_MS.store(1_700_000_000_123, Ordering::SeqCst);
+        assert_eq!(last_updated_unix_ms(), Some(1_700_000_000_123));
+        assert!(now_unix_ms() > 0);
+        request_refresh();
+        assert!(is_refreshing());
+        REFRESHING.store(was_refreshing, Ordering::SeqCst);
+        LAST_UPDATED_UNIX_MS.store(was_updated, Ordering::SeqCst);
     }
 
     #[test]

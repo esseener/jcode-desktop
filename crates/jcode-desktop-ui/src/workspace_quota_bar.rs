@@ -1,0 +1,1811 @@
+//! Subscription quota monitor: a compact pill in the workspace tab row (and
+//! in single-panel headers) plus a filterable popover with per-login quota
+//! windows, banked resets, and manual refresh.
+//!
+//! The pill reserves its slot through [`Workspace::quota_pill_width`] so the
+//! live session tabs shrink instead of sliding underneath it. The popover
+//! never blends logins: an account with several usage reports renders each
+//! report (marked active by the CLI with a trailing star) separately.
+use super::*;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Whether a pill click arriving right after a click-outside dismissal is
+/// the second half of the same gesture and must be swallowed.
+const CLICK_DISMISS_DEBOUNCE: Duration = Duration::from_millis(220);
+/// How long the refresh button keeps its busy caption after being clicked,
+/// until the next accounts snapshot clears the manual flag.
+const MANUAL_REFRESH_BUSY: Duration = Duration::from_millis(1200);
+
+pub(super) fn is_zh() -> bool {
+    jcode_desktop_i18n::is_zh()
+}
+
+/// English preserves the upstream copy verbatim; Chinese returns the translation.
+pub(super) fn zh_text(en: &'static str, zh: &'static str) -> &'static str {
+    if is_zh() { zh } else { en }
+}
+
+/// State for the quota pill and popover, owned by `Workspace`.
+pub(super) struct State {
+    pub(super) open: bool,
+    /// `None` shows every connected/expired account.
+    pub(super) selected_provider: Option<String>,
+    pub(super) click_dismissed: Option<Instant>,
+    pub(super) scroll: ScrollHandle,
+    pub(super) manual_refresh_requested_at: Option<Instant>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected_provider: None,
+            click_dismissed: None,
+            scroll: ScrollHandle::new(),
+            manual_refresh_requested_at: None,
+        }
+    }
+}
+
+/// Responsive pill slot tiers, shared by the tab row budget math and tests.
+/// The slot includes the 8px gap the pill keeps clear of its neighbours.
+pub(super) fn quota_pill_width_tier(tab_budget: f32) -> f32 {
+    if tab_budget < 160.0 {
+        0.0
+    } else if tab_budget < 260.0 {
+        // Compact pill body (58px) plus its margin.
+        66.0
+    } else {
+        // Full pill body (98px) plus its margin.
+        106.0
+    }
+}
+
+fn threshold_color(used: f32, theme: &Theme) -> gpui::Rgba {
+    if used >= 90.0 {
+        theme.ERROR
+    } else if used >= 70.0 {
+        theme.WARN
+    } else {
+        theme.ACCENT
+    }
+}
+
+/// Short brand name for the pill, filter chips, and tooltip rows.
+pub(super) fn short_brand(account: &accounts::Account) -> String {
+    match account.id.as_str() {
+        "claude" | "anthropic" | "anthropic-api" | "claude-api" => "Claude".into(),
+        "openai" | "openai-api" | "chatgpt" => "OpenAI".into(),
+        "copilot" | "github-copilot" => "Copilot".into(),
+        "gemini" | "gemini-api" | "google" | "code-assist" => "Gemini".into(),
+        "antigravity" => "Antigravity".into(),
+        _ => {
+            let pretty = accounts::pretty_provider_name(&account.display_name);
+            let first = pretty.split_whitespace().next().unwrap_or_default();
+            if first.is_empty() {
+                let pretty_id = accounts::pretty_provider_name(&account.id);
+                pretty_id
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("Quota")
+                    .to_string()
+            } else {
+                first.to_string()
+            }
+        }
+    }
+}
+
+fn effective_limits(account: &accounts::Account) -> &[accounts::UsageLimit] {
+    match account.active_limits() {
+        Some(limits) if !limits.is_empty() => limits,
+        _ => account.limits.as_slice(),
+    }
+}
+
+/// Whether an account belongs in the quota / error / reset section instead
+/// of the quiet connected list.
+fn has_quota_card(account: &accounts::Account) -> bool {
+    !effective_limits(account).is_empty()
+        || account.usage_error().is_some()
+        || account
+            .usage_reports
+            .iter()
+            .any(|report| report.balance_summary().is_some() || report.has_error())
+        || account.offerable_resets().next().is_some()
+}
+
+fn account_plan_label(account: &accounts::Account) -> Option<String> {
+    account
+        .active_report()
+        .and_then(accounts::UsageReport::plan_label)
+        .or_else(|| {
+            account
+                .usage_reports
+                .iter()
+                .find_map(accounts::UsageReport::plan_label)
+        })
+        .map(str::to_string)
+}
+
+/// Pick the account the pill speaks for: the active session credential when
+/// it can report something, else the connected account closest to a limit,
+/// else the first connected or expired account.
+pub(super) fn headline_account<'a>(
+    accounts: &'a [accounts::Account],
+    active_id: Option<&str>,
+) -> Option<&'a accounts::Account> {
+    if let Some(active) = active_id {
+        if let Some(account) = accounts
+            .iter()
+            .find(|account| account.id == active && account.available())
+            && (account.max_usage_percent().is_some() || account.usage_error().is_some())
+        {
+            return Some(account);
+        }
+    }
+    let mut best: Option<&accounts::Account> = None;
+    for account in accounts.iter().filter(|account| account.available()) {
+        let Some(percent) = account.max_usage_percent() else {
+            continue;
+        };
+        match best {
+            Some(current) if current.max_usage_percent().is_some_and(|p| p >= percent) => {}
+            _ => best = Some(account),
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    accounts
+        .iter()
+        .find(|account| account.available() || account.status == "expired")
+}
+
+/// Localize a quota window name for Chinese readers, falling back to the
+/// reported name for anything unrecognized.
+pub(super) fn localized_window_name_with(name: &str, zh: bool) -> String {
+    if !zh {
+        return name.to_string();
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("5 hour") || lower.contains("5-hour") || lower.contains("five hour") {
+        "5 小时窗口".into()
+    } else if lower.contains("weekly") {
+        "每周窗口".into()
+    } else if lower.contains("monthly") {
+        "月度窗口".into()
+    } else if lower.contains("session") {
+        "会话窗口".into()
+    } else if lower.contains("daily") {
+        "每日窗口".into()
+    } else if lower.contains("hour") {
+        "小时窗口".into()
+    } else {
+        name.to_string()
+    }
+}
+
+pub(super) fn localized_window_name(name: &str) -> String {
+    localized_window_name_with(name, is_zh())
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Human freshness of the last accounts snapshot for the popover footer.
+pub(super) fn freshness_label_at(last_ms: Option<u64>, now_ms: u64, zh: bool) -> String {
+    let Some(last_ms) = last_ms else {
+        return if zh {
+            "等待同步…".into()
+        } else {
+            "Waiting to sync…".into()
+        };
+    };
+    let elapsed_ms = now_ms.saturating_sub(last_ms);
+    if elapsed_ms < 60_000 {
+        if zh {
+            "刚刚更新".into()
+        } else {
+            "Just updated".into()
+        }
+    } else if elapsed_ms < 3_600_000 {
+        let minutes = elapsed_ms / 60_000;
+        if zh {
+            format!("{minutes} 分钟前")
+        } else {
+            format!("{minutes}m ago")
+        }
+    } else {
+        let hours = elapsed_ms / 3_600_000;
+        if zh {
+            format!("{hours} 小时前")
+        } else {
+            format!("{hours}h ago")
+        }
+    }
+}
+
+pub(super) fn freshness_label(last_ms: Option<u64>) -> String {
+    freshness_label_at(last_ms, now_unix_ms(), is_zh())
+}
+
+/// Filled annulus segment from 12 o'clock, clockwise, `fraction` of a turn.
+fn ring_path(
+    center: gpui::Point<gpui::Pixels>,
+    outer: f32,
+    inner: f32,
+    fraction: f32,
+) -> Option<gpui::Path<gpui::Pixels>> {
+    let fraction = fraction.clamp(0., 1.);
+    if fraction <= 0. {
+        return None;
+    }
+    let at = |r: f32, t: f32| {
+        let angle = t * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        center + gpui::point(px(r * angle.cos()), px(r * angle.sin()))
+    };
+    let mut builder = gpui::PathBuilder::fill();
+    if fraction >= 0.999 {
+        // Two half arcs per circle: a single full-turn arc is degenerate.
+        builder.move_to(at(outer, 0.));
+        builder.arc_to(
+            gpui::point(px(outer), px(outer)),
+            px(0.),
+            false,
+            true,
+            at(outer, 0.5),
+        );
+        builder.arc_to(
+            gpui::point(px(outer), px(outer)),
+            px(0.),
+            false,
+            true,
+            at(outer, 0.),
+        );
+        builder.close();
+        builder.move_to(at(inner, 0.));
+        builder.arc_to(
+            gpui::point(px(inner), px(inner)),
+            px(0.),
+            false,
+            false,
+            at(inner, 0.5),
+        );
+        builder.arc_to(
+            gpui::point(px(inner), px(inner)),
+            px(0.),
+            false,
+            false,
+            at(inner, 0.),
+        );
+        builder.close();
+    } else {
+        let large = fraction > 0.5;
+        builder.move_to(at(outer, 0.));
+        builder.arc_to(
+            gpui::point(px(outer), px(outer)),
+            px(0.),
+            large,
+            true,
+            at(outer, fraction),
+        );
+        builder.line_to(at(inner, fraction));
+        builder.arc_to(
+            gpui::point(px(inner), px(inner)),
+            px(0.),
+            large,
+            false,
+            at(inner, 0.),
+        );
+        builder.close();
+    }
+    builder.build().ok()
+}
+
+/// Crisp 13px circular progress ring: a faint full track, colored used arc.
+fn quota_ring(percent: f32, theme: &Theme) -> gpui::AnyElement {
+    const SIZE: f32 = 13.;
+    let used = percent.clamp(0., 100.);
+    let track = theme.INLINE_CODE_BG;
+    let arc_color = threshold_color(used, theme);
+    div()
+        .debug_selector(|| "quota-monitor-ring".into())
+        .flex_none()
+        .size(px(SIZE))
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let center = bounds.center();
+                    let outer = SIZE / 2.;
+                    let inner = outer - 2.6;
+                    if let Some(track_path) = ring_path(center, outer, inner, 1.) {
+                        window.paint_path(track_path, track);
+                    }
+                    if let Some(arc) = ring_path(center, outer, inner, used / 100.) {
+                        window.paint_path(arc, arc_color);
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+fn status_dot(color: gpui::Rgba) -> gpui::AnyElement {
+    div()
+        .flex_none()
+        .size(px(6.0))
+        .rounded_full()
+        .bg(color)
+        .into_any_element()
+}
+
+fn account_logo(account: &accounts::Account, size: f32, color: gpui::Rgba) -> gpui::AnyElement {
+    match accounts::logo(&account.id) {
+        Some(bytes) => gpui::svg()
+            .data(bytes)
+            .size(px(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+        None => div()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .bg(color.opacity(0.12))
+            .text_size(px(size * 0.62))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(color)
+            .child(accounts::lettermark(&account.display_name))
+            .into_any_element(),
+    }
+}
+
+struct TooltipAccount {
+    brand: String,
+    limits: Vec<accounts::UsageLimit>,
+    warning: Option<String>,
+    connected: bool,
+}
+
+/// Hover card attached to the pill while the popover is closed.
+pub(super) struct QuotaTooltip {
+    accounts: Vec<TooltipAccount>,
+}
+
+impl QuotaTooltip {
+    fn from_accounts(accounts: &[accounts::Account]) -> Self {
+        let mut rows: Vec<TooltipAccount> = Vec::new();
+        for account in accounts {
+            if account.available() {
+                rows.push(TooltipAccount {
+                    brand: short_brand(account),
+                    limits: effective_limits(account).to_vec(),
+                    warning: account
+                        .usage_error()
+                        .map(|_| zh_text("Quota unavailable", "额度不可用").into()),
+                    connected: true,
+                });
+            } else if account.status == "expired" {
+                rows.push(TooltipAccount {
+                    brand: short_brand(account),
+                    limits: Vec::new(),
+                    warning: Some(
+                        zh_text("Session expired, sign in again", "登录已过期，请重新登录").into(),
+                    ),
+                    connected: false,
+                });
+            }
+        }
+        Self { accounts: rows }
+    }
+}
+
+impl Render for QuotaTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let _render_scope = crate::render_stats::scope("QuotaTooltip");
+        let theme = Theme::global();
+        let zh = is_zh();
+        let mut body: Vec<gpui::AnyElement> = Vec::new();
+        let with_limits: Vec<&TooltipAccount> = self
+            .accounts
+            .iter()
+            .filter(|account| account.connected && !account.limits.is_empty())
+            .take(4)
+            .collect();
+        if with_limits.is_empty() {
+            for account in self.accounts.iter().filter(|account| account.connected) {
+                body.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(status_dot(theme.OK))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.TEXT)
+                                .child(format!(
+                                    "{} · {}",
+                                    account.brand,
+                                    zh_text("Connected", "已连接")
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+        } else {
+            for account in &with_limits {
+                let mut account_body = div().min_w_0().flex().flex_col().gap(px(3.0)).child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.TEXT)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(account.brand.clone()),
+                );
+                for limit in &account.limits {
+                    let used = limit.usage_percent.clamp(0., 100.);
+                    let row = div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_color(theme.TEXT_DIM)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(localized_window_name(&limit.name)),
+                                )
+                                .when_some(limit.reset_in.as_ref(), |el, reset| {
+                                    el.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(9.0))
+                                            .text_color(theme.TEXT_FAINT)
+                                            .child(reset.clone()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(theme.FONT_MONO)
+                                        .text_color(threshold_color(used, &theme))
+                                        .child(format!("{used:.0}%")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(theme.INLINE_CODE_BG)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(used / 100.0))
+                                        .rounded_full()
+                                        .bg(threshold_color(used, &theme)),
+                                ),
+                        );
+                    account_body = account_body.child(row);
+                }
+                body.push(account_body.into_any_element());
+            }
+        }
+        for account in &self.accounts {
+            if let Some(warning) = &account.warning {
+                body.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(theme.WARN)
+                        .child(status_dot(theme.WARN))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{} · {}", account.brand, warning)),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        if body.is_empty() {
+            body.push(
+                div()
+                    .text_color(theme.TEXT_DIM)
+                    .child(zh_text("No connected accounts yet", "暂无已连接账号"))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("quota-monitor-tooltip")
+            .debug_selector(|| "quota-monitor-tooltip".into())
+            .px_3()
+            .py_2()
+            .min_w(px(220.))
+            .max_w(px(320.))
+            .rounded_xl()
+            .bg(theme.popover_background())
+            .border_1()
+            .border_color(theme.PANEL_BORDER_FOCUS)
+            .shadow_lg()
+            .text_size(px(11.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(theme.TEXT)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(zh_text("Subscription Quota", "订阅额度概览")),
+            )
+            .children(body)
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.TEXT_FAINT)
+                    .child(if zh {
+                        "点击查看全部详情与手动刷新"
+                    } else {
+                        "Click for full details & refresh"
+                    }),
+            )
+    }
+}
+
+fn mini_badge(label: String, bg: gpui::Rgba, fg: gpui::Rgba) -> gpui::AnyElement {
+    div()
+        .flex_none()
+        .px(px(6.0))
+        .h(px(16.0))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(bg)
+        .text_size(px(9.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(fg)
+        .whitespace_nowrap()
+        .child(label)
+        .into_any_element()
+}
+
+fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
+    let used = limit.usage_percent.clamp(0., 100.);
+    let color = threshold_color(used, theme);
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(theme.TEXT_DIM)
+                        .child(localized_window_name(&limit.name)),
+                )
+                .when_some(limit.reset_in.as_ref(), |el, reset| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.0))
+                            .h(px(16.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(theme.INLINE_CODE_BG)
+                            .text_size(px(9.0))
+                            .text_color(theme.TEXT_DIM)
+                            .whitespace_nowrap()
+                            .child(if is_zh() {
+                                format!("{reset} 后重置")
+                            } else {
+                                format!("Resets in {reset}")
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(theme.FONT_MONO)
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(format!("{used:.0}%")),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(5.0))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(theme.INLINE_CODE_BG)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(used / 100.0))
+                        .rounded_full()
+                        .bg(color),
+                ),
+        )
+        .into_any_element()
+}
+
+fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElement> {
+    if let Some((key, value)) = report.balance_summary() {
+        return Some(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(10.0))
+                .text_color(Theme::global().TEXT_DIM)
+                .child(format!("{key}: {value}"))
+                .into_any_element(),
+        );
+    }
+    report.period_amount("Today").map(|amount| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(10.0))
+            .text_color(Theme::global().TEXT_DIM)
+            .child(if is_zh() {
+                format!("今日约 {amount}")
+            } else {
+                format!("Today ~{amount}")
+            })
+            .into_any_element()
+    })
+}
+
+fn error_box(message: &str, theme: &Theme) -> gpui::AnyElement {
+    div()
+        .px_2()
+        .py_1p5()
+        .rounded_lg()
+        .bg(theme.ERROR_BG)
+        .text_size(px(10.0))
+        .line_height(px(14.0))
+        .text_color(theme.ERROR)
+        .child(message.to_string())
+        .into_any_element()
+}
+
+const QUIET_EXTRA_KEYS: [&str; 6] = [
+    "Account",
+    "Plan",
+    "Recorded turns (this machine)",
+    "Account quota",
+    "Key status",
+    "Last used",
+];
+
+impl Workspace {
+    fn active_account_id(&self, cx: &App) -> Option<String> {
+        let panel = self
+            .slots
+            .get(self.active)
+            .map(|slot| slot.panel.read(cx))?;
+        panel
+            .provider
+            .as_deref()
+            .map(|provider| accounts::credential_id(provider, panel.auth_method.as_deref()))
+    }
+
+    pub(super) fn quota_bar_open(&self) -> bool {
+        self.quota_bar.open
+    }
+
+    pub(super) fn close_quota_popover(&mut self, cx: &mut Context<Self>) {
+        self.quota_bar.open = false;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_quota_popover(&mut self, cx: &mut Context<Self>) {
+        if let Some(dismissed_at) = self.quota_bar.click_dismissed {
+            // A click-outside dismissal and the same press landing on the
+            // pill would otherwise reopen the popover it just closed.
+            self.quota_bar.click_dismissed = None;
+            if dismissed_at.elapsed() <= CLICK_DISMISS_DEBOUNCE {
+                return;
+            }
+        }
+        self.quota_bar.open = !self.quota_bar.open;
+        if self.quota_bar.open && self.accounts.is_empty() {
+            accounts::request_refresh();
+        }
+        self.validate_quota_selection();
+        cx.notify();
+    }
+
+    fn validate_quota_selection(&mut self) {
+        let Some(selected) = self.quota_bar.selected_provider.as_deref() else {
+            return;
+        };
+        let still_present = self.accounts.iter().any(|account| {
+            account.id == selected && (account.available() || account.status == "expired")
+        });
+        if !still_present {
+            self.quota_bar.selected_provider = None;
+        }
+    }
+
+    pub(super) fn on_accounts_snapshot_updated(&mut self, cx: &mut Context<Self>) {
+        self.quota_bar.manual_refresh_requested_at = None;
+        if self.quota_bar.open {
+            cx.notify();
+        }
+    }
+
+    /// Slot the pill may occupy inside the tab row budget. Zero hides the
+    /// pill entirely so tabs keep a usable width on narrow windows.
+    pub(super) fn quota_pill_width(&self, tab_budget: f32, _cx: &App) -> f32 {
+        if cfg!(test) && self.accounts.is_empty() {
+            return 0.0;
+        }
+        quota_pill_width_tier(tab_budget)
+    }
+
+    pub(super) fn render_quota_pill(
+        &self,
+        right_offset: f32,
+        width: f32,
+        height: f32,
+        caption_aligned: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let top = if caption_aligned {
+            -STRIP_PADDING_TOP + 2.0
+        } else {
+            0.0
+        };
+        let pill_height = if caption_aligned { 30.0 } else { height };
+        self.render_quota_pill_at(right_offset, width, pill_height, top, cx)
+    }
+
+    pub(super) fn render_single_panel_quota_pill(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if cfg!(test) && self.accounts.is_empty() {
+            return None;
+        }
+        let viewport_width = f32::from(window.viewport_size().width);
+        if viewport_width < 360.0 {
+            return None;
+        }
+        let caption = crate::window_caption::enabled() && !window.is_fullscreen();
+        let right_offset = if caption {
+            crate::window_caption::BUTTONS_WIDTH + 8.0
+        } else {
+            10.0
+        };
+        // Slot width minus the 8px margin is the pill body width.
+        let body_width = (self.quota_pill_width(viewport_width, cx) - 8.0).max(58.0);
+        let (top, height) = if caption {
+            (-crate::window_caption::HEIGHT + 2.0, 30.0)
+        } else {
+            (6.0, 26.0)
+        };
+        Some(self.render_quota_pill_at(right_offset, body_width, height, top, cx))
+    }
+
+    fn render_quota_pill_at(
+        &self,
+        right_offset: f32,
+        width: f32,
+        height: f32,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let zh = is_zh();
+        let full = width >= 90.0;
+        let active_id = self.active_account_id(cx);
+        let headline = headline_account(&self.accounts, active_id.as_deref());
+        let connected_count = self
+            .accounts
+            .iter()
+            .filter(|account| account.available())
+            .count();
+        let any_error = self
+            .accounts
+            .iter()
+            .any(|account| account.usage_error().is_some());
+        let any_expired = self
+            .accounts
+            .iter()
+            .any(|account| account.status == "expired");
+
+        let mut tint: Option<gpui::Rgba> = None;
+        let mut indicator: Vec<gpui::AnyElement> = Vec::new();
+        let numeric = headline.and_then(|account| {
+            account
+                .max_usage_percent()
+                .filter(|percent| percent.is_finite())
+                .map(|percent| (account, percent))
+        });
+        if let Some((account, percent)) = numeric {
+            if percent >= 90.0 {
+                tint = Some(theme.ERROR.opacity(0.12));
+            } else if percent >= 70.0 {
+                tint = Some(theme.WARN.opacity(0.12));
+            }
+            indicator.push(quota_ring(percent, &theme));
+            let label = if full {
+                format!("{} {:.0}%", short_brand(account), percent)
+            } else {
+                format!("{percent:.0}%")
+            };
+            indicator.push(
+                div()
+                    .debug_selector(|| "quota-monitor-pill-label".into())
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.FONT_MONO)
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.TEXT)
+                    .child(label)
+                    .into_any_element(),
+            );
+        } else if any_error || any_expired {
+            let color = if any_error { theme.ERROR } else { theme.WARN };
+            indicator.push(status_dot(color));
+            let label = if any_error {
+                zh_text("Alert", "异常")
+            } else {
+                zh_text("Expired", "过期")
+            };
+            indicator.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(label.to_string())
+                    .into_any_element(),
+            );
+        } else if connected_count > 0 {
+            indicator.push(status_dot(theme.ACCENT));
+            let label = if full {
+                if zh {
+                    format!("额度 · {connected_count}")
+                } else {
+                    format!("Quota · {connected_count}")
+                }
+            } else {
+                connected_count.to_string()
+            };
+            indicator.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.TEXT)
+                    .child(label)
+                    .into_any_element(),
+            );
+        } else if accounts::is_refreshing() {
+            indicator.push(status_dot(theme.TEXT_FAINT));
+            indicator.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(zh_text("Quota…", "额度…").to_string())
+                    .into_any_element(),
+            );
+        } else {
+            indicator.push(status_dot(theme.TEXT_FAINT));
+            indicator.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(zh_text("No auth", "未登录").to_string())
+                    .into_any_element(),
+            );
+        }
+
+        let open = self.quota_bar.open;
+        let tooltip_accounts: Vec<accounts::Account> = self.accounts.clone();
+        let mut pill = div()
+            .id("quota-monitor-pill")
+            .debug_selector(|| "quota-monitor-pill".into())
+            .absolute()
+            .right(px(right_offset))
+            .top(px(top))
+            .w(px(width))
+            .h(px(height))
+            .occlude()
+            .cursor_pointer()
+            .rounded_md()
+            .border_1()
+            .border_color(if open {
+                theme.PANEL_BORDER_FOCUS
+            } else {
+                theme.PANEL_BORDER.opacity(0.0)
+            })
+            .when(open, |el| el.bg(theme.PANEL_BG))
+            .when(!open, |el| el.when_some(tint, |el, tint| el.bg(tint)))
+            .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5.0))
+            .px(px(7.0))
+            .text_color(theme.TEXT_DIM)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.toggle_quota_popover(cx);
+                }),
+            )
+            .children(indicator);
+        if !open {
+            pill = pill.tooltip(move |_, cx| {
+                cx.new(|_| QuotaTooltip::from_accounts(&tooltip_accounts))
+                    .into()
+            });
+        }
+        pill.into_any_element()
+    }
+
+    pub(super) fn render_quota_popover(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.quota_bar.open {
+            return None;
+        }
+        let theme = Theme::global();
+        let viewport = window.viewport_size();
+        let viewport_w = f32::from(viewport.width);
+        let viewport_h = f32::from(viewport.height);
+        let card_w = (viewport_w - 16.0).clamp(280.0, 396.0);
+        let max_h = (viewport_h - 64.0).clamp(240.0, 540.0);
+        let caption = crate::window_caption::enabled() && !window.is_fullscreen();
+        let top_y = if caption {
+            crate::window_caption::HEIGHT + 6.0
+        } else {
+            STRIP_PADDING_TOP + FOLDER_CONTENT_INSET + 4.0
+        };
+        let right_x = if caption {
+            (crate::window_caption::BUTTONS_WIDTH + 8.0).min((viewport_w - card_w - 8.0).max(8.0))
+        } else {
+            10.0
+        };
+
+        let active_id = self.active_account_id(cx);
+        let visible: Vec<&accounts::Account> = self
+            .accounts
+            .iter()
+            .filter(|account| account.available() || account.status == "expired")
+            .collect();
+        let connected_count = visible.iter().filter(|account| account.available()).count();
+        let filtered: Vec<&accounts::Account> =
+            accounts::ordered(&self.accounts, active_id.as_deref(), &self.recent_accounts)
+                .into_iter()
+                .filter(|account| account.available() || account.status == "expired")
+                .filter(|account| {
+                    self.quota_bar
+                        .selected_provider
+                        .as_deref()
+                        .is_none_or(|selected| selected == account.id)
+                })
+                .collect();
+
+        // Header: title, connected count, manual refresh, close.
+        let refreshing = accounts::is_refreshing()
+            || self
+                .quota_bar
+                .manual_refresh_requested_at
+                .is_some_and(|at| at.elapsed() <= MANUAL_REFRESH_BUSY);
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.TEXT)
+                    .child(zh_text("Subscription Quota", "订阅额度监控")),
+            )
+            .child(mini_badge(
+                connected_count.to_string(),
+                theme.ACCENT_DIM,
+                theme.ACCENT,
+            ))
+            .child(div().flex_1().min_w_0())
+            .child(
+                div()
+                    .id("quota-popover-refresh")
+                    .debug_selector(|| "quota-popover-refresh".into())
+                    .flex_none()
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.PANEL_BORDER)
+                    .bg(theme.TOOL_BG)
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if refreshing {
+                        theme.TEXT_FAINT
+                    } else {
+                        theme.TEXT
+                    })
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.quota_bar.manual_refresh_requested_at = Some(Instant::now());
+                            accounts::request_refresh();
+                            cx.notify();
+                        }),
+                    )
+                    .child(if refreshing {
+                        zh_text("Refreshing…", "刷新中…")
+                    } else {
+                        zh_text("Refresh", "刷新")
+                    }),
+            )
+            .child(
+                div()
+                    .id("quota-popover-close")
+                    .debug_selector(|| "quota-popover-close".into())
+                    .flex_none()
+                    .size(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .text_size(px(14.0))
+                    .text_color(theme.TEXT_DIM)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.INLINE_CODE_BG).text_color(theme.TEXT))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_quota_popover(cx);
+                        }),
+                    )
+                    .child("×"),
+            );
+
+        let filter_bar = if visible.len() >= 2 {
+            Some(self.render_quota_filter_bar(&visible, cx))
+        } else {
+            None
+        };
+
+        // Scrollable body, partitioned into quota cards, quiet connected
+        // accounts, and expired logins.
+        let quota_accounts: Vec<&accounts::Account> = filtered
+            .iter()
+            .copied()
+            .filter(|account| account.available() && has_quota_card(account))
+            .collect();
+        let other_accounts: Vec<&accounts::Account> = filtered
+            .iter()
+            .copied()
+            .filter(|account| account.available() && !has_quota_card(account))
+            .collect();
+        let expired_accounts: Vec<&accounts::Account> = filtered
+            .iter()
+            .copied()
+            .filter(|account| !account.available() && account.status == "expired")
+            .collect();
+
+        let list_max_h = (max_h - 132.0).max(120.0);
+        let mut list = div()
+            .id("quota-popover-list")
+            .debug_selector(|| "quota-popover-list".into())
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w_full()
+            .min_h_0()
+            .max_h(px(list_max_h))
+            .flex_1()
+            .overflow_hidden()
+            .track_scroll(&self.quota_bar.scroll)
+            .on_scroll_wheel(
+                cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
+                    let handle = this.quota_bar.scroll.clone();
+                    let max = f32::from(handle.max_offset().y).max(0.0);
+                    let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                    let old = f32::from(handle.offset().y);
+                    let next = (old + dy).clamp(-max, 0.0);
+                    if (next - old).abs() > 0.01 {
+                        handle.set_offset(gpui::point(px(0.0), px(next)));
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            );
+        for account in &quota_accounts {
+            list = list.child(self.render_quota_account_card(account, active_id.as_deref(), cx));
+        }
+        if !other_accounts.is_empty() {
+            if !quota_accounts.is_empty() {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "quota-popover-other-heading".into())
+                        .px_1()
+                        .pt_1()
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.TEXT_FAINT)
+                        .child(zh_text("Other connected", "其他已连接账号")),
+                );
+            }
+            for account in &other_accounts {
+                list = list.child(self.render_other_account_card(account, active_id.as_deref()));
+            }
+        }
+        for account in &expired_accounts {
+            list = list.child(self.render_expired_account_card(account, window, cx));
+        }
+        if filtered.is_empty() {
+            list = list.child(
+                div()
+                    .debug_selector(|| "quota-popover-empty".into())
+                    .px_3()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.TEXT)
+                            .child(zh_text(
+                                "No connected subscription accounts yet",
+                                "暂无已连接的订阅账号",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.TEXT_DIM)
+                            .child(zh_text(
+                                "Connect an account to monitor its quota windows here.",
+                                "连接账号后，可在此查看各登录的额度窗口。",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("quota-connect-accounts")
+                            .debug_selector(|| "quota-connect-accounts".into())
+                            .flex_none()
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .bg(theme.ACCENT)
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.BG)
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.ACCENT.opacity(0.85)))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_quota_popover(cx);
+                                    this.open_accounts_for_active(window, cx);
+                                }),
+                            )
+                            .child(zh_text("Connect accounts →", "连接订阅账号 →")),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let body = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .px_3()
+            .pb_2()
+            .pr(px(crate::scrollbar::GUTTER))
+            .child(list)
+            .child(crate::scrollbar::vertical_with_track(
+                &self.quota_bar.scroll,
+                "quota-popover-scrollbar",
+            ));
+
+        let freshness = format!(
+            "{} · {}",
+            freshness_label(accounts::last_updated_unix_ms()),
+            zh_text("auto-refresh every 60s", "每 60s 自动刷新")
+        );
+        let footer = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.PANEL_BORDER)
+            .child(
+                div()
+                    .debug_selector(|| "quota-popover-freshness".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(9.5))
+                    .text_color(theme.TEXT_FAINT)
+                    .child(freshness),
+            )
+            .child(
+                div()
+                    .id("quota-popover-manage-accounts")
+                    .debug_selector(|| "quota-popover-manage-accounts".into())
+                    .flex_none()
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.ACCENT)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.ACCENT_DIM))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_quota_popover(cx);
+                            this.open_accounts_for_active(window, cx);
+                        }),
+                    )
+                    .child(zh_text("Manage accounts →", "管理账号 →")),
+            );
+
+        let mut card = div()
+            .id("quota-monitor-popover")
+            .debug_selector(|| "quota-monitor-popover".into())
+            .w(px(card_w))
+            .max_h(px(max_h))
+            .flex()
+            .flex_col()
+            .rounded_xl()
+            .bg(theme.popover_background())
+            .border_1()
+            .border_color(theme.PANEL_BORDER_FOCUS)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.quota_bar.click_dismissed = Some(Instant::now());
+                this.close_quota_popover(cx);
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(header);
+        if let Some(bar) = filter_bar {
+            card = card.child(bar);
+        }
+        card = card.child(body).child(footer);
+
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(px(0.0), px(0.0)))
+                    .child(
+                        div().relative().w(viewport.width).h(viewport.height).child(
+                            div()
+                                .absolute()
+                                .right(px(right_x))
+                                .top(px(top_y))
+                                .child(card),
+                        ),
+                    ),
+            )
+            .with_priority(90)
+            .into_any_element(),
+        )
+    }
+
+    fn render_quota_filter_bar(
+        &self,
+        visible: &[&accounts::Account],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let selected = self.quota_bar.selected_provider.clone();
+        let mut bar = div()
+            .id("quota-popover-filters")
+            .debug_selector(|| "quota-popover-filters".into())
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .px_3()
+            .pb_2();
+        let all_active = selected.is_none();
+        let all_id = "quota-filter-all";
+        bar = bar.child(
+            div()
+                .id(all_id)
+                .debug_selector(|| "quota-filter-all".into())
+                .flex_none()
+                .h(px(24.0))
+                .px(px(9.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(if all_active {
+                    theme.ACCENT.opacity(0.45)
+                } else {
+                    theme.PANEL_BORDER
+                })
+                .bg(if all_active {
+                    theme.ACCENT_DIM
+                } else {
+                    theme.HEADER_BG
+                })
+                .text_size(px(10.5))
+                .font_weight(if all_active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if all_active {
+                    theme.ACCENT
+                } else {
+                    theme.TEXT_DIM
+                })
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.quota_bar.selected_provider = None;
+                        this.quota_bar
+                            .scroll
+                            .set_offset(gpui::point(px(0.0), px(0.0)));
+                        cx.notify();
+                    }),
+                )
+                .child(zh_text("All", "全部")),
+        );
+        for account in visible {
+            let id = account.id.clone();
+            let active = selected.as_deref() == Some(id.as_str());
+            let chip_id = format!("quota-filter-{id}");
+            let debug_id = chip_id.clone();
+            let dot_color = if account.status == "expired" {
+                theme.WARN
+            } else {
+                theme.OK
+            };
+            let trailing: gpui::AnyElement = match account.max_usage_percent() {
+                Some(percent) if percent.is_finite() => div()
+                    .flex_none()
+                    .font_family(theme.FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(threshold_color(percent, &theme))
+                    .child(format!("{percent:.0}%"))
+                    .into_any_element(),
+                _ => status_dot(dot_color),
+            };
+            let click_id = id.clone();
+            bar = bar.child(
+                div()
+                    .id(chip_id)
+                    .debug_selector(move || debug_id.clone())
+                    .flex_none()
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if active {
+                        theme.ACCENT.opacity(0.45)
+                    } else {
+                        theme.PANEL_BORDER
+                    })
+                    .bg(if active {
+                        theme.ACCENT_DIM
+                    } else {
+                        theme.HEADER_BG
+                    })
+                    .text_size(px(10.5))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if active { theme.ACCENT } else { theme.TEXT_DIM })
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = (this.quota_bar.selected_provider.as_deref()
+                                != Some(click_id.as_str()))
+                            .then(|| click_id.clone());
+                            this.quota_bar.selected_provider = next;
+                            this.quota_bar
+                                .scroll
+                                .set_offset(gpui::point(px(0.0), px(0.0)));
+                            cx.notify();
+                        }),
+                    )
+                    .child(account_logo(
+                        account,
+                        12.0,
+                        if active { theme.ACCENT } else { theme.TEXT_DIM },
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(short_brand(account)),
+                    )
+                    .child(trailing),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    fn account_header_row(
+        &self,
+        account: &accounts::Account,
+        active_id: Option<&str>,
+        theme: &Theme,
+    ) -> gpui::AnyElement {
+        let active = active_id == Some(account.id.as_str());
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(account_logo(
+                account,
+                16.0,
+                if active { theme.TEXT } else { theme.TEXT_DIM },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.TEXT)
+                    .child(account.display_name.clone()),
+            );
+        if active {
+            header = header.child(mini_badge(
+                zh_text("Active", "当前会话").into(),
+                theme.ACCENT_DIM,
+                theme.ACCENT,
+            ));
+        }
+        if !account.auth_kind.trim().is_empty() {
+            header = header.child(mini_badge(
+                account.auth_kind.clone(),
+                theme.INLINE_CODE_BG,
+                theme.TEXT_DIM,
+            ));
+        }
+        if let Some(plan) = account_plan_label(account) {
+            header = header.child(mini_badge(
+                format!("Plan · {plan}"),
+                theme.INLINE_CODE_BG,
+                theme.TEXT_DIM,
+            ));
+        }
+        header.into_any_element()
+    }
+
+    fn render_quota_account_card(
+        &self,
+        account: &accounts::Account,
+        active_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let debug_id = account.id.clone();
+        let mut card = div()
+            .debug_selector(move || format!("quota-account-{debug_id}"))
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.PANEL_BORDER.opacity(0.65))
+            .bg(theme.HEADER_BG)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(self.account_header_row(account, active_id, &theme));
+
+        if account.usage_reports.len() > 1 {
+            // Never blend unrelated logins: each report keeps its limits,
+            // balance, and error under its own subheader.
+            for report in &account.usage_reports {
+                card = card.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.TEXT_FAINT)
+                        .child(report.title()),
+                );
+                for limit in &report.limits {
+                    card = card.child(limit_row(limit, &theme));
+                }
+                if let Some(line) = report_balance_line(report) {
+                    card = card.child(line);
+                }
+                if report.has_error()
+                    && let Some(error) = report.usage_error()
+                {
+                    card = card.child(error_box(&error, &theme));
+                }
+            }
+        } else {
+            for limit in effective_limits(account) {
+                card = card.child(limit_row(limit, &theme));
+            }
+            if let Some(report) = account.usage_reports.first()
+                && let Some(line) = report_balance_line(report)
+            {
+                card = card.child(line);
+            }
+        }
+        if account.usage_reports.len() <= 1
+            && let Some(error) = account.usage_error()
+        {
+            card = card.child(error_box(&error, &theme));
+        }
+
+        let resets: Vec<accounts::BankedReset> = account.offerable_resets().cloned().collect();
+        if !resets.is_empty() {
+            let mut row = div().flex().flex_wrap().gap(px(6.0));
+            for (index, reset) in resets.into_iter().enumerate() {
+                let chip_id = ("quota-reset", index);
+                let debug_account = account.id.clone();
+                let label = reset.pill_label();
+                row = row.child(
+                    div()
+                        .id(chip_id)
+                        .debug_selector(move || format!("quota-reset-{debug_account}-{index}"))
+                        .flex_none()
+                        .h(px(22.0))
+                        .px(px(9.0))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(theme.ACCENT.opacity(0.16))
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.ACCENT)
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.ACCENT.opacity(0.26)))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_quota_popover(cx);
+                                this.open_usage_reset(&reset, cx);
+                            }),
+                        )
+                        .child(label),
+                );
+            }
+            card = card.child(row);
+        }
+        card.into_any_element()
+    }
+
+    fn render_other_account_card(
+        &self,
+        account: &accounts::Account,
+        active_id: Option<&str>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let debug_id = account.id.clone();
+        let mut card = div()
+            .debug_selector(move || format!("quota-account-{debug_id}"))
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.PANEL_BORDER.opacity(0.65))
+            .bg(theme.HEADER_BG)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(self.account_header_row(account, active_id, &theme))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(10.0))
+                    .text_color(theme.OK)
+                    .child(status_dot(theme.OK))
+                    .child(div().min_w_0().truncate().child(if is_zh() {
+                        format!("已连接 · {}", account.auth_kind)
+                    } else {
+                        format!("Connected · {}", account.auth_kind)
+                    })),
+            );
+        for report in &account.usage_reports {
+            for (key, value) in &report.extra_info {
+                if !QUIET_EXTRA_KEYS.contains(&key.as_str()) || value.trim().is_empty() {
+                    continue;
+                }
+                card = card.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.0))
+                        .text_color(theme.TEXT_DIM)
+                        .child(format!("{key}: {value}")),
+                );
+            }
+        }
+        card.into_any_element()
+    }
+
+    fn render_expired_account_card(
+        &self,
+        account: &accounts::Account,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let debug_id = account.id.clone();
+        let signin_id = format!("quota-expired-signin-{}", account.id);
+        let signin_debug = signin_id.clone();
+        div()
+            .debug_selector(move || format!("quota-account-{debug_id}"))
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.WARN.opacity(0.35))
+            .bg(theme.WARN.opacity(0.10))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(account_logo(account, 16.0, theme.WARN))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT)
+                            .child(account.display_name.clone()),
+                    )
+                    .child(mini_badge(
+                        zh_text("Session expired", "登录已过期").into(),
+                        theme.WARN.opacity(0.18),
+                        theme.WARN,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(zh_text(
+                        "This login stopped working. Sign in again to keep using it.",
+                        "此登录已失效。重新登录后即可继续使用。",
+                    )),
+            )
+            .child(
+                div()
+                    .id(signin_id)
+                    .debug_selector(move || signin_debug.clone())
+                    .flex_none()
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(theme.WARN.opacity(0.18))
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.WARN)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.WARN.opacity(0.28)))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_quota_popover(cx);
+                            this.open_accounts_for_active(window, cx);
+                        }),
+                    )
+                    .child(zh_text("Sign in again", "重新登录")),
+            )
+            .into_any_element()
+    }
+}

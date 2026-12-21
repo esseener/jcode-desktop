@@ -746,6 +746,7 @@ impl Workspace {
         } else {
             0.0
         };
+        let quota_width = self.quota_pill_width(tab_budget - version_width, cx);
         let can_rename = self.rename_target(cx).is_some();
         let mut entries = Vec::new();
         for row in 0..STRIP_COUNT {
@@ -780,7 +781,8 @@ impl Workspace {
             - TAB_NEW_WIDTH
             - next_ws_width
             - TAB_CLOSE_WIDTH
-            - version_width)
+            - version_width
+            - quota_width)
             .max(0.0);
         let rows: Vec<_> = entries.iter().map(|(_, row, _)| *row).collect();
         let viewport_w = canvas_width.max(1.0);
@@ -868,7 +870,9 @@ impl Workspace {
             .absolute()
             .top_0()
             .left(px(version_width + status_width))
-            .right(px(TAB_NEW_WIDTH + next_ws_width + TAB_CLOSE_WIDTH))
+            .right(px(
+                TAB_NEW_WIDTH + next_ws_width + TAB_CLOSE_WIDTH + quota_width,
+            ))
             .h(px(FOLDER_CONTENT_INSET));
         self.live_tabs.header_offset = version_width + status_width;
         self.live_tabs.version_width = version_width;
@@ -1308,6 +1312,18 @@ impl Workspace {
             })
             .child(tabs)
             .children(coach_chip)
+            .when(quota_width > 0.0, |el| {
+                let caption_aligned = !cfg!(test) && crate::window_caption::enabled();
+                let pill_right = TAB_CLOSE_WIDTH + TAB_NEW_WIDTH + next_ws_width + 4.0;
+                let pill_width = (quota_width - 8.0).max(0.0);
+                el.child(self.render_quota_pill(
+                    pill_right,
+                    pill_width,
+                    TAB_HEIGHT,
+                    caption_aligned,
+                    cx,
+                ))
+            })
             .when(cfg!(test), |el| {
                 el.child(self.render_next_workspace_button(cx))
             })

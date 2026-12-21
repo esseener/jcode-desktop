@@ -168,6 +168,11 @@ impl Workspace {
             .capture_key_up(cx.listener(Self::copilot_key_up))
             .capture_action(cx.listener(Self::rename_session))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if this.quota_bar_open() && event.keystroke.key == "escape" {
+                    this.close_quota_popover(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.rename_editor.is_some() && event.keystroke.key == "escape" {
                     this.close_rename_editor(cx);
                     cx.stop_propagation();
@@ -218,6 +223,12 @@ impl Workspace {
             )
             .when(self.rename_editor.is_some(), |root| {
                 root.child(self.render_rename_editor(cx))
+            })
+            .when_some(self.render_single_panel_quota_pill(window, cx), |root, pill| {
+                root.child(pill)
+            })
+            .when_some(self.render_quota_popover(window, cx), |root, popover| {
+                root.child(popover)
             })
             .when_some(self.render_update_chip(cx), |root, chip| root.child(chip));
         if Theme::is_transitioning() {

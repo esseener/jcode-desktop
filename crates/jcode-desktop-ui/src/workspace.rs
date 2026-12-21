@@ -157,6 +157,11 @@ mod workspace_lone_panel_tests;
 
 #[path = "workspace_usage_reset.rs"]
 mod usage_reset;
+#[path = "workspace_quota_bar.rs"]
+mod quota_bar;
+#[cfg(test)]
+#[path = "workspace_quota_bar_tests.rs"]
+mod quota_bar_tests;
 
 #[path = "workspace_rename.rs"]
 mod rename;
@@ -904,6 +909,8 @@ pub struct Workspace {
     accounts_layout_pending: bool,
     /// Review and redemption of one login's banked usage reset.
     usage_reset: Option<usage_reset::Dialog>,
+    /// Top-bar subscription quota monitor pill and popover state.
+    quota_bar: quota_bar::State,
     status: String,
     connected: bool,
     focus_handle: FocusHandle,
@@ -1050,6 +1057,9 @@ impl Workspace {
             let mut last_update_state = updates::current();
             let mut last_release_state = updates::release_status();
             let mut last_check_visible = updates::user_check_visible();
+            let mut last_quota_refreshing = accounts::is_refreshing();
+            let mut last_quota_updated_ms = accounts::last_updated_unix_ms();
+            let mut quota_freshness_ticks: u8 = 0;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if crate::memory::claim_trim_slot() {
@@ -1116,22 +1126,53 @@ impl Workspace {
                     }
                 }
                 let accounts = accounts_feed.latest();
+                let quota_refreshing = accounts::is_refreshing();
+                let quota_updated_ms = accounts::last_updated_unix_ms();
+                let quota_refresh_changed = quota_refreshing != last_quota_refreshing;
+                let quota_updated_changed = quota_updated_ms != last_quota_updated_ms;
+                last_quota_refreshing = quota_refreshing;
+                last_quota_updated_ms = quota_updated_ms;
+                quota_freshness_ticks = quota_freshness_ticks.wrapping_add(1);
+                let refresh_open_freshness = quota_freshness_ticks % 30 == 0;
                 if last_session_refresh.elapsed() >= next_session_refresh {
                     housekeeping_bridge.send(Command::RefreshSessions);
                     last_session_refresh = Instant::now();
                     next_session_refresh = session_refresh_interval;
                 }
-                let Some(accounts) = accounts else {
+                if accounts.is_none()
+                    && !quota_refresh_changed
+                    && !quota_updated_changed
+                    && !refresh_open_freshness
+                {
                     continue;
-                };
+                }
                 let outcome = this.update(cx, |workspace: &mut Workspace, cx| {
-                    if workspace.accounts != accounts {
-                        cx.set_global(crate::panel::usage::StatusAccounts(accounts.clone()));
-                        for slot in &workspace.slots {
-                            slot.panel.update(cx, |_, cx| cx.notify());
+                    let mut notified = false;
+                    if let Some(accounts) = accounts {
+                        if workspace.accounts != accounts {
+                            cx.set_global(crate::panel::usage::StatusAccounts(accounts.clone()));
+                            for slot in &workspace.slots {
+                                slot.panel.update(cx, |_, cx| cx.notify());
+                            }
+                            workspace.accounts = accounts;
+                            workspace.accounts_layout_pending = true;
+                            workspace.on_accounts_snapshot_updated(cx);
+                            cx.notify();
+                            notified = true;
+                        } else if quota_updated_changed {
+                            workspace.on_accounts_snapshot_updated(cx);
+                            cx.notify();
+                            notified = true;
                         }
-                        workspace.accounts = accounts;
-                        workspace.accounts_layout_pending = true;
+                    } else if quota_updated_changed {
+                        workspace.on_accounts_snapshot_updated(cx);
+                        cx.notify();
+                        notified = true;
+                    }
+                    if !notified
+                        && (quota_refresh_changed
+                            || (refresh_open_freshness && workspace.quota_bar_open()))
+                    {
                         cx.notify();
                     }
                 });
@@ -1272,6 +1313,7 @@ impl Workspace {
             accounts_scroll_remainder: 0.0,
             accounts_layout_pending: true,
             usage_reset: None,
+            quota_bar: quota_bar::State::default(),
             status: "starting...".into(),
             connected: false,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -1701,6 +1743,7 @@ impl Workspace {
             accounts_scroll_remainder: 0.0,
             accounts_layout_pending: true,
             usage_reset: None,
+            quota_bar: quota_bar::State::default(),
             status: "test".into(),
             connected: true,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -4239,6 +4282,13 @@ impl Workspace {
             .filter(|slot| !slot.closing)
             .map(|slot| slot.panel.entity_id())
         else {
+            if !self.single_panel {
+                self.show_sidebar = true;
+                self.sidebar_view = SidebarView::Accounts;
+                self.accounts_layout_pending = true;
+                accounts::request_refresh();
+                cx.notify();
+            }
             return;
         };
         self.open_accounts(
@@ -10416,6 +10466,11 @@ impl Render for Workspace {
             }))
             .capture_key_up(cx.listener(Self::copilot_key_up))
             .capture_action(cx.listener(|this, _: &crate::input::Clear, window, cx| {
+                if this.quota_bar_open() {
+                    this.close_quota_popover(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.compact_sidebar_open {
                     this.compact_sidebar_open = false;
                     this.focus_active(window, cx);
@@ -10424,6 +10479,11 @@ impl Render for Workspace {
                 }
             }))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.quota_bar_open() && event.keystroke.key == "escape" {
+                    this.close_quota_popover(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.rename_editor.is_some() && event.keystroke.key == "escape" {
                     this.close_rename_editor(cx);
                     cx.stop_propagation();
@@ -10624,6 +10684,9 @@ impl Render for Workspace {
             })
             .when(self.usage_reset.is_some(), |root| {
                 root.child(self.render_usage_reset(cx))
+            })
+            .when_some(self.render_quota_popover(window, cx), |root, popover| {
+                root.child(popover)
             })
             .when(self.show_beta_notice, |root| {
                 root.child(self.render_beta_notice(window, cx))
