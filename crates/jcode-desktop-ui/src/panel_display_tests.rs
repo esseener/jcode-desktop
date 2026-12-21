@@ -215,8 +215,19 @@ fn collapse_process_folds_runs_expands_and_preserves_disabled_behavior(
 }
 
 #[gpui::test]
-fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContext) {
+fn collapse_process_consolidates_one_fold_per_turn_while_surfacing_cards(
+    cx: &mut gpui::TestAppContext,
+) {
     cx.update(|cx| {
+        let edit_tool = || Item::Tool {
+            call_id: "call-edit".into(),
+            name: "edit".into(),
+            input: r#"{"file_path":"src/main.rs","old_string":"before","new_string":"after"}"#
+                .into(),
+            output: "Applied".into(),
+            done: true,
+            error: None,
+        };
         let panel = cx.new(|cx| {
             let mut panel = Panel::new(
                 "collapse-process-cards".into(),
@@ -226,9 +237,11 @@ fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContex
                 cx,
             );
             *panel.items = vec![
-                Item::User("question".into()),
-                Item::Reasoning("thinking".into()),
+                Item::User("turn 1".into()),
+                Item::Reasoning("thinking 1".into()),
                 process_test_tool("bash", true, None),
+                Item::Assistant("checking file before edit".into()),
+                edit_tool(),
                 Item::Tool {
                     call_id: "call-ask".into(),
                     name: "user_response".into(),
@@ -237,8 +250,12 @@ fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContex
                     done: true,
                     error: None,
                 },
+                Item::Reasoning("thinking 2".into()),
                 process_test_tool("read", true, None),
-                Item::Assistant("answer".into()),
+                Item::Assistant("turn 1 final answer".into()),
+                Item::User("turn 2".into()),
+                process_test_tool("agentgrep", true, None),
+                Item::Assistant("turn 2 final answer".into()),
             ];
             panel
         });
@@ -248,14 +265,28 @@ fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContex
             let rows = panel.transcript_render_rows_with_display(&display);
             assert_eq!(
                 row_kinds(panel, &rows),
-                ["user", "process", "tool:user_response", "process", "assistant"]
+                [
+                    "user",
+                    "process",
+                    "tool:edit",
+                    "tool:user_response",
+                    "assistant",
+                    "user",
+                    "process",
+                    "assistant",
+                ],
+                "each turn collapses to one process fold while keeping diff/interactive cards and final replies visible"
             );
-            let (_, first_summary, _, _, _) = process_header(&rows[1]);
-            assert!(first_summary.contains("bash"), "{first_summary}");
-            assert!(!first_summary.contains("read"), "{first_summary}");
-            let (second_key, second_summary, _, _, _) = process_header(&rows[3]);
-            assert_eq!(second_key, process_group_key(4));
-            assert!(second_summary.contains("read"), "{second_summary}");
+            let (turn1_key, turn1_summary, turn1_stats, _, _) = process_header(&rows[1]);
+            assert_eq!(turn1_key, process_group_key(1));
+            assert_eq!(turn1_stats, "2:2:2:0");
+            assert!(turn1_summary.contains("bash"), "{turn1_summary}");
+            assert!(turn1_summary.contains("read"), "{turn1_summary}");
+            let (turn2_key, turn2_summary, turn2_stats, _, _) = process_header(&rows[6]);
+            assert_eq!(turn2_key, process_group_key(10));
+            assert_eq!(turn2_stats, "0:1:1:0");
+            assert!(turn2_summary.contains("agentgrep"), "{turn2_summary}");
+
             let inline_html = Item::Tool {
                 call_id: "call-html".into(),
                 name: jcode_sdk::api::inline_html::NAME.to_owned(),
@@ -265,15 +296,7 @@ fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContex
                 error: None,
             };
             assert!(!panel.row_is_process_collapsible(&inline_html, &display));
-            let edit = Item::Tool {
-                call_id: "call-edit".into(),
-                name: "edit".into(),
-                input: r#"{"file_path":"src/main.rs","old_string":"before","new_string":"after"}"#
-                    .into(),
-                output: "Applied".into(),
-                done: true,
-                error: None,
-            };
+            let edit = edit_tool();
             assert!(
                 !panel.row_is_process_collapsible(&edit, &display),
                 "edit previews stay visible while diff display is not Off"
@@ -281,6 +304,64 @@ fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContex
             let mut diff_off = display.clone();
             diff_off.diff_display = crate::config::DiffDisplay::Off;
             assert!(panel.row_is_process_collapsible(&edit, &diff_off));
+        });
+
+        // Expanding turn 1 exposes its reasoning, tools, and intermediate narration
+        // nested inside the process group without affecting turn 2.
+        panel.update(cx, |panel, _| {
+            panel.process_expanded.insert(process_group_key(1));
+        });
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(
+                row_kinds(panel, &rows),
+                [
+                    "user",
+                    "process",
+                    "reasoning",
+                    "tool:bash",
+                    "assistant",
+                    "reasoning",
+                    "tool:read",
+                    "tool:edit",
+                    "tool:user_response",
+                    "assistant",
+                    "user",
+                    "process",
+                    "assistant",
+                ]
+            );
+            assert!(rows[2..7].iter().all(|row| row.in_process_group));
+            assert!(!rows[1].in_process_group);
+            assert!(!rows[7].in_process_group);
+            assert!(!rows[9].in_process_group);
+        });
+
+        // An assistant explanation before a rich card with no later assistant
+        // reply must remain visible outside the process fold.
+        panel.update(cx, |panel, _| {
+            panel.process_expanded.clear();
+            *panel.items = vec![
+                Item::User("chart".into()),
+                Item::Reasoning("thinking".into()),
+                process_test_tool("read", true, None),
+                Item::Assistant("Here is the rendered view:".into()),
+                Item::Tool {
+                    call_id: "call-html".into(),
+                    name: jcode_sdk::api::inline_html::NAME.to_owned(),
+                    input: "{}".into(),
+                    output: String::new(),
+                    done: true,
+                    error: None,
+                },
+            ];
+        });
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(
+                row_kinds(panel, &rows),
+                ["user", "process", "assistant", "tool:inline_html"]
+            );
         });
     });
 }

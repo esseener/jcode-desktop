@@ -365,6 +365,7 @@ struct TranscriptRenderRow {
     source: TranscriptRowSource,
     role: Option<&'static str>,
     show_label: bool,
+    in_process_group: bool,
 }
 
 /// Synthetic tool name marking a collapsed process-group header row. The
@@ -3894,8 +3895,7 @@ impl Panel {
 
     /// Reasoning and routine tools may fold; interactive and rich-media
     /// cards (user questions, Gmail/MCP cards, applet cards, inline HTML,
-    /// edit previews while diffs are shown) always stay outside the fold
-    /// so a group naturally splits around them.
+    /// edit previews while diffs are shown) always stay outside the fold.
     fn row_is_process_collapsible(
         &self,
         item: &Item,
@@ -3903,7 +3903,7 @@ impl Panel {
     ) -> bool {
         match item {
             Item::Reasoning(_) => {
-                display.thinking_display == crate::config::ThinkingDisplay::Full
+                display.thinking_display != crate::config::ThinkingDisplay::Off
             }
             Item::Tool {
                 call_id,
@@ -3953,14 +3953,15 @@ impl Panel {
         }
     }
 
-    /// Build the header row for one collapsible run and report whether
-    /// the run expands under it.
+    /// Build the header row for one consolidated turn process group and
+    /// report whether the group expands under it.
     fn process_group_header(
         &self,
         run: &[TranscriptRenderRow],
         ordinal: usize,
     ) -> (TranscriptRenderRow, bool) {
         let mut stats = ProcessGroupStats::default();
+        let mut notes = 0usize;
         let mut tool_names: Vec<String> = Vec::new();
         let mut active_label: Option<String> = None;
         let mut first_error: Option<String> = None;
@@ -3971,6 +3972,9 @@ impl Panel {
                     if row.index == usize::MAX - 1 {
                         active_label = Some(format!("{}...", crate::tr("Thinking")));
                     }
+                }
+                Item::Assistant(_) => {
+                    notes += 1;
                 }
                 Item::Tool {
                     name,
@@ -4001,20 +4005,57 @@ impl Panel {
                 _ => {}
             }
         }
-        let steps = stats.thinking + stats.tools;
-        let mut summary = format!("{} {}", steps, crate::tr("Process steps"));
-        if stats.thinking > 0 {
-            summary.push_str(&format!(" \u{00b7} {} {}", stats.thinking, crate::tr("Thought")));
+        let tool_list = if tool_names.len() <= 4 {
+            tool_names.join(", ")
+        } else {
+            format!("{}, +{}", tool_names[..4].join(", "), tool_names.len() - 4)
+        };
+        let zh = jcode_desktop_i18n::is_zh();
+        let mut parts: Vec<String> = Vec::new();
+        let thinking_only_live =
+            active_label.is_some() && stats.tools == 0 && notes == 0 && stats.thinking == 1;
+        if active_label.is_some() && !thinking_only_live {
+            parts.push(if zh { "执行中".into() } else { "Working".into() });
+        }
+        if stats.thinking > 0 && !thinking_only_live {
+            parts.push(if zh {
+                if stats.thinking == 1 {
+                    "已思考".into()
+                } else {
+                    format!("已思考 {} 次", stats.thinking)
+                }
+            } else if stats.thinking == 1 {
+                "Thought".into()
+            } else {
+                format!("{} thoughts", stats.thinking)
+            });
         }
         if stats.tools > 0 {
-            summary.push_str(&format!(" \u{00b7} {} ({})", stats.tools, tool_names.join(", ")));
+            parts.push(if zh {
+                format!("{} 次工具 ({tool_list})", stats.tools)
+            } else if stats.tools == 1 {
+                format!("1 tool ({tool_list})")
+            } else {
+                format!("{} tools ({tool_list})", stats.tools)
+            });
+        }
+        if notes > 0 {
+            parts.push(if zh {
+                format!("{notes} 条过程说明")
+            } else if notes == 1 {
+                "1 update".into()
+            } else {
+                format!("{notes} updates")
+            });
         }
         if let Some(active) = &active_label {
-            summary.push_str(&format!(" \u{00b7} {active}"));
+            parts.push(active.clone());
         }
-        if stats.errors > 0 {
-            summary.push_str(&format!(" \u{00b7} {} {}", stats.errors, crate::tr("Error")));
-        }
+        let summary = if parts.is_empty() {
+            crate::tr("Process steps").to_owned()
+        } else {
+            parts.join(" \u{00b7} ")
+        };
         let first_index = run.first().map(|row| row.index).unwrap_or(0);
         let key = process_group_key(first_index);
         let expanded = self.process_group_expanded(&key, stats.errors > 0);
@@ -4030,46 +4071,113 @@ impl Panel {
             })),
             role: None,
             show_label: false,
+            in_process_group: false,
         };
         (header, expanded)
     }
 
-    /// Fold each maximal run of collapsible rows into a header row plus,
-    /// when expanded, the original detail rows. Non-collapsible rows
-    /// (user/assistant text, errors, interactive cards, media) break runs.
+    fn collapse_turn_process_rows(
+        &self,
+        turn_rows: Vec<TranscriptRenderRow>,
+        display: &crate::config::DisplayConfig,
+        ordinal: &mut usize,
+        out: &mut Vec<TranscriptRenderRow>,
+    ) {
+        if turn_rows.is_empty() {
+            return;
+        }
+        let collapsible: Vec<bool> = turn_rows
+            .iter()
+            .map(|row| self.row_is_process_collapsible(self.row_item(row), display))
+            .collect();
+        let Some(last_collapsible) = collapsible.iter().rposition(|&c| c) else {
+            out.extend(turn_rows);
+            return;
+        };
+        let mut process_rows: Vec<TranscriptRenderRow> = Vec::new();
+        let mut visible_rows: Vec<TranscriptRenderRow> = Vec::new();
+        for (idx, row) in turn_rows.into_iter().enumerate() {
+            if collapsible[idx] {
+                process_rows.push(row);
+                continue;
+            }
+            if matches!(self.row_item(&row), Item::Assistant(_)) && idx < last_collapsible {
+                process_rows.push(row);
+            } else {
+                visible_rows.push(row);
+            }
+        }
+        // Also fold an intermediate assistant narration that sits before a
+        // surfaced tool card (such as an edit diff) when a final assistant
+        // response follows that tool card in the same turn.
+        let mut promoted_to_process: Vec<usize> = Vec::new();
+        for (idx, row) in visible_rows.iter().enumerate() {
+            if !matches!(self.row_item(row), Item::Assistant(_)) {
+                continue;
+            }
+            let tail = &visible_rows[idx + 1..];
+            let has_following_tool = tail
+                .iter()
+                .any(|later| matches!(self.row_item(later), Item::Tool { .. }));
+            let has_following_assistant = tail
+                .iter()
+                .any(|later| matches!(self.row_item(later), Item::Assistant(_)));
+            if has_following_tool && has_following_assistant {
+                promoted_to_process.push(idx);
+            }
+        }
+        if !promoted_to_process.is_empty() {
+            let mut kept = Vec::with_capacity(visible_rows.len() - promoted_to_process.len());
+            let mut promoted_iter = promoted_to_process.into_iter().peekable();
+            for (idx, row) in visible_rows.into_iter().enumerate() {
+                if promoted_iter.peek() == Some(&idx) {
+                    promoted_iter.next();
+                    process_rows.push(row);
+                } else {
+                    kept.push(row);
+                }
+            }
+            visible_rows = kept;
+            process_rows.sort_by_key(|row| row.index);
+        }
+
+        let (header, expanded) = self.process_group_header(&process_rows, *ordinal);
+        *ordinal += 1;
+        out.push(header);
+        if expanded {
+            for mut row in process_rows {
+                row.in_process_group = true;
+                out.push(row);
+            }
+        }
+        out.extend(visible_rows);
+    }
+
+    /// Consolidate each conversation turn's intermediate reasoning, routine
+    /// tools, and mid-turn narrations into a single compact collapsible group,
+    /// while keeping interactive/rich/diff cards and the final reply visible.
     fn collapse_process_rows(
         &self,
         rows: Vec<TranscriptRenderRow>,
         display: &crate::config::DisplayConfig,
     ) -> Vec<TranscriptRenderRow> {
         let mut out: Vec<TranscriptRenderRow> = Vec::with_capacity(rows.len() + 1);
-        let mut run: Vec<TranscriptRenderRow> = Vec::new();
+        let mut turn: Vec<TranscriptRenderRow> = Vec::new();
         let mut ordinal = 0usize;
         for row in rows {
-            let collapsible = self.row_is_process_collapsible(self.row_item(&row), display);
-            if collapsible {
-                run.push(row);
-                continue;
-            }
-            if !run.is_empty() {
-                let (header, expanded) = self.process_group_header(&run, ordinal);
-                ordinal += 1;
-                out.push(header);
-                if expanded {
-                    out.extend(run.drain(..));
-                } else {
-                    run.clear();
-                }
-            }
-            out.push(row);
-        }
-        if !run.is_empty() {
-            let (header, expanded) = self.process_group_header(&run, ordinal);
-            out.push(header);
-            if expanded {
-                out.extend(run);
+            if matches!(self.row_item(&row), Item::User(_)) {
+                self.collapse_turn_process_rows(
+                    std::mem::take(&mut turn),
+                    display,
+                    &mut ordinal,
+                    &mut out,
+                );
+                out.push(row);
+            } else {
+                turn.push(row);
             }
         }
+        self.collapse_turn_process_rows(turn, display, &mut ordinal, &mut out);
         out
     }
 
@@ -4159,6 +4267,7 @@ impl Panel {
                         && derived.key.applet_rows_version == key.applet_rows_version
                         && derived.key.display.thinking_display == key.display.thinking_display
                         && derived.key.display.screenshot_mode == key.display.screenshot_mode
+                        && derived.key.display.diff_display == key.display.diff_display
                         && derived.key.display.collapse_process == key.display.collapse_process
                         && derived.key.process_expansions == key.process_expansions
                 })
@@ -4234,6 +4343,7 @@ impl Panel {
             source: TranscriptRowSource::Owned(Box::new(Item::Applet(instance.clone()))),
             role: None,
             show_label: false,
+            in_process_group: false,
         };
 
         for (index, item) in self.items.iter().enumerate() {
@@ -4285,6 +4395,7 @@ impl Panel {
                 source: TranscriptRowSource::Settled(index),
                 role,
                 show_label: role.is_some() && role != previous_role,
+                in_process_group: false,
             });
             previous_role = role.or(previous_role);
         }
@@ -4322,6 +4433,7 @@ impl Panel {
                 source: TranscriptRowSource::Owned(Box::new(item)),
                 role,
                 show_label: role.is_some() && role != previous_role,
+                in_process_group: false,
             });
             previous_role = role.or(previous_role);
         }
@@ -4397,15 +4509,27 @@ impl Panel {
             .flex_row()
             .items_center()
             .gap_2()
-            .px_2()
+            .px_2p5()
             .py(crate::ui_scale::px(4.0))
-            .rounded_md()
+            .rounded_lg()
             .border_1()
-            .border_color(theme.TOOL_BORDER)
-            .bg(theme.INLINE_CODE_BG)
+            .border_color(if active {
+                theme.ACCENT.opacity(0.35)
+            } else if stats.errors > 0 {
+                theme.ERROR.opacity(0.35)
+            } else {
+                theme.PANEL_BORDER.opacity(0.6)
+            })
+            .bg(if active {
+                theme.ACCENT.opacity(0.06)
+            } else if expanded {
+                theme.INLINE_CODE_BG.opacity(0.85)
+            } else {
+                theme.TOOL_BG.opacity(0.55)
+            })
             .cursor_pointer()
-            .hover(|style| style.bg(Theme::global().TOOL_BORDER))
-            .text_size(crate::ui_scale::px(12.0))
+            .hover(|style| style.bg(Theme::global().INLINE_CODE_BG))
+            .text_size(crate::ui_scale::px(11.5))
             .line_height(crate::ui_scale::px(16.0))
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 cx.stop_propagation();
@@ -6068,7 +6192,9 @@ impl Render for Panel {
                                         matches!(previous, Item::Tool { .. })
                                     });
                                 let display = crate::config::display();
-                                let top_padding = if display.compact_notifications
+                                let top_padding = if row.in_process_group {
+                                    4.0
+                                } else if display.compact_notifications
                                     && matches!(item, Item::Stopped(_) | Item::CacheMiss(_))
                                 {
                                     2.0
@@ -6087,6 +6213,18 @@ impl Render for Panel {
                                     window,
                                     cx,
                                 );
+                                let element = if row.in_process_group {
+                                    div()
+                                        .debug_selector(|| "process-group-child".into())
+                                        .ml_2()
+                                        .pl_3()
+                                        .border_l_2()
+                                        .border_color(Theme::global().PANEL_BORDER.opacity(0.65))
+                                        .child(element)
+                                        .into_any_element()
+                                } else {
+                                    element
+                                };
                                 div()
                                     .debug_selector(move || {
                                         format!("transcript-row-{row_index}").into()

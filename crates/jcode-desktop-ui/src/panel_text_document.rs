@@ -355,6 +355,7 @@ mod tests {
                 source: TranscriptRowSource::Settled(index),
                 role: None,
                 show_label: false,
+                in_process_group: false,
             })
             .collect()
     }
@@ -426,6 +427,7 @@ mod tests {
             source: TranscriptRowSource::Owned(Box::new(Item::Assistant("partial".into()))),
             role: None,
             show_label: false,
+            in_process_group: false,
         });
         let doc = cache.sync(&items, &live, &prompts, &tools).unwrap();
         assert!(doc.iter().any(|(_, text)| text.contains("partial")));
@@ -466,6 +468,7 @@ mod tests {
                 source: TranscriptRowSource::Owned(Box::new(item.clone())),
                 role: None,
                 show_label: false,
+                in_process_group: false,
             }];
             let fingerprint = fingerprint(&item, false, false) & !0b11;
             if last_fingerprint != Some(fingerprint) {
@@ -660,6 +663,7 @@ mod tests {
             })),
             role: None,
             show_label: false,
+            in_process_group: false,
         };
         let collapsed_rows = vec![base[0].clone(), header.clone(), base[2].clone()];
         let doc = cache.sync(&items, &collapsed_rows, &prompts, &tools).unwrap();
