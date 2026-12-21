@@ -56,9 +56,12 @@ pub(super) fn quota_pill_width_tier(tab_budget: f32) -> f32 {
     } else if tab_budget < 260.0 {
         // Compact pill body (58px) plus its margin.
         66.0
-    } else {
+    } else if tab_budget < 460.0 {
         // Full pill body (98px) plus its margin.
         106.0
+    } else {
+        // Wide pill body (176px) plus its margin: brand, window and used meaning fit.
+        184.0
     }
 }
 
@@ -104,6 +107,311 @@ fn effective_limits(account: &accounts::Account) -> &[accounts::UsageLimit] {
     match account.active_limits() {
         Some(limits) if !limits.is_empty() => limits,
         _ => account.limits.as_slice(),
+    }
+}
+
+/// Whether `needle` occurs in `haystack` (already lowercased) without an
+/// alphanumeric neighbour, so `5h` does not match inside `15h`.
+fn contains_window_token(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    if needle_bytes.is_empty() || needle_bytes.len() > bytes.len() {
+        return false;
+    }
+    (0..=bytes.len() - needle_bytes.len()).any(|start| {
+        if &bytes[start..start + needle_bytes.len()] != needle_bytes {
+            return false;
+        }
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let end = start + needle_bytes.len();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        before_ok && after_ok
+    })
+}
+
+/// Stable per-account hide key persisted in `hidden_quota_entries`.
+pub(super) fn quota_account_hide_key(account: &accounts::Account) -> String {
+    format!("account:{}", account.id)
+}
+
+/// Stable per-upstream hide key for a Magpie relay report.
+pub(super) fn quota_relay_report_hide_key(
+    account: &accounts::Account,
+    report: &accounts::UsageReport,
+) -> String {
+    let slug = report
+        .magpie_provider_slug()
+        .map(|slug| slug.trim().to_ascii_lowercase())
+        .filter(|slug| !slug.is_empty());
+    let discriminator = report
+        .account_label
+        .as_deref()
+        .map(|label| label.trim().to_ascii_lowercase())
+        .filter(|label| !label.is_empty())
+        .or_else(|| {
+            slug.as_ref()?;
+            let title = report.display_title();
+            let without_close = title.trim().strip_suffix(')')?;
+            let (_, inner) = without_close.rsplit_once('(')?;
+            let inner = inner.trim().to_ascii_lowercase();
+            (!inner.is_empty()).then_some(inner)
+        });
+    let base = slug.unwrap_or_else(|| report.display_title().trim().to_ascii_lowercase());
+    let upstream = match discriminator {
+        Some(label) => format!("{base}:{label}"),
+        None => base,
+    };
+    format!("relay:{}:{upstream}", account.id)
+}
+
+fn quota_entry_is_hidden(hidden: &[String], key: &str) -> bool {
+    hidden.iter().any(|entry| entry == key)
+}
+
+/// Readable label for a hidden entry in the restore section, resolving
+/// against the current accounts when possible.
+pub(super) fn hidden_quota_entry_label(key: &str, accounts: &[accounts::Account]) -> String {
+    if let Some(id) = key.strip_prefix("account:") {
+        if let Some(account) = accounts.iter().find(|account| account.id == id) {
+            let name = account.display_name.trim();
+            return if name.is_empty() {
+                short_brand(account)
+            } else {
+                name.to_string()
+            };
+        }
+        let pretty = accounts::pretty_provider_name(id);
+        let pretty = pretty.trim();
+        return if pretty.is_empty() { id.to_string() } else { pretty.to_string() };
+    }
+    if let Some(rest) = key.strip_prefix("relay:") {
+        let (account_id, upstream) = rest.split_once(':').unwrap_or((rest, ""));
+        if let Some(account) = accounts.iter().find(|account| account.id == account_id) {
+            if let Some(report) = account
+                .usage_reports
+                .iter()
+                .find(|report| quota_relay_report_hide_key(account, report) == key)
+            {
+                return format!("Magpie · {}", report.display_title());
+            }
+        }
+        let (upstream_first, extra) = upstream
+            .split_once(':')
+            .map(|(head, tail)| (head.trim(), Some(tail.trim()).filter(|s| !s.is_empty())))
+            .unwrap_or((upstream.trim(), None));
+        if upstream_first.is_empty() {
+            return "Magpie".into();
+        }
+        let pretty = accounts::pretty_provider_name(upstream_first);
+        let pretty = pretty.trim();
+        let name = if pretty.is_empty() { upstream_first } else { pretty };
+        return match extra {
+            Some(detail) => format!("Magpie · {name} ({detail})"),
+            None => format!("Magpie · {name}"),
+        };
+    }
+    let tail = key.rsplit(':').next().unwrap_or(key).trim();
+    if tail.is_empty() {
+        key.to_string()
+    } else {
+        tail.to_string()
+    }
+}
+
+/// Clone the accounts the pill, tooltip and popover may show: hidden
+/// accounts are dropped, hidden relay upstreams are filtered out, and a
+/// relay left with no visible reports is excluded entirely.
+pub(super) fn visible_quota_accounts(
+    accounts: &[accounts::Account],
+    hidden: &[String],
+) -> Vec<accounts::Account> {
+    let mut visible = Vec::new();
+    for account in accounts {
+        if quota_entry_is_hidden(hidden, &quota_account_hide_key(account)) {
+            continue;
+        }
+        let mut account = account.clone();
+        if account.is_relay_quota_only() && !account.usage_reports.is_empty() {
+            let keys: Vec<String> = account
+                .usage_reports
+                .iter()
+                .map(|report| quota_relay_report_hide_key(&account, report))
+                .collect();
+            let kept: Vec<accounts::UsageReport> = account
+                .usage_reports
+                .into_iter()
+                .zip(keys)
+                .filter(|(_, key)| !quota_entry_is_hidden(hidden, key))
+                .map(|(report, _)| report)
+                .collect();
+            account.usage_reports = kept;
+            if account.usage_reports.is_empty() {
+                continue;
+            }
+        }
+        visible.push(account);
+    }
+    visible
+}
+
+/// Short window tag for the wide pill, e.g. `5h`, weekly or monthly.
+pub(super) fn short_window_tag(limit_name: &str, zh: bool) -> String {
+    let lower = limit_name.to_ascii_lowercase();
+    if contains_window_token(&lower, "5h")
+        || lower.contains("5 hour")
+        || lower.contains("5-hour")
+        || lower.contains("five hour")
+    {
+        "5h".to_string()
+    } else if lower.contains("weekly")
+        || contains_window_token(&lower, "7d")
+        || lower.contains("7 day")
+        || lower.contains("7-day")
+        || lower.contains("seven day")
+    {
+        if zh { "周".into() } else { "Wk".into() }
+    } else if lower.contains("monthly") || contains_window_token(&lower, "30d") {
+        if zh { "月".into() } else { "Mo".into() }
+    } else if lower.contains("daily") || contains_window_token(&lower, "24h") {
+        if zh { "日".into() } else { "1d".into() }
+    } else if lower.contains("session") {
+        if zh { "会话".into() } else { "Sess".into() }
+    } else {
+        String::new()
+    }
+}
+
+/// Human brand for a single Magpie upstream report, never the vague
+/// blanket relay name when the upstream is recognizable.
+pub(super) fn relay_brand_for_report(report: &accounts::UsageReport) -> String {
+    if let Some(id) = report.logo_provider_id() {
+        return match id {
+            "antigravity" => "Antigravity".into(),
+            "openai" => "OpenAI".into(),
+            "claude" => "Claude".into(),
+            "gemini" => "Gemini".into(),
+            "copilot" => "Copilot".into(),
+            "cursor" => "Cursor".into(),
+            "openrouter" => "OpenRouter".into(),
+            "deepseek" => "DeepSeek".into(),
+            "xai" => "XAI".into(),
+            "kimi" => "Kimi".into(),
+            other => {
+                let pretty = accounts::pretty_provider_name(other);
+                pretty
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("Magpie")
+                    .to_string()
+            }
+        };
+    }
+    let title = report.display_title();
+    let first = title
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c: char| !c.is_alphanumeric());
+    if first.is_empty() {
+        "Magpie".into()
+    } else {
+        first.to_string()
+    }
+}
+
+fn max_limit_by_usage<'a>(
+    limits: &'a [accounts::UsageLimit],
+) -> Option<&'a accounts::UsageLimit> {
+    let mut best: Option<&accounts::UsageLimit> = None;
+    for limit in limits {
+        if !limit.usage_percent.is_finite() {
+            continue;
+        }
+        match best {
+            Some(current) if current.usage_percent >= limit.usage_percent => {}
+            _ => best = Some(limit),
+        }
+    }
+    best
+}
+
+/// Brand plus the busiest limit (name and percent) a pill should speak for.
+/// Relay accounts resolve to their visible, model-matched upstream first.
+pub(super) fn pill_brand_and_limit(
+    account: &accounts::Account,
+    active_model: Option<&str>,
+    hidden: &[String],
+) -> (String, Option<(String, f32)>) {
+    if account.is_relay_quota_only() {
+        let visible_reports: Vec<&accounts::UsageReport> = account
+            .usage_reports
+            .iter()
+            .filter(|report| {
+                !quota_entry_is_hidden(hidden, &quota_relay_report_hide_key(account, report))
+            })
+            .collect();
+        let report = account
+            .report_for_model(active_model)
+            .filter(|report| {
+                !quota_entry_is_hidden(hidden, &quota_relay_report_hide_key(account, report))
+            })
+            .or_else(|| {
+                visible_reports
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| {
+                        a.max_usage_percent()
+                            .unwrap_or(f32::MIN)
+                            .partial_cmp(&b.max_usage_percent().unwrap_or(f32::MIN))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .filter(|report| !report.limits.is_empty())
+            })
+            .or_else(|| visible_reports.first().copied());
+        let brand = report.map(relay_brand_for_report).unwrap_or_else(|| "Magpie".into());
+        let limit = report.and_then(|report| max_limit_by_usage(&report.limits)).map(|limit| {
+            (limit.name.clone(), limit.usage_percent.clamp(0.0, 100.0))
+        });
+        return (brand, limit);
+    }
+    let limit = max_limit_by_usage(effective_limits(account)).map(|limit| {
+        (limit.name.clone(), limit.usage_percent.clamp(0.0, 100.0))
+    });
+    (short_brand(account), limit)
+}
+
+/// Pill caption for a numeric quota by width tier: wide shows brand, window
+/// and the used meaning; standard compacts long brands; narrow is bare %.
+pub(super) fn format_pill_numeric_label(
+    brand: &str,
+    limit_name: &str,
+    used: f32,
+    width: f32,
+    zh: bool,
+) -> String {
+    let used = used.clamp(0.0, 100.0);
+    if width >= 150.0 {
+        let window = short_window_tag(limit_name, zh);
+        if zh {
+            if window.is_empty() {
+                format!("{brand} 已用{used:.0}%")
+            } else {
+                format!("{brand} {window} 已用{used:.0}%")
+            }
+        } else if window.is_empty() {
+            format!("{brand} {used:.0}% used")
+        } else {
+            format!("{brand} {window} {used:.0}% used")
+        }
+    } else if width >= 90.0 {
+        let compact_brand = if brand == "Antigravity" { "AGY" } else { brand };
+        if zh {
+            format!("{compact_brand} 用{used:.0}%")
+        } else {
+            format!("{compact_brand} {used:.0}%")
+        }
+    } else {
+        format!("{used:.0}%")
     }
 }
 
@@ -174,9 +482,17 @@ pub(super) fn headline_account<'a>(
 fn localize_zh_window_unit(segment: &str, with_window_suffix: bool) -> Option<String> {
     let trimmed = segment.trim();
     let lower = trimmed.to_ascii_lowercase();
-    let base = if lower.contains("5 hour") || lower.contains("5-hour") || lower.contains("five hour") {
+    let base = if contains_window_token(&lower, "5h")
+        || lower.contains("5 hour")
+        || lower.contains("5-hour")
+        || lower.contains("five hour")
+    {
         Some("5 小时".to_string())
-    } else if lower.contains("7 day") || lower.contains("7-day") || lower.contains("seven day") {
+    } else if contains_window_token(&lower, "7d")
+        || lower.contains("7 day")
+        || lower.contains("7-day")
+        || lower.contains("seven day")
+    {
         Some("7 天".to_string())
     } else if lower.contains("weekly") {
         Some("每周".to_string())
@@ -460,29 +776,50 @@ impl QuotaTooltip {
         accounts: &[accounts::Account],
         active_model: Option<&str>,
     ) -> Self {
+        let hidden = crate::config::hidden_quota_entries();
         let mut rows: Vec<TooltipAccount> = Vec::new();
         for account in accounts {
+            if quota_entry_is_hidden(&hidden, &quota_account_hide_key(account)) {
+                continue;
+            }
             if account.available() {
                 if account.is_relay_quota_only() {
+                    let visible_reports: Vec<&accounts::UsageReport> = account
+                        .usage_reports
+                        .iter()
+                        .filter(|report| {
+                            !quota_entry_is_hidden(
+                                &hidden,
+                                &quota_relay_report_hide_key(account, report),
+                            )
+                        })
+                        .collect();
+                    if !account.usage_reports.is_empty() && visible_reports.is_empty() {
+                        continue;
+                    }
                     let primary = account
                         .report_for_model(active_model)
+                        .filter(|report| {
+                            !quota_entry_is_hidden(
+                                &hidden,
+                                &quota_relay_report_hide_key(account, report),
+                            )
+                        })
                         .or_else(|| {
-                            account
-                                .usage_reports
+                            visible_reports
                                 .iter()
+                                .copied()
                                 .find(|report| !report.limits.is_empty())
                         })
                         .or_else(|| {
-                            account
-                                .usage_reports
+                            visible_reports
                                 .iter()
+                                .copied()
                                 .find(|report| report.balance_summary().is_some())
                         })
-                        .or_else(|| account.usage_reports.first());
+                        .or_else(|| visible_reports.first().copied());
                     let brand = primary
-                        .map(|report| {
-                            format!("{} · {}", short_brand(account), report.display_title())
-                        })
+                        .map(relay_brand_for_report)
                         .unwrap_or_else(|| short_brand(account));
                     let limits = primary
                         .map(|report| report.limits.clone())
@@ -497,7 +834,7 @@ impl QuotaTooltip {
                         brand,
                         limits,
                         balance,
-                        extra_upstreams: account.usage_reports.len().saturating_sub(1),
+                        extra_upstreams: visible_reports.len().saturating_sub(1),
                         warning,
                         connected: true,
                     });
@@ -613,7 +950,11 @@ impl Render for QuotaTooltip {
                                         .flex_none()
                                         .font_family(theme.FONT_MONO)
                                         .text_color(threshold_color(used, &theme))
-                                        .child(format!("{used:.0}%")),
+                                        .child(if zh {
+                                            format!("已用 {used:.0}%")
+                                        } else {
+                                            format!("{used:.0}% used")
+                                        }),
                                 ),
                         )
                         .child(
@@ -750,6 +1091,7 @@ fn mini_badge(label: String, bg: gpui::Rgba, fg: gpui::Rgba) -> gpui::AnyElement
 
 fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
     let used = limit.usage_percent.clamp(0., 100.);
+    let remaining = (100.0 - used).clamp(0.0, 100.0);
     let color = threshold_color(used, theme);
     div()
         .min_w_0()
@@ -798,7 +1140,11 @@ fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
                         .text_size(crate::ui_scale::px(11.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(color)
-                        .child(format!("{used:.0}%")),
+                        .child(if is_zh() {
+                            format!("已用 {used:.0}% · 剩 {remaining:.0}%")
+                        } else {
+                            format!("{used:.0}% used · {remaining:.0}% left")
+                        }),
                 ),
         )
         .child(
@@ -965,12 +1311,55 @@ impl Workspace {
         let Some(selected) = self.quota_bar.selected_provider.as_deref() else {
             return;
         };
-        let still_present = self.accounts.iter().any(|account| {
-            account.id == selected && (account.available() || account.status == "expired")
-        });
+        let hidden = crate::config::hidden_quota_entries();
+        let still_present = visible_quota_accounts(&self.accounts, &hidden)
+            .iter()
+            .any(|account| {
+                account.id == selected && (account.available() || account.status == "expired")
+            });
         if !still_present {
             self.quota_bar.selected_provider = None;
         }
+    }
+
+    fn quota_hide_button(
+        &self,
+        debug_selector_value: String,
+        element_id: String,
+        hide_key: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let debug_value = debug_selector_value.clone();
+        div()
+            .id(element_id)
+            .debug_selector(move || debug_value.clone())
+            .flex_none()
+            .h(crate::ui_scale::px(20.0))
+            .px(px(7.0))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(theme.PANEL_BORDER)
+            .bg(theme.TOOL_BG)
+            .text_size(crate::ui_scale::px(9.5))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.TEXT_DIM)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let _ = crate::config::hide_quota_entry(&hide_key);
+                    this.validate_quota_selection();
+                    cx.notify();
+                }),
+            )
+            .child(zh_text("Hide", "隐藏"))
+            .into_any_element()
     }
 
     pub(super) fn on_accounts_snapshot_updated(&mut self, cx: &mut Context<Self>) {
@@ -1047,18 +1436,17 @@ impl Workspace {
         let full = width >= 90.0;
         let active_id = self.active_account_id(cx);
         let active_model = self.active_model(cx);
-        let headline = headline_account(&self.accounts, active_id.as_deref());
-        let connected_count = self
-            .accounts
+        let hidden = crate::config::hidden_quota_entries();
+        let visible_accounts = visible_quota_accounts(&self.accounts, &hidden);
+        let headline = headline_account(&visible_accounts, active_id.as_deref());
+        let connected_count = visible_accounts
             .iter()
             .filter(|account| account.available())
             .count();
-        let any_error = self
-            .accounts
+        let any_error = visible_accounts
             .iter()
             .any(|account| account.usage_error().is_some());
-        let any_expired = self
-            .accounts
+        let any_expired = visible_accounts
             .iter()
             .any(|account| account.status == "expired");
 
@@ -1066,6 +1454,9 @@ impl Workspace {
         let mut indicator: Vec<gpui::AnyElement> = Vec::new();
         let headline_report = headline
             .and_then(|account| account.report_for_model(active_model.as_deref()));
+        let (headline_brand, headline_limit) = headline
+            .map(|account| pill_brand_and_limit(account, active_model.as_deref(), &hidden))
+            .unwrap_or_else(|| ("Magpie".to_string(), None));
         let numeric = headline.and_then(|account| {
             let percent = if account.is_relay_quota_only() {
                 headline_report
@@ -1088,18 +1479,18 @@ impl Workspace {
                 })
                 .flatten()
         });
-        if let Some((account, percent)) = numeric {
+        if let Some((_account, percent)) = numeric {
             if percent >= 90.0 {
                 tint = Some(theme.ERROR.opacity(0.12));
             } else if percent >= 70.0 {
                 tint = Some(theme.WARN.opacity(0.12));
             }
             indicator.push(quota_ring(percent, &theme));
-            let label = if full {
-                format!("{} {:.0}%", short_brand(account), percent)
-            } else {
-                format!("{percent:.0}%")
-            };
+            let limit_name = headline_limit
+                .as_ref()
+                .map(|(name, _)| name.as_str())
+                .unwrap_or_default();
+            let label = format_pill_numeric_label(&headline_brand, limit_name, percent, width, zh);
             indicator.push(
                 div()
                     .debug_selector(|| "quota-monitor-pill-label".into())
@@ -1112,10 +1503,10 @@ impl Workspace {
                     .child(label)
                     .into_any_element(),
             );
-        } else if let Some((account, balance)) = relay_balance {
+        } else if let Some((_account, balance)) = relay_balance {
             indicator.push(status_dot(theme.ACCENT));
             let label = if full {
-                format!("{} {balance}", short_brand(account))
+                format!("{} {balance}", headline_brand)
             } else {
                 balance
             };
@@ -1170,6 +1561,32 @@ impl Workspace {
                     .child(label)
                     .into_any_element(),
             );
+        } else if !hidden.is_empty()
+            && self
+                .accounts
+                .iter()
+                .any(|account| account.available() || account.status == "expired")
+        {
+            indicator.push(status_dot(theme.TEXT_FAINT));
+            let label = if full {
+                if zh {
+                    format!("已隐藏 {}", hidden.len())
+                } else {
+                    format!("Hidden {}", hidden.len())
+                }
+            } else {
+                zh_text("Hidden", "隐藏").to_string()
+            };
+            indicator.push(
+                div()
+                    .debug_selector(|| "quota-monitor-pill-label".into())
+                    .min_w_0()
+                    .truncate()
+                    .text_size(crate::ui_scale::px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(label)
+                    .into_any_element(),
+            );
         } else if accounts::is_refreshing() {
             indicator.push(status_dot(theme.TEXT_FAINT));
             indicator.push(
@@ -1195,7 +1612,7 @@ impl Workspace {
         }
 
         let open = self.quota_bar.open;
-        let tooltip_accounts: Vec<accounts::Account> = self.accounts.clone();
+        let tooltip_accounts: Vec<accounts::Account> = visible_accounts.clone();
         let mut pill = div()
             .id("quota-monitor-pill")
             .debug_selector(|| "quota-monitor-pill".into())
@@ -1273,14 +1690,15 @@ impl Workspace {
 
         let active_id = self.active_account_id(cx);
         let active_model = self.active_model(cx);
-        let visible: Vec<&accounts::Account> = self
-            .accounts
+        let hidden_entries = crate::config::hidden_quota_entries();
+        let visible_accounts = visible_quota_accounts(&self.accounts, &hidden_entries);
+        let visible: Vec<&accounts::Account> = visible_accounts
             .iter()
             .filter(|account| account.available() || account.status == "expired")
             .collect();
         let connected_count = visible.iter().filter(|account| account.available()).count();
         let filtered: Vec<&accounts::Account> =
-            accounts::ordered(&self.accounts, active_id.as_deref(), &self.recent_accounts)
+            accounts::ordered(&visible_accounts, active_id.as_deref(), &self.recent_accounts)
                 .into_iter()
                 .filter(|account| account.available() || account.status == "expired")
                 .filter(|account| {
@@ -1454,68 +1872,91 @@ impl Workspace {
                 );
             }
             for account in &other_accounts {
-                list = list.child(self.render_other_account_card(account, active_id.as_deref()));
+                list = list.child(self.render_other_account_card(
+                    account,
+                    active_id.as_deref(),
+                    cx,
+                ));
             }
         }
         for account in &expired_accounts {
             list = list.child(self.render_expired_account_card(account, window, cx));
         }
         if filtered.is_empty() {
-            list = list.child(
-                div()
-                    .debug_selector(|| "quota-popover-empty".into())
-                    .px_3()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(crate::ui_scale::px(12.0))
-                            .text_color(theme.TEXT)
-                            .child(zh_text(
+            let all_hidden = !hidden_entries.is_empty()
+                && self
+                    .accounts
+                    .iter()
+                    .any(|account| account.available() || account.status == "expired");
+            let mut empty = div()
+                .debug_selector(|| "quota-popover-empty".into())
+                .px_3()
+                .py_4()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(crate::ui_scale::px(12.0))
+                        .text_color(theme.TEXT)
+                        .child(if all_hidden {
+                            zh_text("All quota entries are hidden", "当前额度条目已全部隐藏")
+                        } else {
+                            zh_text(
                                 "No connected subscription accounts yet",
                                 "暂无已连接的订阅账号",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::ui_scale::px(10.5))
-                            .text_color(theme.TEXT_DIM)
-                            .child(zh_text(
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(crate::ui_scale::px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(if all_hidden {
+                            zh_text(
+                                "Restore any hidden item below.",
+                                "可在下方一键恢复显示。",
+                            )
+                        } else {
+                            zh_text(
                                 "Connect an account to monitor its quota windows here.",
                                 "连接账号后，可在此查看各登录的额度窗口。",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("quota-connect-accounts")
-                            .debug_selector(|| "quota-connect-accounts".into())
-                            .flex_none()
-                            .h(crate::ui_scale::px(26.0))
-                            .px(px(10.0))
-                            .flex()
-                            .items_center()
-                            .rounded_full()
-                            .bg(theme.ACCENT)
-                            .text_size(crate::ui_scale::px(11.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.BG)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme.ACCENT.opacity(0.85)))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_quota_popover(cx);
-                                    this.open_accounts_for_active(window, cx);
-                                }),
                             )
-                            .child(zh_text("Connect accounts →", "连接订阅账号 →")),
-                    )
-                    .into_any_element(),
-            );
+                        }),
+                );
+            if !all_hidden {
+                empty = empty.child(
+                    div()
+                        .id("quota-connect-accounts")
+                        .debug_selector(|| "quota-connect-accounts".into())
+                        .flex_none()
+                        .h(crate::ui_scale::px(26.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(theme.ACCENT)
+                        .text_size(crate::ui_scale::px(11.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.BG)
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.ACCENT.opacity(0.85)))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_quota_popover(cx);
+                                this.open_accounts_for_active(window, cx);
+                            }),
+                        )
+                        .child(zh_text("Connect accounts →", "连接订阅账号 →")),
+                );
+            }
+            list = list.child(empty.into_any_element());
+        }
+        if !hidden_entries.is_empty() {
+            list = list.child(self.render_quota_hidden_section(&hidden_entries, cx));
         }
 
         let body = div()
@@ -1629,6 +2070,136 @@ impl Workspace {
             .with_priority(90)
             .into_any_element(),
         )
+    }
+
+    fn render_quota_hidden_section(
+        &self,
+        hidden_entries: &[String],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = Theme::global();
+        let zh = is_zh();
+        let count = hidden_entries.len();
+        let mut section = div()
+            .debug_selector(|| "quota-hidden-section".into())
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::ui_scale::px(10.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT_FAINT)
+                            .child(if zh {
+                                format!("已隐藏 ({count})")
+                            } else {
+                                format!("Hidden ({count})")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("quota-restore-all")
+                            .debug_selector(|| "quota-restore-all".into())
+                            .flex_none()
+                            .h(crate::ui_scale::px(20.0))
+                            .px(px(7.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.PANEL_BORDER)
+                            .bg(theme.TOOL_BG)
+                            .text_size(crate::ui_scale::px(9.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.TEXT_DIM)
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|_this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = crate::config::restore_all_hidden_quota_entries();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(zh_text("Restore all", "全部恢复")),
+                    ),
+            );
+        for (index, key) in hidden_entries.iter().enumerate() {
+            let label = hidden_quota_entry_label(key, &self.accounts);
+            let restore_key = key.clone();
+            let row_id = format!("quota-restore-{index}");
+            let row_debug = row_id.clone();
+            section = section.child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .h(crate::ui_scale::px(26.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.PANEL_BORDER.opacity(0.65))
+                    .bg(theme.HEADER_BG)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::ui_scale::px(10.5))
+                            .text_color(theme.TEXT_DIM)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .id(row_id)
+                            .debug_selector(move || row_debug.clone())
+                            .flex_none()
+                            .h(crate::ui_scale::px(20.0))
+                            .px(px(7.0))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.PANEL_BORDER)
+                            .bg(theme.TOOL_BG)
+                            .text_size(crate::ui_scale::px(9.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.TEXT_DIM)
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.PANEL_BG).text_color(theme.TEXT))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |_this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = crate::config::unhide_quota_entry(&restore_key);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(zh_text("Restore", "恢复")),
+                    ),
+            );
+        }
+        section.into_any_element()
     }
 
     fn render_quota_filter_bar(
@@ -1784,6 +2355,7 @@ impl Workspace {
         account: &accounts::Account,
         active_id: Option<&str>,
         theme: &Theme,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let active = active_id == Some(account.id.as_str());
         let mut header = div()
@@ -1849,6 +2421,13 @@ impl Workspace {
                 ));
             }
         }
+        let hide_debug = format!("quota-hide-account-{}", account.id);
+        header = header.child(self.quota_hide_button(
+            hide_debug.clone(),
+            hide_debug,
+            quota_account_hide_key(account),
+            cx,
+        ));
         header.into_any_element()
     }
 
@@ -1874,7 +2453,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(self.account_header_row(account, active_id, &theme));
+            .child(self.account_header_row(account, active_id, &theme, cx));
 
         if account.is_relay_quota_only() {
             let relay_is_active_session = active_id == Some(account.id.as_str());
@@ -1883,6 +2462,13 @@ impl Workspace {
                 .flatten()
                 .map(std::ptr::from_ref);
             let mut ordered: Vec<&accounts::UsageReport> = account.usage_reports.iter().collect();
+            let hidden_now = crate::config::hidden_quota_entries();
+            ordered.retain(|report| {
+                !quota_entry_is_hidden(
+                    &hidden_now,
+                    &quota_relay_report_hide_key(account, report),
+                )
+            });
             ordered.sort_by_key(|report| {
                 let is_matched = matched_ptr == Some(std::ptr::from_ref(*report));
                 let is_active = report.is_active();
@@ -1962,6 +2548,12 @@ impl Workspace {
                         theme.TEXT_DIM,
                     ));
                 }
+                sub_header = sub_header.child(self.quota_hide_button(
+                    format!("quota-hide-upstream-{index}"),
+                    format!("quota-hide-upstream-{}-{index}", account.id),
+                    quota_relay_report_hide_key(account, report),
+                    cx,
+                ));
                 sub = sub.child(sub_header);
 
                 let mut rendered_body = false;
@@ -2096,6 +2688,7 @@ impl Workspace {
         &self,
         account: &accounts::Account,
         active_id: Option<&str>,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = Theme::global();
         let debug_id = account.id.clone();
@@ -2112,7 +2705,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(self.account_header_row(account, active_id, &theme))
+            .child(self.account_header_row(account, active_id, &theme, cx))
             .child(
                 div()
                     .flex()
@@ -2189,6 +2782,12 @@ impl Workspace {
                         zh_text("Session expired", "登录已过期").into(),
                         theme.WARN.opacity(0.18),
                         theme.WARN,
+                    ))
+                    .child(self.quota_hide_button(
+                        format!("quota-hide-account-{}", account.id),
+                        format!("quota-hide-account-{}", account.id),
+                        quota_account_hide_key(account),
+                        cx,
                     )),
             )
             .child(

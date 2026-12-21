@@ -1,9 +1,32 @@
 //! Tests for the workspace quota pill and popover (`workspace_quota_bar.rs`).
 use super::quota_bar::{
-    freshness_label_at, headline_account, localized_window_name_with, quota_pill_width_tier,
-    short_brand,
+    format_pill_numeric_label, freshness_label_at, headline_account, hidden_quota_entry_label,
+    localized_window_name_with, pill_brand_and_limit, quota_account_hide_key,
+    quota_pill_width_tier, quota_relay_report_hide_key, relay_brand_for_report, short_brand,
+    short_window_tag, visible_quota_accounts,
 };
 use super::*;
+
+static HIDDEN_QUOTA_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct HiddenQuotaTestGuard(std::sync::MutexGuard<'static, ()>);
+
+impl HiddenQuotaTestGuard {
+    fn acquire() -> Self {
+        let guard = HIDDEN_QUOTA_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = crate::config::restore_all_hidden_quota_entries();
+        Self(guard)
+    }
+}
+
+impl Drop for HiddenQuotaTestGuard {
+    fn drop(&mut self) {
+        let _ = crate::config::restore_all_hidden_quota_entries();
+        let _ = &self.0;
+    }
+}
 
 fn limit(name: &str, usage_percent: f32, reset_in: Option<&str>) -> accounts::UsageLimit {
     accounts::UsageLimit {
@@ -119,7 +142,9 @@ fn pill_width_tiers_reserve_full_compact_and_hidden_slots() {
     assert_eq!(quota_pill_width_tier(160.0), 66.0);
     assert_eq!(quota_pill_width_tier(259.0), 66.0);
     assert_eq!(quota_pill_width_tier(260.0), 106.0);
-    assert_eq!(quota_pill_width_tier(1200.0), 106.0);
+    assert_eq!(quota_pill_width_tier(459.0), 106.0);
+    assert_eq!(quota_pill_width_tier(460.0), 184.0);
+    assert_eq!(quota_pill_width_tier(1200.0), 184.0);
 }
 
 #[test]
@@ -211,6 +236,20 @@ fn window_names_localize_for_chinese_and_preserve_english() {
         localized_window_name_with("Claude & GPT · 7 days", true),
         "Claude & GPT · 7 天"
     );
+    assert_eq!(
+        localized_window_name_with("Gemini · 5h", true),
+        "Gemini · 5 小时"
+    );
+    assert_eq!(
+        localized_window_name_with("Gemini · Weekly", true),
+        "Gemini · 每周"
+    );
+    assert_eq!(
+        localized_window_name_with("Claude & GPT · Weekly", true),
+        "Claude & GPT · 每周"
+    );
+    assert_eq!(localized_window_name_with("5h", true), "5 小时窗口");
+    assert_eq!(localized_window_name_with("7d", true), "7 天窗口");
     assert_eq!(localized_window_name_with("Mystery", true), "Mystery");
     assert_eq!(localized_window_name_with("5 hour", false), "5 hour");
     assert_eq!(localized_window_name_with("Weekly", false), "Weekly");
@@ -262,6 +301,10 @@ fn quota_pill_width_method_hides_when_empty_in_tests(cx: &mut gpui::TestAppConte
     vcx.update(|_, cx| workspace.update(cx, |w, _| w.set_test_accounts(seed_accounts())));
     assert_eq!(
         workspace.read_with(vcx, |w, cx| w.quota_pill_width(1200.0, cx)),
+        184.0
+    );
+    assert_eq!(
+        workspace.read_with(vcx, |w, cx| w.quota_pill_width(300.0, cx)),
         106.0
     );
     assert_eq!(
@@ -276,6 +319,7 @@ fn quota_pill_width_method_hides_when_empty_in_tests(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn quota_pill_sits_between_tabs_and_new_session_with_hover_tooltip(cx: &mut gpui::TestAppContext) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
     let (_workspace, vcx) = seeded_window(cx);
     let handle = vcx.update(|window, _| window.window_handle());
     vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
@@ -303,6 +347,7 @@ fn quota_pill_sits_between_tabs_and_new_session_with_hover_tooltip(cx: &mut gpui
 
 #[gpui::test]
 fn quota_popover_opens_filters_refreshes_and_closes(cx: &mut gpui::TestAppContext) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
     let (workspace, vcx) = seeded_window(cx);
     let handle = vcx.update(|window, _| window.window_handle());
     vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
@@ -382,6 +427,7 @@ fn quota_popover_opens_filters_refreshes_and_closes(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn quota_pill_hides_at_narrow_window_width(cx: &mut gpui::TestAppContext) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
     let (_workspace, vcx) = seeded_window(cx);
     let handle = vcx.update(|window, _| window.window_handle());
     vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
@@ -399,6 +445,7 @@ fn quota_pill_hides_at_narrow_window_width(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn single_panel_quota_pill_shows_wide_and_hides_narrow(cx: &mut gpui::TestAppContext) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
     let (_workspace, vcx) = cx.add_window_view(|_, cx| {
         let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
         workspace.single_panel = true;
@@ -420,6 +467,7 @@ fn single_panel_quota_pill_shows_wide_and_hides_narrow(cx: &mut gpui::TestAppCon
 fn magpie_relay_surfaces_in_quota_popover_and_stays_isolated_from_accounts(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
     let mut accounts = accounts::parse(
         r#"{"providers":[
             {"id":"openai","display_name":"OpenAI","status":"available","auth_kind":"OAuth"},
@@ -521,4 +569,314 @@ fn magpie_relay_surfaces_in_quota_popover_and_stays_isolated_from_accounts(
     assert!(vcx.debug_bounds("account-openai").is_some());
     assert!(vcx.debug_bounds("account-antigravity").is_some());
     assert!(vcx.debug_bounds("account-magpie").is_none());
+}
+
+fn magpie_test_accounts() -> Vec<accounts::Account> {
+    vec![
+        account(
+            "openai",
+            "OpenAI",
+            "available",
+            vec![limit("Monthly window", 7.0, None)],
+            Vec::new(),
+        ),
+        account(
+            "magpie",
+            "Magpie",
+            "available",
+            Vec::new(),
+            vec![
+                report(
+                    "ChatGPT [Magpie]",
+                    vec![limit("Monthly", 50.0, None)],
+                    vec![
+                        ("Magpie relay", "magpie"),
+                        ("Magpie provider", "chatgpt"),
+                    ],
+                ),
+                report(
+                    "Antigravity [Magpie]",
+                    vec![limit("Gemini · Weekly", 47.8, None)],
+                    vec![
+                        ("Magpie relay", "magpie"),
+                        ("Magpie provider", "agy-cli"),
+                    ],
+                ),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn pill_numeric_labels_cover_width_tiers_languages_and_brands() {
+    // Wide tier: brand + window + used meaning, in both languages.
+    assert_eq!(
+        format_pill_numeric_label("Antigravity", "Gemini · Weekly", 50.0, 176.0, true),
+        "Antigravity 周 已用50%"
+    );
+    assert_eq!(
+        format_pill_numeric_label("Antigravity", "Gemini · Weekly", 50.0, 176.0, false),
+        "Antigravity Wk 50% used"
+    );
+    assert_eq!(
+        format_pill_numeric_label("Claude", "5 hour", 82.0, 176.0, true),
+        "Claude 5h 已用82%"
+    );
+    assert_eq!(
+        format_pill_numeric_label("Claude", "5 hour", 82.0, 176.0, false),
+        "Claude 5h 82% used"
+    );
+    assert_eq!(
+        format_pill_numeric_label("OpenAI", "Monthly window", 7.0, 176.0, true),
+        "OpenAI 月 已用7%"
+    );
+    assert_eq!(
+        format_pill_numeric_label("OpenAI", "Usage", 7.0, 176.0, false),
+        "OpenAI 7% used"
+    );
+    // Standard tier: Antigravity compacts to AGY, no window tag.
+    assert_eq!(
+        format_pill_numeric_label("Antigravity", "Gemini · Weekly", 50.0, 98.0, true),
+        "AGY 用50%"
+    );
+    assert_eq!(
+        format_pill_numeric_label("Antigravity", "Gemini · Weekly", 50.0, 98.0, false),
+        "AGY 50%"
+    );
+    assert_eq!(
+        format_pill_numeric_label("Claude", "5 hour", 82.0, 98.0, true),
+        "Claude 用82%"
+    );
+    // Narrow tier: bare percent only.
+    assert_eq!(
+        format_pill_numeric_label("Antigravity", "Gemini · Weekly", 50.0, 58.0, true),
+        "50%"
+    );
+    assert_eq!(
+        format_pill_numeric_label("OpenAI", "Monthly", 50.0, 58.0, false),
+        "50%"
+    );
+    assert_eq!(short_window_tag("Weekly", true), "周");
+    assert_eq!(short_window_tag("Weekly", false), "Wk");
+    assert_eq!(short_window_tag("5h", true), "5h");
+    assert_eq!(short_window_tag("Session", true), "会话");
+    assert_eq!(short_window_tag("Mystery", true), "");
+}
+
+#[test]
+fn relay_pill_brand_resolves_upstream_and_skips_hidden_reports() {
+    let accounts = magpie_test_accounts();
+    let relay = &accounts[1];
+    assert_eq!(quota_account_hide_key(&accounts[0]), "account:openai");
+    assert_eq!(
+        quota_relay_report_hide_key(&relay, &relay.usage_reports[0]),
+        "relay:magpie:chatgpt"
+    );
+    assert_eq!(
+        quota_relay_report_hide_key(&relay, &relay.usage_reports[1]),
+        "relay:magpie:agy-cli"
+    );
+    assert_eq!(relay_brand_for_report(&relay.usage_reports[0]), "OpenAI");
+    assert_eq!(
+        relay_brand_for_report(&relay.usage_reports[1]),
+        "Antigravity"
+    );
+
+    // Highest visible percent wins: ChatGPT at 50% over Antigravity at 47.8%.
+    let (brand, limit_info) = pill_brand_and_limit(relay, None, &[]);
+    assert_eq!(brand, "OpenAI");
+    assert_eq!(limit_info, Some(("Monthly".to_string(), 50.0)));
+
+    // Hiding the ChatGPT upstream falls through to Antigravity.
+    let (brand, limit_info) = pill_brand_and_limit(relay, None, &["relay:magpie:chatgpt".into()]);
+    assert_eq!(brand, "Antigravity");
+    assert_eq!(limit_info, Some(("Gemini · Weekly".to_string(), 47.8)));
+    assert_eq!(
+        format_pill_numeric_label(&brand, &limit_info.as_ref().unwrap().0, 47.8, 176.0, true),
+        "Antigravity 周 已用48%"
+    );
+
+    // Direct accounts keep their own brand and busiest limit.
+    let seed = seed_accounts();
+    let (brand, limit_info) = pill_brand_and_limit(&seed[1], None, &[]);
+    assert_eq!(brand, "Claude");
+    assert_eq!(limit_info, Some(("5 hour".to_string(), 82.0)));
+}
+
+#[test]
+fn hidden_entries_filter_visible_accounts_and_label_for_restore() {
+    let seed = seed_accounts();
+    let visible = visible_quota_accounts(&seed, &["account:openai".into()]);
+    assert!(!visible.iter().any(|account| account.id == "openai"));
+    // The pill headline no longer speaks for the hidden active account.
+    assert_eq!(headline_account(&visible, Some("openai")).unwrap().id, "claude");
+    assert_eq!(
+        hidden_quota_entry_label("account:openai", &seed),
+        "OpenAI"
+    );
+
+    let magpie_accounts = magpie_test_accounts();
+    let visible = visible_quota_accounts(&magpie_accounts, &["relay:magpie:chatgpt".into()]);
+    let relay = visible.iter().find(|account| account.id == "magpie").unwrap();
+    assert_eq!(relay.usage_reports.len(), 1);
+    assert_eq!(
+        relay_brand_for_report(&relay.usage_reports[0]),
+        "Antigravity"
+    );
+    assert_eq!(
+        hidden_quota_entry_label("relay:magpie:chatgpt", &magpie_accounts),
+        "Magpie · ChatGPT"
+    );
+
+    // Hiding every upstream removes the relay account from the visible list.
+    let visible = visible_quota_accounts(
+        &magpie_accounts,
+        &[
+            "relay:magpie:chatgpt".into(),
+            "relay:magpie:agy-cli".into(),
+        ],
+    );
+    assert!(!visible.iter().any(|account| account.id == "magpie"));
+    assert!(!hidden_quota_entry_label("account:missing-provider", &seed)
+        .trim()
+        .is_empty());
+    assert_eq!(
+        hidden_quota_entry_label("relay:magpie:unknownslug", &seed),
+        "Magpie · unknownslug"
+    );
+
+    // Distinct Magpie accounts sharing one provider slug must not share a hide key.
+    let multi_agy = account(
+        "magpie",
+        "Magpie",
+        "available",
+        Vec::new(),
+        vec![
+            report(
+                "Antigravity (q***4@gmail.com) [Magpie] ✦",
+                vec![limit("Gemini · 7 days", 47.8, None)],
+                vec![
+                    ("Magpie relay", "magpie"),
+                    ("Magpie provider", "agy-cli"),
+                ],
+            ),
+            report(
+                "Antigravity (o***n@gmail.com) [Magpie]",
+                vec![limit("Gemini · 7 days", 99.5, None)],
+                vec![
+                    ("Magpie relay", "magpie"),
+                    ("Magpie provider", "agy-cli"),
+                ],
+            ),
+        ],
+    );
+    let key_primary = quota_relay_report_hide_key(&multi_agy, &multi_agy.usage_reports[0]);
+    let key_secondary = quota_relay_report_hide_key(&multi_agy, &multi_agy.usage_reports[1]);
+    assert_eq!(key_primary, "relay:magpie:agy-cli:q***4@gmail.com");
+    assert_eq!(key_secondary, "relay:magpie:agy-cli:o***n@gmail.com");
+    let visible = visible_quota_accounts(std::slice::from_ref(&multi_agy), &[key_secondary.clone()]);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].usage_reports.len(), 1);
+    assert_eq!(
+        visible[0].usage_reports[0].display_title(),
+        "Antigravity (q***4@gmail.com)"
+    );
+    assert_eq!(
+        hidden_quota_entry_label(&key_secondary, std::slice::from_ref(&multi_agy)),
+        "Magpie · Antigravity (o***n@gmail.com)"
+    );
+}
+
+#[gpui::test]
+fn hidden_account_leaves_popover_and_restores_from_hidden_section(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
+    let (workspace, vcx) = seeded_window(cx);
+    let handle = vcx.update(|window, _| window.window_handle());
+    vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
+    vcx.run_until_parked();
+
+    let pill = vcx.debug_bounds("quota-monitor-pill").unwrap();
+    vcx.simulate_click(pill.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("quota-hide-account-openai").is_some());
+
+    // Select OpenAI, then hide it: the selection must clear immediately.
+    let chip = vcx.debug_bounds("quota-filter-openai").unwrap();
+    vcx.simulate_click(chip.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(vcx, |w, _| w.quota_bar.selected_provider.clone()),
+        Some("openai".to_string())
+    );
+    let hide = vcx.debug_bounds("quota-hide-account-openai").unwrap();
+    vcx.simulate_click(hide.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(vcx, |w, _| w.quota_bar.selected_provider.clone()),
+        None
+    );
+    assert!(vcx.debug_bounds("quota-account-openai").is_none());
+    assert!(vcx.debug_bounds("quota-account-claude").is_some());
+    assert!(vcx.debug_bounds("quota-hidden-section").is_some());
+    assert!(vcx.debug_bounds("quota-restore-all").is_some());
+    assert!(vcx.debug_bounds("quota-restore-0").is_some());
+
+    // The hidden section sits at the bottom of the scrollable popover body;
+    // scroll to the bottom so the restore button is inside the clipped viewport.
+    workspace.update(vcx, |w, cx| {
+        let max = f32::from(w.quota_bar.scroll.max_offset().y).max(0.0);
+        w.quota_bar.scroll.set_offset(gpui::point(px(0.0), px(-max)));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+
+    let restore = vcx.debug_bounds("quota-restore-0").unwrap();
+    vcx.simulate_click(restore.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("quota-account-openai").is_some());
+    assert!(vcx.debug_bounds("quota-restore-all").is_none());
+    crate::config::restore_all_hidden_quota_entries().unwrap();
+}
+
+#[gpui::test]
+fn hidden_magpie_upstream_leaves_popover_and_restores_from_hidden_section(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _hidden_guard = HiddenQuotaTestGuard::acquire();
+    let (_workspace, vcx) = cx.add_window_view(|_, cx| {
+        let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
+        workspace.set_test_accounts(magpie_test_accounts());
+        workspace.push_test_panel("MagpieSession", cx);
+        workspace
+    });
+    let handle = vcx.update(|window, _| window.window_handle());
+    vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
+    vcx.run_until_parked();
+
+    let pill = vcx.debug_bounds("quota-monitor-pill").unwrap();
+    vcx.simulate_click(pill.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("quota-account-magpie").is_some());
+    assert!(vcx.debug_bounds("quota-magpie-upstream-0").is_some());
+    assert!(vcx.debug_bounds("quota-magpie-upstream-1").is_some());
+    assert!(vcx.debug_bounds("quota-hide-upstream-0").is_some());
+
+    let hide = vcx.debug_bounds("quota-hide-upstream-0").unwrap();
+    vcx.simulate_click(hide.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    // One upstream remains under the relay card; the other is in the restore list.
+    assert!(vcx.debug_bounds("quota-account-magpie").is_some());
+    assert!(vcx.debug_bounds("quota-magpie-upstream-0").is_some());
+    assert!(vcx.debug_bounds("quota-magpie-upstream-1").is_none());
+    assert!(vcx.debug_bounds("quota-restore-all").is_some());
+    assert!(vcx.debug_bounds("quota-restore-0").is_some());
+
+    let restore = vcx.debug_bounds("quota-restore-0").unwrap();
+    vcx.simulate_click(restore.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("quota-magpie-upstream-1").is_some());
+    assert!(vcx.debug_bounds("quota-restore-all").is_none());
+    crate::config::restore_all_hidden_quota_entries().unwrap();
 }

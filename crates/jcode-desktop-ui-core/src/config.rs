@@ -104,6 +104,8 @@ pub struct WorkspaceConfig {
     pub hidden_projects: Vec<String>,
     /// Session ids hidden from the sidebar.
     pub hidden_sessions: Vec<String>,
+    /// Quota pill/popover entries hidden by the user (account or relay upstream keys).
+    pub hidden_quota_entries: Vec<String>,
     /// Close the main window to the system tray instead of exiting.
     pub close_to_tray: bool,
 }
@@ -164,6 +166,7 @@ impl Default for WorkspaceConfig {
             project_aliases: BTreeMap::new(),
             hidden_projects: Vec::new(),
             hidden_sessions: Vec::new(),
+            hidden_quota_entries: Vec::new(),
             close_to_tray: cfg!(target_os = "windows"),
         }
     }
@@ -205,6 +208,8 @@ impl DesktopConfig {
             normalized_hidden_projects(&self.workspace.hidden_projects);
         self.workspace.hidden_sessions =
             normalized_hidden_projects(&self.workspace.hidden_sessions);
+        self.workspace.hidden_quota_entries =
+            normalized_hidden_projects(&self.workspace.hidden_quota_entries);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.clamp(100, 1_000_000);
         self.wallpaper = self.wallpaper.normalize();
         self
@@ -427,6 +432,7 @@ struct WorkspacePrefs {
     project_aliases: BTreeMap<String, String>,
     hidden_projects: Vec<String>,
     hidden_sessions: Vec<String>,
+    hidden_quota_entries: Vec<String>,
     close_to_tray: bool,
 }
 
@@ -438,6 +444,7 @@ fn workspace_prefs() -> &'static std::sync::RwLock<WorkspacePrefs> {
             project_aliases: workspace.project_aliases.clone(),
             hidden_projects: workspace.hidden_projects.clone(),
             hidden_sessions: workspace.hidden_sessions.clone(),
+            hidden_quota_entries: workspace.hidden_quota_entries.clone(),
             close_to_tray: workspace.close_to_tray,
         })
     })
@@ -660,6 +667,94 @@ pub fn restore_all_hidden_sessions() -> Result<(), String> {
         .map_err(|error| format!("Could not encode Desktop hidden sessions: {error}"))?;
     persist_workspace_value("hidden_sessions", &value)?;
     prefs.hidden_sessions.clear();
+    Ok(())
+}
+
+pub fn hidden_quota_entries() -> Vec<String> {
+    snapshot_workspace_prefs().hidden_quota_entries
+}
+
+pub fn is_quota_entry_hidden(key: &str) -> bool {
+    let key = key.trim();
+    if key.is_empty() {
+        return false;
+    }
+    let lock = workspace_prefs();
+    let prefs = lock
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    prefs
+        .hidden_quota_entries
+        .iter()
+        .any(|hidden| hidden == key)
+}
+
+pub fn hide_quota_entry(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Quota entry key cannot be empty.".to_string());
+    }
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs
+        .hidden_quota_entries
+        .iter()
+        .any(|hidden| hidden == key)
+    {
+        return Ok(());
+    }
+    let mut next = prefs.hidden_quota_entries.clone();
+    next.push(key.to_owned());
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop hidden quota entries: {error}"))?;
+    persist_workspace_value("hidden_quota_entries", &value)?;
+    prefs.hidden_quota_entries = next;
+    Ok(())
+}
+
+pub fn unhide_quota_entry(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(());
+    }
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !prefs
+        .hidden_quota_entries
+        .iter()
+        .any(|hidden| hidden == key)
+    {
+        return Ok(());
+    }
+    let next: Vec<String> = prefs
+        .hidden_quota_entries
+        .iter()
+        .filter(|hidden| hidden.as_str() != key)
+        .cloned()
+        .collect();
+    let value = toml_inline(&next)
+        .map_err(|error| format!("Could not encode Desktop hidden quota entries: {error}"))?;
+    persist_workspace_value("hidden_quota_entries", &value)?;
+    prefs.hidden_quota_entries = next;
+    Ok(())
+}
+
+pub fn restore_all_hidden_quota_entries() -> Result<(), String> {
+    let lock = workspace_prefs();
+    let mut prefs = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if prefs.hidden_quota_entries.is_empty() {
+        return Ok(());
+    }
+    let value = toml_inline(&Vec::<String>::new())
+        .map_err(|error| format!("Could not encode Desktop hidden quota entries: {error}"))?;
+    persist_workspace_value("hidden_quota_entries", &value)?;
+    prefs.hidden_quota_entries.clear();
     Ok(())
 }
 
@@ -2023,6 +2118,7 @@ mod workspace_preference_tests {
         let defaults = WorkspaceConfig::default();
         assert!(defaults.project_aliases.is_empty());
         assert!(defaults.hidden_projects.is_empty());
+        assert!(defaults.hidden_quota_entries.is_empty());
         assert_eq!(defaults.close_to_tray, cfg!(target_os = "windows"));
         assert_eq!(
             DesktopConfig::default().wallpaper,
@@ -2040,6 +2136,7 @@ mod workspace_preference_tests {
                 .normalize();
             assert!(config.workspace.project_aliases.is_empty());
             assert!(config.workspace.hidden_projects.is_empty());
+            assert!(config.workspace.hidden_quota_entries.is_empty());
             assert_eq!(config.workspace.close_to_tray, cfg!(target_os = "windows"));
             assert_eq!(
                 config.wallpaper,
@@ -2052,6 +2149,7 @@ mod workspace_preference_tests {
             [workspace]
             project_aliases = { ' D:\repo\one ' = ' One ', ' ' = 'ignored', 'empty' = '  ' }
             hidden_projects = [" a ", "b", "a", "", "  "]
+            hidden_quota_entries = [" account:openai ", "relay:magpie:chatgpt", "account:openai", "", "  "]
             close_to_tray = false
             "#,
             true,
@@ -2068,6 +2166,10 @@ mod workspace_preference_tests {
             Some("One")
         );
         assert_eq!(config.workspace.hidden_projects, ["a", "b"]);
+        assert_eq!(
+            config.workspace.hidden_quota_entries,
+            ["account:openai", "relay:magpie:chatgpt"]
+        );
         assert!(!config.workspace.close_to_tray);
     }
 
@@ -2094,6 +2196,17 @@ mod workspace_preference_tests {
                 &toml_inline(&hidden).unwrap(),
             )
             .unwrap();
+            persist_workspace_value_at(
+                &path,
+                standalone,
+                "hidden_quota_entries",
+                &toml_inline(&[
+                    " account:openai ".to_string(),
+                    "relay:magpie:chatgpt".to_string(),
+                ])
+                .unwrap(),
+            )
+            .unwrap();
             persist_workspace_value_at(&path, standalone, "close_to_tray", "false").unwrap();
 
             let text = fs::read_to_string(&path).unwrap();
@@ -2102,6 +2215,11 @@ mod workspace_preference_tests {
             let config = parse(&text, standalone).unwrap().normalize();
             assert_eq!(config.workspace.project_aliases, aliases);
             assert_eq!(config.workspace.hidden_projects, hidden);
+            assert_eq!(
+                config.workspace.hidden_quota_entries,
+                ["account:openai", "relay:magpie:chatgpt"]
+            );
+            assert_eq!(text.matches("hidden_quota_entries =").count(), 1);
             assert!(!config.workspace.close_to_tray);
 
             let updated = BTreeMap::from([(r"D:\repo\two".to_string(), "Two".to_string())]);
@@ -2117,6 +2235,10 @@ mod workspace_preference_tests {
             let config = parse(&text, standalone).unwrap().normalize();
             assert_eq!(config.workspace.project_aliases, updated);
             assert_eq!(config.workspace.hidden_projects, hidden);
+            assert_eq!(
+                config.workspace.hidden_quota_entries,
+                ["account:openai", "relay:magpie:chatgpt"]
+            );
         }
     }
 
@@ -2296,6 +2418,20 @@ mod workspace_preference_tests {
         restore_all_hidden_projects().unwrap();
         assert!(hidden_projects().is_empty());
         assert!(hide_project("").is_err());
+
+        restore_all_hidden_quota_entries().unwrap();
+        assert!(!is_quota_entry_hidden(" account:openai "));
+        hide_quota_entry(" account:openai ").unwrap();
+        hide_quota_entry("account:openai").unwrap();
+        assert!(is_quota_entry_hidden("account:openai"));
+        assert_eq!(hidden_quota_entries(), ["account:openai"]);
+        assert!(hide_quota_entry("  ").is_err());
+        unhide_quota_entry("account:openai").unwrap();
+        assert!(!is_quota_entry_hidden("account:openai"));
+        hide_quota_entry("account:openai").unwrap();
+        hide_quota_entry("relay:magpie:chatgpt").unwrap();
+        restore_all_hidden_quota_entries().unwrap();
+        assert!(hidden_quota_entries().is_empty());
 
         set_close_to_tray(true).unwrap();
         assert!(close_to_tray_enabled());
