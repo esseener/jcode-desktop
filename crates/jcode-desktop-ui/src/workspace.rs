@@ -179,7 +179,7 @@ mod default_directory_tests;
 // panel layer does not depend on this one.
 pub(crate) use crate::ui_actions::{
     ClosePanel, OpenAccounts, OpenAppletShowcase, OpenChangelog, OpenResume, PublishDesktop,
-    SwitchDirectory, ToggleOnboardingSimulator,
+    SwitchDirectory, ToggleOnboardingSimulator, ResetZoom, ZoomIn, ZoomOut,
 };
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -5007,6 +5007,31 @@ impl Workspace {
         cx.notify();
     }
 
+    fn apply_text_scale_value(&mut self, scale: f32, cx: &mut Context<Self>) {
+        let next = crate::config::set_text_scale_memory(scale);
+        crate::ui_scale::notify_zoom_hud();
+        crate::ui_scale::persist_text_scale_async(next, cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn apply_text_scale_step(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let next = crate::config::step_text_scale(steps);
+        self.apply_text_scale_value(next, cx);
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply_text_scale_step(1, cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply_text_scale_step(-1, cx);
+    }
+
+    fn reset_zoom(&mut self, _: &ResetZoom, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply_text_scale_value(crate::config::DEFAULT_TEXT_SCALE, cx);
+    }
+
     fn cycle_theme(&mut self, _: &CycleTheme, _: &mut Window, cx: &mut Context<Self>) {
         self.select_theme(Theme::active_preset().next(), cx);
     }
@@ -5178,6 +5203,9 @@ impl Workspace {
                 // down requires the keyboard shortcut, even on an empty row.
                 .on_scroll_wheel(cx.listener(
                     move |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                        if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                            return;
+                        }
                         if this.active_row != row || !event.delta.precise() {
                             return;
                         }
@@ -5229,7 +5257,7 @@ impl Workspace {
                             "Press Super+Enter to start a new session here",
                         )),
                 )
-                .child(div().text_size(px(12.0)).child(workspace_status_text(&self.status)))
+                .child(div().text_size(crate::ui_scale::px(12.0)).child(workspace_status_text(&self.status)))
                 .into_any_element()
         }
     }
@@ -5705,6 +5733,7 @@ impl Workspace {
                         window.on_mouse_event(
                             move |event: &gpui::ScrollWheelEvent, phase, window, cx| {
                                 if phase != gpui::DispatchPhase::Capture
+                                    || crate::ui_scale::is_zoom_modifier(event.modifiers)
                                     || !hitbox.should_handle_scroll(window)
                                 {
                                     return;
@@ -5797,6 +5826,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+            return false;
+        }
         let delta = event.delta.pixel_delta(window.line_height());
         let mut dx = f32::from(delta.x);
         let mut dy = f32::from(delta.y);
@@ -6052,14 +6084,14 @@ impl Workspace {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(12.0))
+                                    .text_size(crate::ui_scale::px(12.0))
                                     .text_color(Theme::global().TEXT)
                                     .overflow_hidden()
                                     .child(title),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::ui_scale::px(10.0))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .child(status),
                             ),
@@ -6068,7 +6100,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .p_3()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .overflow_hidden()
                             .line_height(relative(1.4))
@@ -6121,13 +6153,17 @@ impl Workspace {
             .size_full()
             .relative()
             .overflow_hidden()
-            .on_scroll_wheel(cx.listener(Self::pan_session_map))
+            .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
+                if !crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                    this.pan_session_map(event, window, cx);
+                }
+            }))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::start_map_drag))
             .on_mouse_move(cx.listener(Self::drag_session_map))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::end_map_drag))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::end_map_drag))
             .child(grid)
-            .child(div().absolute().bottom_2().left_4().text_size(px(11.0))
+            .child(div().absolute().bottom_2().left_4().text_size(crate::ui_scale::px(11.0))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(crate::tr("Session map · two-finger scroll to pan · pinch open or select a session to return")))
             .into_any_element()
@@ -6188,7 +6224,7 @@ impl Workspace {
                     .items_center()
                     .gap_1p5()
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .hover(|el| el.bg(Theme::global().HEADER_BG))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
@@ -6317,7 +6353,7 @@ impl Workspace {
             .get(self.active)
             .is_some_and(|slot| slot.panel.read(cx).session_id.starts_with("ssh://"))
         {
-            return div().debug_selector(|| "remote-file-browser-notice".into()).p_3().text_size(px(11.0)).text_color(Theme::global().TEXT_DIM)
+            return div().debug_selector(|| "remote-file-browser-notice".into()).p_3().text_size(crate::ui_scale::px(11.0)).text_color(Theme::global().TEXT_DIM)
                 .child(crate::tr("This panel runs on a remote machine. Ask Jcode to inspect its files in chat. The local file browser is available on local panels."))
                 .into_any_element();
         }
@@ -6334,7 +6370,7 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .font_family(Theme::global().FONT_MONO)
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -6367,6 +6403,9 @@ impl Workspace {
             // and consume it so the list underneath cannot scroll twice.
             .on_scroll_wheel(cx.listener(
                 move |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                    if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                        return;
+                    }
                     let dy = event.delta.pixel_delta(window.line_height()).y;
                     if sessions {
                         this.sidebar_sessions_list.scroll_by(-dy);
@@ -6894,7 +6933,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .child(if jcode_desktop_i18n::is_zh() {
                         format!("已选择 {} 个", self.sidebar_selection.ids.len())
                     } else {
@@ -6971,7 +7010,7 @@ impl Workspace {
                                         .ml(px(if checkout_rows[row.project] { 30.0 } else { 20.0 }))
                                         .mt(px(2.0))
                                         .mb(px(2.0))
-                                        .text_size(px(9.0))
+                                        .text_size(crate::ui_scale::px(9.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(Theme::global().TEXT_FAINT)
                                         .child(section),
@@ -7114,8 +7153,10 @@ impl Workspace {
                                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(move |this, event, window, cx| {
                                         this.finish_sidebar_gesture(&release_out_id, false, event, window, cx);
                                     }))
-                                    .on_scroll_wheel(cx.listener(|this, _, _, _| {
-                                        this.sidebar_gesture = None;
+                                    .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, _| {
+                                        if !crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                            this.sidebar_gesture = None;
+                                        }
                                     }))
                                     .child(
                                         div()
@@ -7127,7 +7168,7 @@ impl Workspace {
                                                 div()
                                                     .w(px(16.0))
                                                     .flex_none()
-                                                    .text_size(px(12.0))
+                                                    .text_size(crate::ui_scale::px(12.0))
                                                     .child(icon),
                                             )
                                             .child({
@@ -7142,7 +7183,7 @@ impl Workspace {
                                                         )
                                                         .into()
                                                     })
-                                                    .text_size(px(12.0))
+                                                    .text_size(crate::ui_scale::px(12.0))
                                                     .line_height(relative(1.5))
                                                     // Past sessions stay listed but read dimmer than live ones.
                                                     .when(!live, |el| el.text_color(Theme::global().TEXT_DIM));
@@ -7167,7 +7208,7 @@ impl Workspace {
                                                     .gap(px(3.0))
                                                     .rounded_full()
                                                     .bg(if agent_working > 0 { Theme::global().ACCENT_DIM } else { Theme::global().TOOL_BG })
-                                                    .text_size(px(9.0))
+                                                    .text_size(crate::ui_scale::px(9.0))
                                                     .text_color(Theme::global().TEXT_DIM)
                                                     .tooltip(move |_, cx| cx.new(|_| remotes::HeaderTooltip(if jcode_desktop_i18n::is_zh() {
                                                         if agent_working > 0 {
@@ -7247,7 +7288,7 @@ impl Workspace {
                                                                 cx.new(|_| remotes::HeaderTooltip(crate::tr("Rename session").into()))
                                                                     .into()
                                                             })
-                                                            .child(div().text_size(px(11.0)).child("✎"))
+                                                            .child(div().text_size(crate::ui_scale::px(11.0)).child("✎"))
                                                             .on_mouse_down(
                                                                 gpui::MouseButton::Left,
                                                                 cx.listener(move |this, _, window, cx| {
@@ -7330,7 +7371,7 @@ impl Workspace {
                                                 .items_center()
                                                 .gap_2()
                                                 .min_w_0()
-                                                .text_size(px(9.0))
+                                                .text_size(crate::ui_scale::px(9.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .child(
                                                     div()
@@ -7368,7 +7409,7 @@ impl Workspace {
             list = list.child(
                 div()
                     .p_4()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .child(if self.connected {
                         crate::tr("no previous sessions")
@@ -7451,6 +7492,9 @@ impl Workspace {
                                         .track_scroll(&self.sidebar_navigation_scroll)
                                         .on_scroll_wheel(cx.listener(
                                             |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                                                if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                                    return;
+                                                }
                                                 let delta =
                                                     event.delta.pixel_delta(window.line_height());
                                                 let dx = if delta.x != px(0.0) {
@@ -7488,7 +7532,7 @@ impl Workspace {
                                                     },
                                                 )
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(
                                                     if self.sidebar_view == SidebarView::Sessions {
                                                         Theme::global().TEXT
@@ -7529,7 +7573,7 @@ impl Workspace {
                                                     },
                                                 )
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(
                                                     if self.sidebar_view == SidebarView::Files {
                                                         Theme::global().TEXT
@@ -7569,7 +7613,7 @@ impl Workspace {
                                                     },
                                                 )
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(
                                                     if self.sidebar_view == SidebarView::Accounts {
                                                         Theme::global().TEXT
@@ -7611,7 +7655,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .hover(|el| {
                                                     el.bg(Theme::global().HEADER_BG)
@@ -7643,7 +7687,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .hover(|el| {
                                                     el.bg(Theme::global().HEADER_BG)
@@ -7675,7 +7719,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .hover(|el| {
                                                     el.bg(Theme::global().HEADER_BG)
@@ -7703,7 +7747,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .hover(|el| {
                                                     el.bg(Theme::global().HEADER_BG)
@@ -7731,7 +7775,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::ui_scale::px(11.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .hover(|el| {
                                                     el.bg(Theme::global().HEADER_BG)
@@ -7762,7 +7806,7 @@ impl Workspace {
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
-                                                .text_size(px(16.0))
+                                                .text_size(crate::ui_scale::px(16.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .hover(|el| {
                                                     el.bg(Theme::global().HEADER_BG)
@@ -7873,7 +7917,7 @@ impl Workspace {
             } else {
                 Theme::global().PANEL_BORDER
             })
-            .text_size(px(10.5))
+            .text_size(crate::ui_scale::px(10.5))
             .font_family(Theme::global().FONT_MONO)
             .text_color(ink)
             .occlude()
@@ -7925,7 +7969,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .child(crate::tr("accounts"))
                     .children(manage_accounts),
@@ -7946,6 +7990,9 @@ impl Workspace {
             .track_scroll(&self.accounts_scroll)
             .on_scroll_wheel(
                 cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
+                    if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                        return;
+                    }
                     let max = f32::from(this.accounts_scroll.max_offset().y).max(0.0);
                     let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
                     this.accounts_scroll_remainder += dy;
@@ -7985,7 +8032,7 @@ impl Workspace {
                         .px_4()
                         .pt_2()
                         .pb_1()
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(if available {
                             if jcode_desktop_i18n::is_zh() { "已连接" } else { "Connected" }
@@ -8018,7 +8065,7 @@ impl Workspace {
                     .justify_center()
                     .rounded_sm()
                     .bg(Theme::global().INLINE_CODE_BG)
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(ink)
                     .child(accounts::lettermark(&account.display_name))
                     .into_any_element(),
@@ -8033,22 +8080,22 @@ impl Workspace {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(16.0))
-                        .line_height(px(16.0))
+                        .h(crate::ui_scale::px(16.0))
+                        .line_height(crate::ui_scale::px(16.0))
                         .gap_2()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.0))
+                                .text_size(crate::ui_scale::px(11.0))
                                 .text_color(ink)
                                 .child(account.display_name.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(9.0))
+                                .text_size(crate::ui_scale::px(9.0))
                                 .text_color(Theme::global().TEXT_DIM)
                                 .child(account.auth_kind.clone()),
                         ),
@@ -8056,8 +8103,8 @@ impl Workspace {
                 .child(
                     div()
                         .debug_selector(|| format!("account-{}-status", account.id))
-                        .text_size(px(9.0))
-                        .line_height(px(13.0))
+                        .text_size(crate::ui_scale::px(9.0))
+                        .line_height(crate::ui_scale::px(13.0))
                         .text_color(if account.status == "expired" {
                             Theme::global().WARN
                         } else {
@@ -8100,9 +8147,9 @@ impl Workspace {
                                 .child(
                                     div()
                                         .overflow_hidden()
-                                        .h(px(12.0))
-                                        .line_height(px(12.0))
-                                        .text_size(px(8.0))
+                                        .h(crate::ui_scale::px(12.0))
+                                        .line_height(crate::ui_scale::px(12.0))
+                                        .text_size(crate::ui_scale::px(8.0))
                                         .text_color(Theme::global().TEXT_DIM)
                                         .child(label),
                                 )
@@ -8161,7 +8208,7 @@ impl Workspace {
                             .items_center()
                             .rounded_full()
                             .cursor_pointer()
-                            .text_size(px(9.0))
+                            .text_size(crate::ui_scale::px(9.0))
                             .bg(Theme::global().ACCENT.opacity(0.16))
                             .text_color(Theme::global().ACCENT)
                             .hover(|el| el.bg(Theme::global().ACCENT.opacity(0.26)))
@@ -8200,7 +8247,7 @@ impl Workspace {
                                 .items_center()
                                 .rounded_full()
                                 .cursor_pointer()
-                                .text_size(px(9.0))
+                                .text_size(crate::ui_scale::px(9.0))
                                 .bg(Theme::global().WARN.opacity(0.16))
                                 .text_color(Theme::global().WARN)
                                 .hover(|el| el.bg(Theme::global().WARN.opacity(0.26)))
@@ -8232,8 +8279,8 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
-                    .text_size(px(9.0))
-                    .line_height(px(13.0))
+                    .text_size(crate::ui_scale::px(9.0))
+                    .line_height(crate::ui_scale::px(13.0))
                     .text_color(Theme::global().TEXT_DIM);
                 if account.usage_reports.is_empty() {
                     history = history.child(
@@ -8372,7 +8419,7 @@ impl Workspace {
             .flex_col()
             .items_start()
             .gap_2()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .text_color(Theme::global().TEXT_DIM)
             .child(crate::tr("No connected accounts"));
         if self
@@ -8397,7 +8444,7 @@ impl Workspace {
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_size(px(9.0))
+            .text_size(crate::ui_scale::px(9.0))
             .bg(theme.PANEL_BG)
             .text_color(theme.ACCENT)
             .hover(|el| el.bg(theme.TOOL_BG))
@@ -8445,7 +8492,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .whitespace_nowrap()
             .truncate()
             .hover(|el| {
@@ -8615,7 +8662,7 @@ impl Workspace {
                 el.h(px(34.0)).border_b_0().bg(Theme::global().HEADER_BG)
             })
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .text_color(if selected {
                 Theme::global().TEXT
             } else {
@@ -8647,8 +8694,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .text_size(px(11.0))
-            .child(div().text_size(px(14.0)).child(if jcode_desktop_i18n::is_zh() { "主题" } else { "Theme" }))
+            .text_size(crate::ui_scale::px(11.0))
+            .child(div().text_size(crate::ui_scale::px(14.0)).child(if jcode_desktop_i18n::is_zh() { "主题" } else { "Theme" }))
             .child(
                 div()
                     .text_color(Theme::global().TEXT_DIM)
@@ -8702,8 +8749,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .text_size(px(11.0))
-            .child(div().text_size(px(14.0)).child(crate::tr("Settings")))
+            .text_size(crate::ui_scale::px(11.0))
+            .child(div().text_size(crate::ui_scale::px(14.0)).child(crate::tr("Settings")))
             .when(!self.single_panel, |el| {
                 el.child(
                     div()
@@ -8763,6 +8810,156 @@ impl Workspace {
                             }),
                     ),
             );
+        settings = settings.child(
+            div()
+                .id("settings-text-scale")
+                .debug_selector(|| "settings-text-scale".into())
+                .flex_none()
+                .px_2()
+                .py_2()
+                .rounded_sm()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .bg(Theme::global().PANEL_BG)
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(crate::tr("Text scale"))
+                        .child(
+                            div()
+                                .id("settings-text-scale-percent")
+                                .debug_selector(|| "settings-text-scale-percent".into())
+                                .font_family(Theme::global().FONT_MONO)
+                                .text_color(Theme::global().ACCENT)
+                                .child(format!("{}%", crate::ui_scale::percent())),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .id("settings-text-scale-out")
+                                .debug_selector(|| "settings-text-scale-out".into())
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(Theme::global().TOOL_BG)
+                                .hover(|el| el.bg(Theme::global().HEADER_BG))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.apply_text_scale_step(-1, cx);
+                                    }),
+                                )
+                                .child("−"),
+                        )
+                        .child(
+                            div()
+                                .id("settings-text-scale-in")
+                                .debug_selector(|| "settings-text-scale-in".into())
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(Theme::global().TOOL_BG)
+                                .hover(|el| el.bg(Theme::global().HEADER_BG))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.apply_text_scale_step(1, cx);
+                                    }),
+                                )
+                                .child("+"),
+                        )
+                        .child(
+                            div()
+                                .id("settings-text-scale-reset")
+                                .debug_selector(|| "settings-text-scale-reset".into())
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(Theme::global().TOOL_BG)
+                                .hover(|el| el.bg(Theme::global().HEADER_BG))
+                                .text_color(Theme::global().ACCENT)
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.apply_text_scale_value(
+                                            crate::config::DEFAULT_TEXT_SCALE,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(crate::tr("Reset zoom")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(crate::ui_scale::px(9.5))
+                        .text_color(Theme::global().TEXT_DIM)
+                        .child(crate::tr("Ctrl+Wheel to zoom · Ctrl+0 to reset")),
+                ),
+        );
+        let collapse_process = crate::config::display().collapse_process;
+        settings = settings.child(
+            div()
+                .id("settings-collapse-process")
+                .debug_selector(|| "settings-collapse-process".into())
+                .flex_none()
+                .px_2()
+                .py_2()
+                .rounded_sm()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .bg(Theme::global().PANEL_BG)
+                .hover(|el| el.bg(Theme::global().TOOL_BG))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|_, _, _, cx| {
+                        let value = if crate::config::display().collapse_process {
+                            "off"
+                        } else {
+                            "on"
+                        };
+                        if let Err(error) =
+                            crate::config::set_display("collapse_process", value)
+                        {
+                            eprintln!("failed to persist collapse_process setting: {error}");
+                        }
+                        cx.refresh_windows();
+                        cx.notify();
+                    }),
+                )
+                .child(crate::tr("Collapse thinking & tool steps"))
+                .child(
+                    div()
+                        .text_color(if collapse_process {
+                            Theme::global().ACCENT
+                        } else {
+                            Theme::global().TEXT_DIM
+                        })
+                        .child(if collapse_process {
+                            if jcode_desktop_i18n::is_zh() { "开" } else { "On" }
+                        } else if jcode_desktop_i18n::is_zh() {
+                            "关"
+                        } else {
+                            "Off"
+                        }),
+                ),
+        );
         settings = settings.child(self.render_providers_section(cx));
         for (id, label, enabled) in [
             ("settings-minimap", "Workspace minimap", self.show_minimap),
@@ -9194,7 +9391,7 @@ impl Workspace {
                             })
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::ui_scale::px(10.0))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .child(format!("v{}", crate::build_info::VERSION)),
                             ),
@@ -9273,6 +9470,9 @@ impl Workspace {
             // back up to canvas distance so the map and canvas move 1:1.
             .on_scroll_wheel(cx.listener(
                 move |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                    if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                        return;
+                    }
                     let row = this.active_row;
                     let delta = event.delta.pixel_delta(window.line_height());
                     let mut dx = f32::from(delta.x);
@@ -9333,7 +9533,7 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .rounded(px(3.0))
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .on_mouse_down(
@@ -9544,7 +9744,7 @@ impl Workspace {
                 div()
                     .w(px(150.0))
                     .flex_none()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .font_family(Theme::global().FONT_MONO)
                     .text_color(if known {
                         Theme::global().TEXT_DIM
@@ -9557,7 +9757,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(if known {
                         Theme::global().TEXT_DIM
                     } else {
@@ -9616,11 +9816,11 @@ impl Workspace {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(18.0)).child(crate::tr("Your workspace fluency")))
+                    .child(div().text_size(crate::ui_scale::px(18.0)).child(crate::tr("Your workspace fluency")))
                     .child(
                         div()
                             .text_color(Theme::global().TEXT_DIM)
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .child(crate::tr("Super+/ or F1 to close")),
                     ),
             )
@@ -9629,7 +9829,7 @@ impl Workspace {
                     .flex()
                     .flex_row()
                     .gap_4()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .child(if jcode_desktop_i18n::is_zh() {
                         format!("已掌握 {}%", (overall * 100.0).round() as u32)
@@ -9661,7 +9861,7 @@ impl Workspace {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(crate::tr("learn next")),
                     )
@@ -9674,10 +9874,10 @@ impl Workspace {
                             .child(
                                 div()
                                     .font_family(Theme::global().FONT_MONO)
-                                    .text_size(px(12.0))
+                                    .text_size(crate::ui_scale::px(12.0))
                                     .child(next.keys),
                             )
-                            .child(div().text_size(px(12.0)).child(next.label)),
+                            .child(div().text_size(crate::ui_scale::px(12.0)).child(next.label)),
                     ),
             );
         }
@@ -9687,7 +9887,7 @@ impl Workspace {
                 .p_2p5()
                 .rounded_lg()
                 .bg(Theme::global().HEADER_BG)
-                .text_size(px(11.0))
+                .text_size(crate::ui_scale::px(11.0))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(crate::tr("F2 rename session · Composer: ↑/↓ history · Ctrl+K/J prompts · Ctrl+W word delete · Alt+B/F word move · Ctrl+U delete to start · Ctrl/Cmd+Z undo · Esc clear")),
         );
@@ -9696,7 +9896,7 @@ impl Workspace {
             card = card.child(
                 div()
                     .mt_1()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .child(area.label()),
             );
@@ -9726,7 +9926,7 @@ impl Workspace {
                 .child(
                     div()
                         .mt_1()
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(crate::tr("Opens a new session with the hints and bundled docs loaded into context.")),
                 ),
@@ -9845,7 +10045,7 @@ impl Workspace {
                             .when(!reason.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(crate::ui_scale::px(10.0))
                                         .text_color(Theme::global().TEXT_DIM)
                                         .child(reason),
                                 )
@@ -9928,7 +10128,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(14.0)).child(
+                            .child(div().text_size(crate::ui_scale::px(14.0)).child(
                                 if self.folder_picker_sets_default {
                                     crate::tr("Default directory")
                                 } else if self.folder_picker_source.is_some() {
@@ -9955,7 +10155,7 @@ impl Workspace {
                         div()
                             .px_4()
                             .pb_3()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(if self.folder_picker_sets_default {
                                 self.default_directory_description(&directory)
@@ -10398,7 +10598,7 @@ impl Render for Workspace {
                 .bg(gpui::rgba(0x111318e8))
                 .border_1()
                 .border_color(color)
-                .text_size(px(11.0))
+                .text_size(crate::ui_scale::px(11.0))
                 .text_color(gpui::rgb(0xe5e7eb))
                 .child(format!(
                     "PERF {label}  presented {:.0} fps / p95 {:.1} ms  input→frame {:.1} ms  draw {:.1} ms  view {:.1} ms / worst {:.1} ms  wake {:.1} ms  coalesced {}  mid-draw {}",
@@ -10429,12 +10629,13 @@ impl Render for Workspace {
             .flex_col()
             .relative()
             .bg(Theme::global().root_background(lone_panel))
+            .child(crate::ui_scale::wheel_capture_reset())
             .children(wallpaper::render_backdrop())
             .when(folders, |el| {
                 el.child(folder_surface::background(self.folder_frame.clone()))
             })
             .font_family(Theme::global().FONT_UI)
-            .text_size(px(14.0 * crate::config::get().appearance.text_scale))
+            .text_size(crate::ui_scale::px(14.0))
             .text_color(Theme::global().TEXT)
             .track_focus(&self.focus_handle)
             .capture_action(cx.listener(Self::toggle_voice))
@@ -10556,6 +10757,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_resume))
             .on_action(cx.listener(Self::cycle_width))
             .on_action(cx.listener(Self::maximize_width))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(|this, _: &WidthPreset1, _w, cx| this.set_width(0.25, cx)))
             .on_action(cx.listener(|this, _: &WidthPreset2, _w, cx| this.set_width(0.5, cx)))
             .on_action(cx.listener(|this, _: &WidthPreset3, _w, cx| this.set_width(0.75, cx)))
@@ -10696,7 +10900,12 @@ impl Render for Workspace {
             .children(self.render_applet_toast(cx))
             .when(self.sidebar_resizing, |root| {
                 root.child(self.render_sidebar_resize_overlay(cx))
-            });
+            })
+            .child(crate::ui_scale::global_zoom_capture(|next, _, cx| {
+                crate::ui_scale::persist_text_scale_async(next, cx);
+                cx.refresh_windows();
+            }))
+            .children(crate::ui_scale::render_zoom_hud(window));
         self.dump_state(window, cx);
         let animation_active = self.animation_active();
         let action_capture_pending = self
@@ -17532,6 +17741,38 @@ mod tests {
         panic!("sidebar tab {selector} was not reachable");
     }
 
+    pub(super) fn click_settings_control(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) {
+        // Use the real vertical scroll path so settings rows beyond the
+        // sidebar viewport must actually become reachable before clicking.
+        for _ in 0..40 {
+            let viewport = cx.debug_bounds("workspace-settings").unwrap();
+            let target = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing settings control {selector}"));
+            if target.top() >= viewport.top() && target.bottom() <= viewport.bottom() {
+                cx.simulate_click(target.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                return;
+            }
+            let delta = if target.top() < viewport.top() {
+                120.0
+            } else {
+                -120.0
+            };
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: viewport.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(delta))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            cx.run_until_parked();
+        }
+        panic!("settings control {selector} was not reachable");
+    }
+
     #[gpui::test]
     fn settings_tab_toggles_window_preferences_and_preserves_theme_tab(
         cx: &mut gpui::TestAppContext,
@@ -17848,5 +18089,136 @@ mod accounts_panel_tests {
             matches!(commands.try_recv(), Ok(Command::RefreshRuntime { session_id }) if session_id == "source")
         );
         assert!(commands.try_recv().is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    fn setup(cx: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+        cx.update(crate::bind_workspace_keys);
+        cx.add_window_view(|window, cx| {
+            let mut workspace = Workspace::for_test(crate::learning::Coach::new(), cx);
+            workspace.push_test_panel("zoom-panel", cx);
+            workspace.focus_active(window, cx);
+            workspace
+        })
+    }
+
+    fn current_scale() -> f32 {
+        crate::config::text_scale()
+    }
+
+    #[gpui::test]
+    fn keyboard_zoom_shortcuts_update_scale_without_typing(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::DisplayScaleTestGuard::lock();
+        crate::config::set_text_scale_memory(1.0);
+        let (window, vcx) = setup(cx);
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("ctrl-=");
+        let after_in = current_scale();
+        vcx.simulate_keystrokes("ctrl-+");
+        let after_plus = current_scale();
+        vcx.simulate_keystrokes("ctrl--");
+        let after_out = current_scale();
+        vcx.simulate_keystrokes("ctrl-0");
+        let after_reset = current_scale();
+        let typed = vcx.update(|_, cx| {
+            window
+                .read(cx)
+                .slots[0]
+                .panel
+                .read(cx)
+                .input
+                .read(cx)
+                .content
+                .as_ref()
+                .to_owned()
+        });
+        assert!((after_in - 1.1).abs() < 1e-4, "ctrl-= gave {after_in}");
+        assert!((after_plus - 1.2).abs() < 1e-4, "ctrl-+ gave {after_plus}");
+        assert!((after_out - 1.1).abs() < 1e-4, "ctrl-- gave {after_out}");
+        assert!((after_reset - 1.0).abs() < 1e-4, "ctrl-0 gave {after_reset}");
+        assert_eq!(typed, "", "zoom shortcuts must not type into the composer");
+    }
+
+    #[gpui::test]
+    fn ctrl_wheel_zooms_globally_without_panning_canvas(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::DisplayScaleTestGuard::lock();
+        crate::config::set_text_scale_memory(1.0);
+        let (window, vcx) = setup(cx);
+        vcx.run_until_parked();
+        let center = vcx
+            .debug_bounds("workspace-canvas")
+            .expect("canvas paints")
+            .center();
+        let camera_before = vcx.update(|_, cx| {
+            let workspace = window.read(cx);
+            workspace.camera_x[workspace.active_row]
+        });
+        let wheel = |vcx: &mut gpui::VisualTestContext, lines_y: f32| {
+            vcx.simulate_event(gpui::ScrollWheelEvent {
+                position: center,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0.0, lines_y)),
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            vcx.run_until_parked();
+        };
+        wheel(vcx, 1.0);
+        let after_in = current_scale();
+        wheel(vcx, -1.0);
+        let after_out = current_scale();
+        let camera_after = vcx.update(|_, cx| {
+            let workspace = window.read(cx);
+            workspace.camera_x[workspace.active_row]
+        });
+        assert!((after_in - 1.1).abs() < 1e-4, "ctrl+wheel up gave {after_in}");
+        assert!((after_out - 1.0).abs() < 1e-4, "ctrl+wheel down gave {after_out}");
+        assert!(
+            (camera_after - camera_before).abs() < 1.0,
+            "ctrl+wheel must not pan the canvas ({camera_before} -> {camera_after})"
+        );
+    }
+
+    #[gpui::test]
+    fn settings_controls_toggle_collapse_and_text_scale(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::DisplayScaleTestGuard::lock();
+        crate::config::set_text_scale_memory(1.0);
+        let prev_collapse = crate::config::display().collapse_process;
+        let (_, vcx) = setup(cx);
+        vcx.run_until_parked();
+        let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let center = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} paints"))
+                .center();
+            vcx.simulate_click(center, gpui::Modifiers::default());
+            vcx.run_until_parked();
+        };
+        vcx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::ui_actions::OpenSettings), cx);
+        });
+        vcx.run_until_parked();
+        let has_scale_row = vcx.debug_bounds("settings-text-scale").is_some();
+        let has_collapse_row = vcx.debug_bounds("settings-collapse-process").is_some();
+        click(vcx, "settings-text-scale-in");
+        let after_in = current_scale();
+        let has_percent = vcx.debug_bounds("settings-text-scale-percent").is_some();
+        click(vcx, "settings-collapse-process");
+        let collapse_after = crate::config::display().collapse_process;
+        click(vcx, "settings-text-scale-reset");
+        let after_reset = current_scale();
+        assert!(has_scale_row, "text scale row paints in settings");
+        assert!(has_collapse_row, "collapse row paints in settings");
+        assert!(has_percent, "scale percent paints in settings");
+        assert!((after_in - 1.1).abs() < 1e-4, "zoom in gave {after_in}");
+        assert_eq!(collapse_after, !prev_collapse, "collapse row toggles the setting");
+        assert!((after_reset - 1.0).abs() < 1e-4, "reset gave {after_reset}");
     }
 }

@@ -236,7 +236,7 @@ fn action_pill(id: &'static str, index: usize, label: &'static str) -> gpui::Sta
         .py(px(2.))
         .rounded_full()
         .bg(Theme::global().ACCENT_DIM)
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .text_color(Theme::global().TEXT)
         .cursor_pointer()
         .hover(|el| el.opacity(0.8))
@@ -336,7 +336,7 @@ impl Panel {
             .px_3()
             .py_2()
             .bg(Theme::global().HEADER_BG)
-            .text_size(px(12.))
+            .text_size(crate::ui_scale::px(12.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.recovery_picker_open = false;
                 cx.notify();
@@ -414,7 +414,7 @@ impl Panel {
             .py_2()
             .rounded_xl()
             .bg(Theme::global().ERROR_BG)
-            .text_size(px(12.))
+            .text_size(crate::ui_scale::px(12.))
             .text_color(Theme::global().ERROR)
             .child(text_selection::plain(
                 self.transcript_selection.clone(),

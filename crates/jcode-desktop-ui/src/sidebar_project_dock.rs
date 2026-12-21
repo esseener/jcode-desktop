@@ -50,7 +50,11 @@ impl Workspace {
                         .debug_selector(|| "sidebar-project-dock-scroll".into())
                         .h(px(height))
                         .overflow_y_scroll()
-                        .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                        .on_scroll_wheel(cx.listener(|_, event: &gpui::ScrollWheelEvent, _, cx| {
+                            if !crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                cx.stop_propagation();
+                            }
+                        }))
                         .children(entries.into_iter().map(|(item, project)| {
                             let (info, _, count) = &groups[project];
                             let key = info.key.clone();
@@ -69,13 +73,13 @@ impl Workspace {
                                 .gap_1()
                                 .rounded_full()
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(crate::ui_scale::px(11.0))
                                 .text_color(Theme::global().TEXT_DIM)
                                 .hover(|el| {
                                     el.bg(Theme::global().TOOL_BG)
                                         .text_color(Theme::global().TEXT)
                                 })
-                                .child(div().w(px(12.0)).flex_none().text_size(px(10.0)).child("›"))
+                                .child(div().w(px(12.0)).flex_none().text_size(crate::ui_scale::px(10.0)).child("›"))
                                 .child(
                                     div()
                                         .flex_1()
@@ -89,7 +93,7 @@ impl Workspace {
                                         .flex_none()
                                         .w(px(16.0))
                                         .text_right()
-                                        .text_size(px(10.0))
+                                        .text_size(crate::ui_scale::px(10.0))
                                         .child(count.to_string()),
                                 )
                                 .on_mouse_down(

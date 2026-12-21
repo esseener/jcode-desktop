@@ -379,7 +379,7 @@ impl Panel {
                 .py_1()
                 .rounded_full()
                 .bg(theme.prompt_background(0))
-                .text_size(px(12.))
+                .text_size(crate::ui_scale::px(12.))
                 .cursor_pointer()
                 .on_click(cx.listener(|panel, _, _, cx| panel.toggle_jarvis(cx)))
                 .child(div().flex_none().text_color(color).child(status))

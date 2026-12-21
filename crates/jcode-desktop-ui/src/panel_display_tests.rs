@@ -72,6 +72,7 @@ fn every_display_preference_participates_in_derived_cache_key() {
         applet_rows_version: 2,
         streaming: 3,
         expansions: 4,
+        process_expansions: 5,
         display: crate::config::DisplayConfig::default(),
     };
     for setting in [
@@ -83,6 +84,7 @@ fn every_display_preference_participates_in_derived_cache_key() {
         "diff_display",
         "debug_visual",
         "screenshot_mode",
+        "collapse_process",
     ] {
         let mut next = base.clone();
         match setting {
@@ -96,8 +98,398 @@ fn every_display_preference_participates_in_derived_cache_key() {
             "diff_display" => next.display.diff_display = crate::config::DiffDisplay::File,
             "debug_visual" => next.display.debug_visual = true,
             "screenshot_mode" => next.display.screenshot_mode = true,
+            "collapse_process" => next.display.collapse_process = true,
             _ => unreachable!(),
         }
         assert!(base != next, "{setting} must invalidate derived rows");
     }
+}
+
+fn process_test_tool(name: &str, done: bool, error: Option<&str>) -> Item {
+    Item::Tool {
+        call_id: format!("call-{name}"),
+        name: name.to_owned(),
+        input: r#"{"intent":"Do the thing","command":"ls"}"#.into(),
+        output: "output".into(),
+        done,
+        error: error.map(str::to_owned),
+    }
+}
+
+fn row_kind(panel: &Panel, row: &TranscriptRenderRow) -> String {
+    match panel.row_item(row) {
+        Item::User(_) => "user".into(),
+        Item::Assistant(_) => "assistant".into(),
+        Item::Reasoning(_) => "reasoning".into(),
+        Item::Tool { name, .. } if name == PROCESS_GROUP_TOOL => "process".into(),
+        Item::Tool { name, .. } => format!("tool:{name}"),
+        _ => "other".into(),
+    }
+}
+
+fn row_kinds(panel: &Panel, rows: &[TranscriptRenderRow]) -> Vec<String> {
+    rows.iter().map(|row| row_kind(panel, row)).collect()
+}
+
+fn process_header(row: &TranscriptRenderRow) -> (String, String, String, bool, Option<String>) {
+    match &row.source {
+        TranscriptRowSource::Owned(item) => match item.as_ref() {
+            Item::Tool {
+                call_id,
+                name,
+                input,
+                output,
+                done,
+                error,
+            } if name == PROCESS_GROUP_TOOL => {
+                (call_id.clone(), input.clone(), output.clone(), *done, error.clone())
+            }
+            other => panic!("expected process header, got {other:?}"),
+        },
+        TranscriptRowSource::Settled(index) => panic!("expected process header, got settled {index}"),
+    }
+}
+
+#[gpui::test]
+fn collapse_process_folds_runs_expands_and_preserves_disabled_behavior(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        let panel = cx.new(|cx| {
+            let mut panel = Panel::new(
+                "collapse-process-test".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            );
+            *panel.items = vec![
+                Item::User("question".into()),
+                Item::Reasoning("thinking".into()),
+                process_test_tool("bash", true, None),
+                process_test_tool("read", true, None),
+                Item::Assistant("answer".into()),
+            ];
+            panel
+        });
+        let mut display = crate::config::DisplayConfig::default();
+        display.collapse_process = true;
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(row_kinds(panel, &rows), ["user", "process", "assistant"]);
+            let (key, summary, stats, done, error) = process_header(&rows[1]);
+            assert_eq!(key, process_group_key(1));
+            assert_eq!(stats, "1:2:2:0");
+            assert!(summary.contains("bash"), "{summary}");
+            assert!(summary.contains("read"), "{summary}");
+            assert!(done);
+            assert_eq!(error, None);
+        });
+        panel.update(cx, |panel, _| {
+            panel.process_expanded.insert(process_group_key(1));
+        });
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(
+                row_kinds(panel, &rows),
+                [
+                    "user",
+                    "process",
+                    "reasoning",
+                    "tool:bash",
+                    "tool:read",
+                    "assistant"
+                ]
+            );
+        });
+        let mut disabled = crate::config::DisplayConfig::default();
+        disabled.collapse_process = false;
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&disabled);
+            assert_eq!(
+                row_kinds(panel, &rows),
+                ["user", "reasoning", "tool:bash", "tool:read", "assistant"]
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn collapse_process_splits_around_interactive_cards(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let panel = cx.new(|cx| {
+            let mut panel = Panel::new(
+                "collapse-process-cards".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            );
+            *panel.items = vec![
+                Item::User("question".into()),
+                Item::Reasoning("thinking".into()),
+                process_test_tool("bash", true, None),
+                Item::Tool {
+                    call_id: "call-ask".into(),
+                    name: "user_response".into(),
+                    input: r#"{"content":"Pick one"}"#.into(),
+                    output: String::new(),
+                    done: true,
+                    error: None,
+                },
+                process_test_tool("read", true, None),
+                Item::Assistant("answer".into()),
+            ];
+            panel
+        });
+        let mut display = crate::config::DisplayConfig::default();
+        display.collapse_process = true;
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(
+                row_kinds(panel, &rows),
+                ["user", "process", "tool:user_response", "process", "assistant"]
+            );
+            let (_, first_summary, _, _, _) = process_header(&rows[1]);
+            assert!(first_summary.contains("bash"), "{first_summary}");
+            assert!(!first_summary.contains("read"), "{first_summary}");
+            let (second_key, second_summary, _, _, _) = process_header(&rows[3]);
+            assert_eq!(second_key, process_group_key(4));
+            assert!(second_summary.contains("read"), "{second_summary}");
+            let inline_html = Item::Tool {
+                call_id: "call-html".into(),
+                name: jcode_sdk::api::inline_html::NAME.to_owned(),
+                input: "{}".into(),
+                output: String::new(),
+                done: true,
+                error: None,
+            };
+            assert!(!panel.row_is_process_collapsible(&inline_html, &display));
+            let edit = Item::Tool {
+                call_id: "call-edit".into(),
+                name: "edit".into(),
+                input: r#"{"file_path":"src/main.rs","old_string":"before","new_string":"after"}"#
+                    .into(),
+                output: "Applied".into(),
+                done: true,
+                error: None,
+            };
+            assert!(
+                !panel.row_is_process_collapsible(&edit, &display),
+                "edit previews stay visible while diff display is not Off"
+            );
+            let mut diff_off = display.clone();
+            diff_off.diff_display = crate::config::DiffDisplay::Off;
+            assert!(panel.row_is_process_collapsible(&edit, &diff_off));
+        });
+    });
+}
+
+#[gpui::test]
+fn collapse_process_headers_report_running_and_failed_work(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        let panel = cx.new(|cx| {
+            let mut panel = Panel::new(
+                "collapse-process-states".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            );
+            *panel.items = vec![
+                Item::User("question".into()),
+                Item::Reasoning("thinking".into()),
+                process_test_tool("bash", false, None),
+                Item::Assistant("answer".into()),
+            ];
+            panel
+        });
+        let mut display = crate::config::DisplayConfig::default();
+        display.collapse_process = true;
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(row_kinds(panel, &rows), ["user", "process", "assistant"]);
+            let (_, summary, stats, done, error) = process_header(&rows[1]);
+            assert!(!done, "running work stays visibly active in the header");
+            assert_eq!(summary.contains("bash"), true, "{summary}");
+            assert!(summary.contains("Do the thing"), "{summary}");
+            assert_eq!(stats, "1:1:0:0");
+            assert_eq!(error, None);
+        });
+        panel.update(cx, |panel, _| {
+            *panel.items = vec![
+                Item::User("question".into()),
+                Item::Reasoning("thinking".into()),
+                process_test_tool("bash", true, Some("boom failed")),
+                Item::Assistant("answer".into()),
+            ];
+            panel.process_expanded.clear();
+            panel.process_collapsed.clear();
+        });
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(
+                row_kinds(panel, &rows),
+                ["user", "process", "reasoning", "tool:bash", "assistant"],
+                "failed groups default to expanded so errors are not hidden"
+            );
+            let (_, summary, stats, done, error) = process_header(&rows[1]);
+            assert_eq!(stats, "1:1:1:1");
+            assert!(done);
+            assert_eq!(error.as_deref(), Some("boom failed"));
+            assert!(summary.contains("bash"), "{summary}");
+        });
+        panel.update(cx, |panel, _| {
+            panel.process_collapsed.insert(process_group_key(1));
+        });
+        panel.read_with(cx, |panel, _| {
+            let rows = panel.transcript_render_rows_with_display(&display);
+            assert_eq!(row_kinds(panel, &rows), ["user", "process", "assistant"]);
+            let (_, _, _, _, error) = process_header(&rows[1]);
+            assert_eq!(error.as_deref(), Some("boom failed"));
+        });
+    });
+}
+
+#[gpui::test]
+fn text_scale_generation_change_invalidates_transcript_measurements(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        let panel = cx.new(|cx| {
+            Panel::new(
+                "text-scale-generation".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            )
+        });
+        panel.update(cx, |panel, _| {
+            panel.last_text_scale_generation =
+                crate::ui_scale::generation().wrapping_sub(1);
+            panel.transcript_measurements.dirty = false;
+            assert!(panel.sync_text_scale_generation());
+            assert_eq!(
+                panel.last_text_scale_generation,
+                crate::ui_scale::generation()
+            );
+            assert!(panel.transcript_measurements.dirty);
+            panel.transcript_measurements.dirty = false;
+            assert!(!panel.sync_text_scale_generation());
+        });
+    });
+}
+
+#[gpui::test]
+fn ctrl_wheel_does_not_scroll_transcript(cx: &mut gpui::TestAppContext) {
+    struct ZoomPanelHost {
+        panel: Entity<Panel>,
+    }
+
+    impl gpui::Render for ZoomPanelHost {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+                .size_full()
+                .relative()
+                .child(crate::ui_scale::wheel_capture_reset())
+                .child(self.panel.clone())
+                .child(crate::ui_scale::global_zoom_capture(|next, _, cx| {
+                    crate::ui_scale::persist_text_scale_async(next, cx);
+                    cx.refresh_windows();
+                }))
+                .children(crate::ui_scale::render_zoom_hud(window))
+        }
+    }
+
+    let _guard = crate::DisplayScaleTestGuard::lock();
+    crate::config::set_text_scale_memory(1.0);
+    let (host, vcx) = cx.add_window_view(|_, cx| {
+        let panel = cx.new(|cx| {
+            let mut panel = Panel::new(
+                "ctrl-wheel-zoom".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            );
+            for n in 0..80 {
+                panel.items.push(Item::Assistant(format!("message {n}")));
+            }
+            panel
+        });
+        ZoomPanelHost { panel }
+    });
+    let panel = host.read_with(vcx, |host, _| host.panel.clone());
+    vcx.run_until_parked();
+    panel.update(vcx, |_panel, cx| cx.notify());
+    vcx.run_until_parked();
+    let transcript = vcx.debug_bounds("transcript").expect("transcript painted");
+    let before = panel.read_with(vcx, |panel, _| panel.test_scroll_offset_y());
+    let mut modifiers = gpui::Modifiers::default();
+    modifiers.control = true;
+    assert!(crate::ui_scale::is_zoom_modifier(modifiers));
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: transcript.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+        modifiers,
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    vcx.run_until_parked();
+    let (after, remaining, frame_started, stick_to_bottom) = panel.read_with(vcx, |panel, _| {
+        (
+            panel.test_scroll_offset_y(),
+            panel.transcript_wheel_glide.remaining,
+            panel.transcript_wheel_frame.is_some(),
+            panel.stick_to_bottom,
+        )
+    });
+    assert!(
+        (crate::config::text_scale() - 1.1).abs() < 1e-4,
+        "ctrl+wheel over transcript should zoom text_scale, got {}",
+        crate::config::text_scale()
+    );
+    assert!(
+        after <= before,
+        "zoom wheel must not scroll transcript upward (before={before:?}, after={after:?})"
+    );
+    assert_eq!(remaining, 0.0, "zoom wheel must not start momentum");
+    assert!(!frame_started);
+    assert!(stick_to_bottom, "zoom wheel must keep follow mode");
+
+    // At the upper zoom bound, further Ctrl+wheel ticks keep text size fixed
+    // and must still be consumed before GPUI's list can scroll.
+    crate::config::set_text_scale_memory(crate::config::MAX_TEXT_SCALE);
+    vcx.update(|_, cx| cx.refresh_windows());
+    vcx.run_until_parked();
+    let before_at_max = panel.read_with(vcx, |panel, _| panel.test_scroll_offset_y());
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: transcript.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+        modifiers,
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    vcx.run_until_parked();
+    let (after_at_max, remaining_at_max, frame_at_max, stick_at_max) =
+        panel.read_with(vcx, |panel, _| {
+            (
+                panel.test_scroll_offset_y(),
+                panel.transcript_wheel_glide.remaining,
+                panel.transcript_wheel_frame.is_some(),
+                panel.stick_to_bottom,
+            )
+        });
+    assert_eq!(
+        after_at_max, before_at_max,
+        "zoom wheel at bound must not move the transcript"
+    );
+    assert_eq!(remaining_at_max, 0.0, "zoom wheel must not start momentum");
+    assert!(!frame_at_max);
+    assert!(stick_at_max, "zoom wheel must keep follow mode");
 }

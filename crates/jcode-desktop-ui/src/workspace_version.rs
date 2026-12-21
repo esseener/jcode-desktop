@@ -203,7 +203,7 @@ impl Workspace {
                 .flex_none()
                 .text_color(color)
                 .font_family(theme.FONT_MONO)
-                .text_size(px(9.0))
+                .text_size(crate::ui_scale::px(9.0))
                 .child(content)
         });
         if feedback.is_none() {
@@ -246,7 +246,7 @@ impl Workspace {
             .id("workspace-version")
             .debug_selector(|| "workspace-version".into())
             .w(px(width - 4.0))
-            .h(px(18.0))
+            .h(crate::ui_scale::px(18.0))
             .rounded_full()
             .bg(Theme::global().PANEL_BG)
             .px(px(6.0))
@@ -300,7 +300,7 @@ impl Workspace {
                     .flex_1()
                     .truncate()
                     .font_family(Theme::global().FONT_MONO)
-                    .text_size(px(9.0))
+                    .text_size(crate::ui_scale::px(9.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .tooltip(|_, cx| cx.new(|_| crate::build_info::BuildTooltip).into())
                     .child(crate::build_info::version()),
@@ -313,14 +313,14 @@ impl Workspace {
                         .debug_selector(|| "workspace-update-button".into())
                         .flex_none()
                         .px_1()
-                        .h(px(16.0))
+                        .h(crate::ui_scale::px(16.0))
                         .flex()
                         .items_center()
                         .rounded_full()
                         .bg(Theme::global().ACCENT.opacity(0.12))
                         .text_color(Theme::global().ACCENT)
                         .font_family(Theme::global().FONT_MONO)
-                        .text_size(px(9.0))
+                        .text_size(crate::ui_scale::px(9.0))
                         .cursor_pointer()
                         .hover(|el| el.bg(Theme::global().ACCENT.opacity(0.22)))
                         .child(action),

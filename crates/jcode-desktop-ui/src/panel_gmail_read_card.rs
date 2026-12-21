@@ -219,8 +219,8 @@ fn pill(theme: &Theme, text: String) -> Div {
         .px_2()
         .rounded_full()
         .bg(theme.INLINE_CODE_BG)
-        .text_size(px(11.0))
-        .line_height(px(18.0))
+        .text_size(crate::ui_scale::px(11.0))
+        .line_height(crate::ui_scale::px(18.0))
         .text_color(theme.TEXT_DIM)
         .child(text)
 }
@@ -284,7 +284,7 @@ pub(super) fn render(
             div()
                 .flex_none()
                 .debug_selector(|| "gmail-read-status".into())
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .text_color(theme.TEXT_FAINT)
                 .child(status),
         )
@@ -298,7 +298,7 @@ pub(super) fn render(
                     .px_2()
                     .rounded_full()
                     .bg(theme.INLINE_CODE_BG)
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(theme.LINK)
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.ACCENT_MUTED))
@@ -320,7 +320,7 @@ pub(super) fn render(
             .debug_selector(|| "gmail-read-more".into())
             .mx_3()
             .mb_2()
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(theme.TEXT_DIM)
             .cursor_pointer()
             .hover(|style| style.text_color(theme.TEXT))
@@ -368,7 +368,7 @@ pub(super) fn render(
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(12.0))
+                                .text_size(crate::ui_scale::px(12.0))
                                 .text_color(theme.TEXT_FAINT)
                                 .child(short_date(&message.date)),
                         ),
@@ -465,7 +465,7 @@ pub(super) fn render(
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(12.0))
+                                    .text_size(crate::ui_scale::px(12.0))
                                     .text_color(theme.TEXT_FAINT)
                                     .child(short_date(&message.date)),
                             ),
@@ -532,8 +532,8 @@ pub(super) fn render(
         .border_color(theme.TOOL_BORDER)
         .bg(theme.TOOL_BG)
         .overflow_hidden()
-        .text_size(px(13.0))
-        .line_height(px(20.0))
+        .text_size(crate::ui_scale::px(13.0))
+        .line_height(crate::ui_scale::px(20.0))
         .child(header)
         .child(content)
         .into_any_element()

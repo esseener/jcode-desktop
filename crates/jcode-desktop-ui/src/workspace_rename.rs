@@ -221,10 +221,10 @@ impl Workspace {
                             this.save_session_title(&title, cx);
                         }
                     }))
-                    .child(div().text_size(px(16.0)).child(crate::tr("Rename session")))
+                    .child(div().text_size(crate::ui_scale::px(16.0)).child(crate::tr("Rename session")))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(crate::tr("Enter to save · Esc to cancel · F2 to rename")),
                     )
@@ -232,7 +232,7 @@ impl Workspace {
                     .when_some(editor.error.clone(), |el, error| {
                         el.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(crate::ui_scale::px(12.0))
                                 .text_color(Theme::global().ERROR)
                                 .child(error),
                         )

@@ -72,7 +72,7 @@ impl Panel {
             tasks: &tasks,
             expanded,
             dark: gpui::Hsla::from(paper).l < 0.5,
-            font_size: px,
+            font_size: crate::ui_scale::px,
         }
         .render(&DesktopText {
             items: &payload.todos,

@@ -104,8 +104,8 @@ mod tests {
             div()
                 .w(px(160.))
                 .font_family("monospace")
-                .text_size(px(14.))
-                .line_height(px(22.))
+                .text_size(crate::ui_scale::px(14.))
+                .line_height(crate::ui_scale::px(22.))
                 .child(text_selection::selectable_with_underlay(
                     self.selection.clone(),
                     "code",

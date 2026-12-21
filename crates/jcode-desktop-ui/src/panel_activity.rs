@@ -430,7 +430,7 @@ impl Render for Spinner {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .text_color(color)
                         .child(label.clone())
                 };

@@ -614,7 +614,7 @@ fn settings_can_reopen_skipped_account_onboarding(cx: &mut gpui::TestAppContext)
     click(vcx, "account-sign-in-finish");
     super::super::tests::click_sidebar_navigation(&workspace, vcx, "sidebar-settings-tab");
     assert!(vcx.debug_bounds("workspace-settings").is_some());
-    click(vcx, "settings-account-sign-in");
+    super::super::tests::click_settings_control(vcx, "settings-account-sign-in");
     assert!(vcx.debug_bounds("account-sign-in-card").is_some());
     workspace.read_with(vcx, |w, _| {
         assert!(w.account_sign_in.visible);

@@ -90,7 +90,7 @@ impl Panel {
             .px_2()
             .py_1()
             .rounded_md()
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(Theme::global().TEXT_DIM)
             .bg(Theme::global().USER_BG)
             .cursor_pointer()
@@ -148,7 +148,7 @@ impl Panel {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(crate::ui_scale::px(13.))
                             .text_color(theme.TEXT)
                             .child(format!("Session images · {}", indices.len())),
                     )
@@ -159,7 +159,7 @@ impl Panel {
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .cursor_pointer()
                             .hover(|el| el.bg(theme.QUOTE_BG))
@@ -201,7 +201,7 @@ impl Panel {
                             el.flex().items_center().justify_center().child(
                                 div()
                                     .p_3()
-                                    .text_size(px(12.))
+                                    .text_size(crate::ui_scale::px(12.))
                                     .text_color(theme.TEXT_DIM)
                                     .child(format!("Could not display {}", image.media_type)),
                             )
@@ -211,7 +211,7 @@ impl Panel {
                     div()
                         .flex_none()
                         .min_w_0()
-                        .text_size(px(11.))
+                        .text_size(crate::ui_scale::px(11.))
                         .text_color(theme.TEXT_DIM)
                         .child(
                             image
@@ -227,7 +227,7 @@ impl Panel {
                         .items_center()
                         .gap_2()
                         .flex_none()
-                        .text_size(px(10.))
+                        .text_size(crate::ui_scale::px(10.))
                         .text_color(theme.TEXT_FAINT)
                         .child(image.model_input_caption().unwrap_or("Session attachment"))
                         .child(
@@ -260,7 +260,7 @@ impl Panel {
                         .flex_col()
                         .justify_center()
                         .gap_2()
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .text_color(theme.TEXT_DIM)
                         .child("No images in this session yet")
                         .child("Images read by the model and your attachments will appear here."),
@@ -310,7 +310,7 @@ impl Panel {
                                     el.flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(px(11.))
+                                        .text_size(crate::ui_scale::px(11.))
                                         .text_color(theme.TEXT_DIM)
                                         .child(format!("Image {}", number + 1))
                                 })

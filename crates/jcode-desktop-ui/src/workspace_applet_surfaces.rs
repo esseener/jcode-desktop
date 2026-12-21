@@ -167,12 +167,12 @@ impl Workspace {
                 .id(id)
                 .debug_selector(move || id.into())
                 .px_3()
-                .h(px(26.0))
+                .h(crate::ui_scale::px(26.0))
                 .flex()
                 .items_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .when(primary, |el| el.bg(theme.ACCENT).text_color(theme.BG))
                 .when(!primary, |el| {
                     el.bg(theme.TOOL_BG)
@@ -206,7 +206,7 @@ impl Workspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("Allow {} to {list}?", manifest.title)),
                         )
-                        .child(div().text_size(px(12.0)).text_color(theme.TEXT_DIM).child(
+                        .child(div().text_size(crate::ui_scale::px(12.0)).text_color(theme.TEXT_DIM).child(
                             "The applet can only do these things when you press its \
                                  controls. You can revoke this in Settings.",
                         ))
@@ -276,7 +276,7 @@ impl Workspace {
                         .rounded_full()
                         .bg(theme.PANEL_BG)
                         .shadow_md()
-                        .text_size(px(12.0))
+                        .text_size(crate::ui_scale::px(12.0))
                         .child(text),
                 )
                 .into_any_element(),

@@ -53,7 +53,7 @@ fn pill(
         .py(px(3.0))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(10.5))
+        .text_size(crate::ui_scale::px(10.5))
         .when(active, |el| {
             el.bg(theme.ACCENT_DIM).text_color(theme.ACCENT)
         })
@@ -312,14 +312,14 @@ impl Workspace {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(crate::ui_scale::px(13.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(if zh { "背景壁纸" } else { "Wallpaper" }),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(theme.TEXT_DIM)
                             .child(if zh {
                                 "Alt+Shift+W 开关 · Alt+Shift+←/→ 切图"
@@ -469,7 +469,7 @@ impl Workspace {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(crate::ui_scale::px(10.5))
                         .text_color(theme.TEXT_DIM)
                         .child(if zh { "定时切换" } else { "Auto" }),
                 );
@@ -524,7 +524,7 @@ impl Workspace {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(crate::ui_scale::px(10.5))
                         .text_color(theme.TEXT_DIM)
                         .child(interval_label),
                 )
@@ -583,7 +583,7 @@ impl Workspace {
                 if images.len() < 2 {
                     section = section.child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(theme.TEXT_DIM)
                             .child(if zh {
                                 "添加至少 2 张壁纸后自动切换"
@@ -594,7 +594,7 @@ impl Workspace {
                 } else if mode != crate::wallpaper::WallpaperMode::Wallpaper {
                     section = section.child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(theme.TEXT_DIM)
                             .child(if zh {
                                 "切到壁纸模式后生效"
@@ -627,7 +627,7 @@ impl Workspace {
                     section = section.child(
                         div()
                             .debug_selector(|| "wallpaper-auto-status".into())
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(theme.ACCENT)
                             .child(status_text),
                     );
@@ -645,7 +645,7 @@ impl Workspace {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(crate::ui_scale::px(10.5))
                         .text_color(theme.TEXT_DIM)
                         .child(if zh {
                             format!("压暗 {dim}%")
@@ -718,7 +718,7 @@ impl Workspace {
                     .id("wallpaper-current-image")
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.TEXT_DIM)
                     .tooltip(move |_, cx| {
                         cx.new(|_| remotes::HeaderTooltip(tooltip.clone().into()))
@@ -759,7 +759,7 @@ impl Workspace {
                         .py(px(2.0))
                         .rounded_full()
                         .bg(theme.PANEL_BG)
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(theme.TEXT_DIM)
                         .tooltip(move |_, cx| {
                             cx.new(|_| remotes::HeaderTooltip(tooltip.clone().into()))

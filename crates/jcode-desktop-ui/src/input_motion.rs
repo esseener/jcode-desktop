@@ -6,7 +6,7 @@
 //! so an idle window returns to zero draws, and reduced motion disables it.
 use std::time::{Duration, Instant};
 
-use gpui::{Pixels, Point, point, px};
+use gpui::{Pixels, Point, point};
 
 /// Generic example prompts. Shown when there is no personalized work to
 /// suggest (see `crate::example_prompts`), so they must fit any project.
@@ -158,7 +158,7 @@ impl Glide {
         }
         let current = self.position(now).0;
         let far =
-            (to.y - current.y).abs() > line_height * 0.5 || (to.x - current.x).abs() > px(240.);
+            (to.y - current.y).abs() > line_height * 0.5 || (to.x - current.x).abs() > crate::ui_scale::px(240.);
         self.from = if reduce_motion || far { to } else { current };
         self.to = to;
         self.start = now;
@@ -191,6 +191,7 @@ impl Glide {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::px;
 
     const NONE: &[&str] = &[];
 

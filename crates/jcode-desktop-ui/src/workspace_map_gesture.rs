@@ -114,6 +114,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
         let delta = event.delta.pixel_delta(window.line_height());
         self.move_session_map(f32::from(delta.x), f32::from(delta.y), cx);
         window.prevent_default();

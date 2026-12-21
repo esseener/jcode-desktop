@@ -692,7 +692,7 @@ impl Panel {
                     .flex_wrap()
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(crate::ui_scale::px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(if jcode_desktop_i18n::is_zh() {
@@ -704,7 +704,7 @@ impl Panel {
                     .child(
                         div()
                             .debug_selector(|| "orchestration-summary".into())
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .child(summary),
                     ),
@@ -750,7 +750,7 @@ impl Panel {
             } else {
                 theme.BG
             })
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|el| {
@@ -771,7 +771,7 @@ impl Panel {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT_DIM)
                     .child(crate::tr("Main model:")),
             )
@@ -785,7 +785,7 @@ impl Panel {
                     .py(px(2.5))
                     .rounded_full()
                     .bg(theme.PANEL_BG)
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT)
                     .child(model_label),
             )
@@ -799,7 +799,7 @@ impl Panel {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT_DIM)
                     .child(crate::tr("Orchestration mode:")),
             );
@@ -814,7 +814,7 @@ impl Panel {
                         .rounded_full()
                         .bg(theme.PANEL_BG)
                         .text_color(theme.WARN)
-                        .text_size(px(11.))
+                        .text_size(crate::ui_scale::px(11.))
                         .child(crate::tr("Antigravity ACP does not support Jcode Swarm")),
                 )
                 .child(switch_to_swarm_model_pill(cx));
@@ -834,7 +834,7 @@ impl Panel {
                 .rounded_full()
                 .bg(theme.ACCENT_DIM)
                 .text_color(theme.ACCENT)
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(|el| {
@@ -865,7 +865,7 @@ impl Panel {
                 .rounded_full()
                 .bg(theme.ACCENT)
                 .text_color(theme.BG)
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(|el| {
@@ -894,7 +894,7 @@ impl Panel {
                         .rounded_full()
                         .bg(theme.PANEL_BG)
                         .text_color(theme.TEXT_DIM)
-                        .text_size(px(11.))
+                        .text_size(crate::ui_scale::px(11.))
                         .child(crate::tr("Single-agent mode")),
                 )
                 .child(enable);
@@ -908,7 +908,7 @@ impl Panel {
                         .rounded_full()
                         .bg(theme.PANEL_BG)
                         .text_color(theme.WARN)
-                        .text_size(px(11.))
+                        .text_size(crate::ui_scale::px(11.))
                         .child(crate::tr("Current model does not support the Swarm effort")),
                 )
                 .child(switch_to_swarm_model_pill(cx));
@@ -924,7 +924,7 @@ impl Panel {
             .bg(theme.HEADER_BG)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT)
                     .child(crate::tr("Current conversation · main model & mode")),
@@ -953,7 +953,7 @@ impl Panel {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr("Coordinator effort (swarm)")),
                     )
@@ -965,7 +965,7 @@ impl Panel {
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(theme.TEXT_DIM)
                     .child(crate::tr(
                         "Coordinator thinking depth in swarm mode (single-agent mode uses the bottom composer picker)",
@@ -975,7 +975,7 @@ impl Panel {
             current_card = current_card.child(
                 div()
                     .debug_selector(|| "orchestration-acp-explanation".into())
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(theme.TEXT_DIM)
                     .child(explanation),
             );
@@ -984,7 +984,7 @@ impl Panel {
             current_card = current_card.child(
                 div()
                     .debug_selector(|| "orchestration-swarm-explanation".into())
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(theme.TEXT_DIM)
                     .child(crate::tr(
                         "On-demand swarm active: when you assign a parallelizable task, the coordinator spawns workers using the settings below (simple chat stays single-agent).",
@@ -995,7 +995,7 @@ impl Panel {
             current_card = current_card.child(
                 div()
                     .debug_selector(|| "orchestration-main-notice".into())
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(if notice.ok { theme.OK } else { theme.ERROR })
                     .child(notice.text.clone()),
             );
@@ -1016,7 +1016,7 @@ impl Panel {
                 theme.PANEL_BG
             })
             .text_color(if enabled { theme.ACCENT } else { theme.TEXT_DIM })
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .cursor_pointer()
             .hover(|el| {
                 el.bg(Theme::global().ACCENT_DIM)
@@ -1037,7 +1037,7 @@ impl Panel {
                 .py(px(2.5))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .bg(if selected {
                     theme.ACCENT_DIM
                 } else {
@@ -1070,14 +1070,14 @@ impl Panel {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(crate::tr("Global orchestration settings")),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(crate::ui_scale::px(10.5))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr(
                                 "Models, thinking depth, and concurrency used when the main agent dispatches subagents",
@@ -1152,7 +1152,7 @@ impl Panel {
         if let Some(notice) = &notice {
             config_card = config_card.child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(if notice.ok { theme.OK } else { theme.ERROR })
                     .child(notice.text.clone()),
             );
@@ -1171,14 +1171,14 @@ impl Panel {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(crate::tr("Live session monitor")),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(crate::ui_scale::px(10.5))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr(
                                 "Live and idle sessions with todo progress. Subagents dispatched by swarm orchestration appear here in real time; click any card to jump to its conversation.",
@@ -1189,7 +1189,7 @@ impl Panel {
             monitor = monitor.child(
                 div()
                     .mt_1()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .text_color(theme.TEXT_DIM)
                     .child(if state.loaded {
                         crate::tr("No live sessions.")
@@ -1870,7 +1870,7 @@ fn header_button(
         .rounded_full()
         .bg(theme.PANEL_BG)
         .text_color(theme.TEXT_DIM)
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .cursor_pointer()
         .hover(|el| {
             el.bg(Theme::global().ACCENT_DIM)
@@ -1981,7 +1981,7 @@ impl Render for EffortTooltip {
             .bg(theme.HEADER_BG)
             .border_1()
             .border_color(theme.PANEL_BORDER)
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(theme.TEXT_DIM)
             .child(self.0.clone())
     }
@@ -2014,7 +2014,7 @@ fn effort_pill_group(
             .py(px(2.5))
             .rounded_full()
             .cursor_pointer()
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .bg(if is_selected {
                 theme.ACCENT_DIM
             } else {
@@ -2050,7 +2050,7 @@ fn setting_row(label: &'static str, control: impl IntoElement) -> impl IntoEleme
         .child(
             div()
                 .flex_none()
-                .text_size(px(11.5))
+                .text_size(crate::ui_scale::px(11.5))
                 .text_color(theme.TEXT)
                 .child(label),
         )
@@ -2088,7 +2088,7 @@ fn render_model_setting_row(
             theme.PANEL_BG
         })
         .text_color(if open { theme.ACCENT } else { theme.TEXT })
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .cursor_pointer()
         .hover(|el| {
             el.bg(Theme::global().ACCENT_DIM)
@@ -2112,7 +2112,7 @@ fn render_model_setting_row(
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(crate::ui_scale::px(11.5))
                         .text_color(theme.TEXT)
                         .child(label),
                 )
@@ -2222,7 +2222,7 @@ fn picker_toggle_pill(
         .py(px(2.))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(10.5))
+        .text_size(crate::ui_scale::px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .bg(theme.HEADER_BG)
         .text_color(theme.TEXT_DIM)
@@ -2272,7 +2272,7 @@ fn render_picker_header(
                 .py(px(2.))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(10.5))
+                .text_size(crate::ui_scale::px(10.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -2320,7 +2320,7 @@ fn render_picker_header(
                 .py(px(2.))
                 .rounded_full()
                 .bg(theme.HEADER_BG)
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.OK)
                 .child(crate::tr("✓ Swarm supported")),
@@ -2350,7 +2350,7 @@ fn picker_pill_label(
     if let Some(provider) = &option.provider_suffix {
         content = content.child(
             div()
-                .text_size(px(9.5))
+                .text_size(crate::ui_scale::px(9.5))
                 .text_color(theme.TEXT_FAINT)
                 .child(format!("({provider})")),
         );
@@ -2385,6 +2385,7 @@ fn picker_scroll_body(
         .pr(px(crate::scrollbar::GUTTER))
         .on_scroll_wheel(cx.listener(
             |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
                 let handle = this.current_runtime(cx).picker_scroll;
                 let max = f32::from(handle.max_offset().y).max(0.0);
                 let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
@@ -2404,7 +2405,7 @@ fn picker_scroll_body(
             .gap(px(3.))
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(crate::ui_scale::px(10.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT_FAINT)
                     .child(group.label.clone()),
@@ -2470,7 +2471,7 @@ fn render_model_options(
     if routes.is_empty() {
         return container.child(
             div()
-                .text_size(px(10.5))
+                .text_size(crate::ui_scale::px(10.5))
                 .text_color(theme.TEXT_FAINT)
                 .child(crate::tr(
                     "Pick a model from an open conversation first, or use Accounts on the left to configure models.",
@@ -2523,7 +2524,7 @@ fn role_picker_option_pill(
         .py(px(2.5))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .bg(if selected {
             theme.ACCENT_DIM
         } else {
@@ -2556,7 +2557,7 @@ fn switch_to_swarm_model_pill(cx: &mut Context<Panel>) -> impl IntoElement {
         .rounded_full()
         .bg(theme.ACCENT)
         .text_color(theme.BG)
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|el| {
@@ -2601,7 +2602,7 @@ fn render_main_model_options(
         picker = picker.child(
             div()
                 .debug_selector(|| "orchestration-main-model-hint".into())
-                .text_size(px(10.5))
+                .text_size(crate::ui_scale::px(10.5))
                 .text_color(theme.TEXT_DIM)
                 .child(crate::tr(
                     "No direct Swarm-capable models connected yet (e.g. OpenAI / Claude / OpenRouter / DeepSeek). Add one via Accounts on the left.",
@@ -2611,7 +2612,7 @@ fn render_main_model_options(
     if routes.is_empty() {
         return picker.child(
             div()
-                .text_size(px(10.5))
+                .text_size(crate::ui_scale::px(10.5))
                 .text_color(theme.TEXT_FAINT)
                 .child(crate::tr(
                     "Pick a model from an open conversation first, or use Accounts on the left to configure models.",
@@ -2647,7 +2648,7 @@ fn render_main_model_options(
                 .py(px(2.5))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .bg(if supports_swarm {
                     theme.ACCENT_DIM
                 } else {
@@ -2717,7 +2718,7 @@ fn model_option_pill(
         .py(px(2.5))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .bg(if selected {
             theme.ACCENT_DIM
         } else {
@@ -2778,7 +2779,7 @@ fn render_session(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(crate::ui_scale::px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.TEXT)
                         .child(session.title.clone()),
@@ -2787,7 +2788,7 @@ fn render_session(
                     row.child(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .child(format!("{done}/{total}")),
                     )
@@ -2797,7 +2798,7 @@ fn render_session(
         card = card.child(
             div()
                 .truncate()
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .text_color(theme.TEXT_FAINT)
                 .child(short_dir(dir)),
         );
@@ -2805,7 +2806,7 @@ fn render_session(
     if total == 0 {
         return card.child(
             div()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(theme.TEXT_FAINT)
                 .child(crate::tr("No todos")),
         );
@@ -2843,7 +2844,7 @@ fn status_pill(index: usize, running: bool) -> impl IntoElement {
         .flex()
         .items_center()
         .gap_1()
-        .text_size(px(10.))
+        .text_size(crate::ui_scale::px(10.))
         .text_color(color)
         .child(div().size(px(6.)).rounded_full().bg(color))
         .child(crate::tr(if running { "running" } else { "idle" }))
@@ -2863,7 +2864,7 @@ fn render_todo(todo: &UnfinishedTodo) -> impl IntoElement {
         .flex()
         .items_start()
         .gap_2()
-        .text_size(px(12.))
+        .text_size(crate::ui_scale::px(12.))
         .text_color(text)
         .child(
             div()

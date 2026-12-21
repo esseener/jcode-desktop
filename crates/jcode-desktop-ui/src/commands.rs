@@ -127,6 +127,12 @@ pub(crate) const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::hidden("/thinking", "Alias for /thinking-display"),
     RegisteredCommand::hidden("/reasoning", "Alias for /thinking-display"),
+    RegisteredCommand::public(
+        "/collapse-process",
+        "Collapse intermediate thinking and tool steps (on/off/toggle)",
+    ),
+    RegisteredCommand::hidden("/steps", "Alias for /collapse-process"),
+    RegisteredCommand::hidden("/collapse", "Alias for /collapse-process"),
     RegisteredCommand::public("/cancel", "Cancel the current prompt or operation"),
     RegisteredCommand::public("/clear", "Clear conversation history"),
     RegisteredCommand::public("/cls", "Clear the view only, keeping context"),

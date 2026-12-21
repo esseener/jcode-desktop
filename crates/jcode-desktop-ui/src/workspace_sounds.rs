@@ -103,19 +103,13 @@ mod tests {
         });
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("settings-sounds-preview").is_none());
-        let button = vcx.debug_bounds("settings-sounds").unwrap();
-        vcx.simulate_click(button.center(), gpui::Modifiers::default());
-        vcx.run_until_parked();
+        super::super::tests::click_settings_control(vcx, "settings-sounds");
         assert!(workspace.read_with(vcx, |_, cx| sounds::enabled(cx)));
-        let button = vcx.debug_bounds("settings-sounds-preview").unwrap();
-        vcx.simulate_click(button.center(), gpui::Modifiers::default());
-        vcx.run_until_parked();
+        super::super::tests::click_settings_control(vcx, "settings-sounds-preview");
         workspace.update(vcx, |_, cx| {
             assert_eq!(sounds::drain_requested(cx), [Cue::Complete, Cue::Complete]);
         });
-        let button = vcx.debug_bounds("settings-sounds").unwrap();
-        vcx.simulate_click(button.center(), gpui::Modifiers::default());
-        vcx.run_until_parked();
+        super::super::tests::click_settings_control(vcx, "settings-sounds");
         assert!(!workspace.read_with(vcx, |_, cx| sounds::enabled(cx)));
         assert!(vcx.debug_bounds("settings-sounds-preview").is_none());
     }

@@ -888,7 +888,7 @@ impl Workspace {
             .p_2()
             .rounded_lg()
             .bg(theme.PANEL_BG)
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .child(
                 div()
                     .flex()
@@ -898,7 +898,7 @@ impl Workspace {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(weixin_text(zh, "微信连接", "WeChat Bridge")),
@@ -910,7 +910,7 @@ impl Workspace {
                             .px_2()
                             .py(px(2.0))
                             .rounded_full()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(status_color)
                             .when(status_active, |el| el.bg(theme.ACCENT_DIM))
                             .when(!status_active, |el| el.bg(theme.TOOL_BG))
@@ -919,8 +919,8 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(px(10.0))
-                    .line_height(px(15.0))
+                    .text_size(crate::ui_scale::px(10.0))
+                    .line_height(crate::ui_scale::px(15.0))
                     .text_color(theme.TEXT_DIM)
                     .child(weixin_text(
                         zh,
@@ -1129,7 +1129,7 @@ impl Workspace {
                 .child(div().text_color(theme.TEXT).child(account_line))
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(theme.TEXT_DIM)
                         .child(weixin_text(
                             zh,
@@ -1141,7 +1141,7 @@ impl Workspace {
                 info = info.child(
                     div()
                         .debug_selector(|| "settings-weixin-working-dir".into())
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(theme.TEXT_DIM)
                         .truncate()
                         .child(format!(
@@ -1168,7 +1168,7 @@ impl Workspace {
                 info = info.child(
                     div()
                         .debug_selector(|| "settings-weixin-active-session".into())
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(theme.TEXT_DIM)
                         .truncate()
                         .child(line),
@@ -1295,7 +1295,7 @@ impl Workspace {
                     .rounded_md()
                     .bg(theme.ERROR_BG)
                     .text_color(theme.ERROR)
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .truncate()
                     .child(error),
             );
@@ -1335,7 +1335,7 @@ fn action_pill(
         .py(px(4.0))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(10.5))
+        .text_size(crate::ui_scale::px(10.5))
         .when(primary, |el| {
             el.bg(Theme::global().ACCENT).text_color(Theme::global().BG)
         })

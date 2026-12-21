@@ -193,7 +193,7 @@ impl Panel {
                 .py_1()
                 .bg(theme.ACCENT.opacity(0.12))
                 .text_color(theme.ACCENT)
-                .text_xs()
+                .text_size(crate::ui_scale::px(12.0))
                 .child(format!("Offline preview · {}", state.id()))
                 .child(
                     div()

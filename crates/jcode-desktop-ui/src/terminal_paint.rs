@@ -33,7 +33,7 @@ impl Scene {
                 window.paint_quad(quad);
             }
             for (origin, line) in self.lines {
-                let _ = line.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx);
+                let _ = line.paint(origin, scaled_line_height(), TextAlign::Left, None, window, cx);
             }
             for (image_bounds, image) in self.images {
                 let _ =
@@ -116,10 +116,10 @@ impl TerminalPanel {
         let theme = Theme::global();
         let mut style = window.text_style();
         style.font_family = theme.FONT_MONO.into();
-        style.font_size = px(FONT_SIZE).into();
+        style.font_size = scaled_font_size().into();
         let cell_width = window
             .text_system()
-            .shape_line("M".into(), px(FONT_SIZE), &[style.to_run(1)], None)
+            .shape_line("M".into(), scaled_font_size(), &[style.to_run(1)], None)
             .width
             .max(px(1.));
         self.resize(bounds, cell_width, cx);
@@ -182,10 +182,10 @@ impl TerminalPanel {
                         col += 1;
                     }
                 }
-                let origin = bounds.origin + point(cell_width * start_col, px(LINE_HEIGHT) * row);
+                let origin = bounds.origin + point(cell_width * start_col, scaled_line_height() * row);
                 let run_bounds = Bounds::new(
                     origin,
-                    size(cell_width * (col - start_col), px(LINE_HEIGHT)),
+                    size(cell_width * (col - start_col), scaled_line_height()),
                 );
                 if colors.bg != base_bg {
                     scene.backgrounds.push(fill(run_bounds, rgb(colors.bg)));
@@ -221,7 +221,7 @@ impl TerminalPanel {
                 };
                 let shaped = window.text_system().shape_line(
                     text.into(),
-                    px(FONT_SIZE),
+                    scaled_font_size(),
                     &[run],
                     ascii.then_some(cell_width),
                 );
@@ -237,11 +237,11 @@ impl TerminalPanel {
                     bounds.origin
                         + point(
                             cell_width * placement.col,
-                            px(LINE_HEIGHT * placement.row as f32),
+                            scaled_line_height() * placement.row as f32,
                         ),
                     size(
                         cell_width * placement.cols.max(1),
-                        px(LINE_HEIGHT) * placement.rows.max(1),
+                        scaled_line_height() * placement.rows.max(1),
                     ),
                 );
                 let visible = bounds.intersect(&image_bounds);
@@ -251,20 +251,20 @@ impl TerminalPanel {
             }
         }
         if show_cursor {
-            let origin = bounds.origin + point(cell_width * cursor.0, px(LINE_HEIGHT) * cursor.1);
+            let origin = bounds.origin + point(cell_width * cursor.0, scaled_line_height() * cursor.1);
             let cursor_color = theme.CURSOR;
             if !focused {
                 // A hollow cursor preserves position without pretending this pane has focus.
                 for rect in [
                     Bounds::new(origin, size(cell_width, px(1.))),
                     Bounds::new(
-                        origin + point(px(0.), px(LINE_HEIGHT - 1.)),
+                        origin + point(px(0.), scaled_line_height() - px(1.)),
                         size(cell_width, px(1.)),
                     ),
-                    Bounds::new(origin, size(px(1.), px(LINE_HEIGHT))),
+                    Bounds::new(origin, size(px(1.), scaled_line_height())),
                     Bounds::new(
                         origin + point(cell_width - px(1.), px(0.)),
-                        size(px(1.), px(LINE_HEIGHT)),
+                        size(px(1.), scaled_line_height()),
                     ),
                 ] {
                     scene.decorations.push(fill(rect, cursor_color));
@@ -272,12 +272,12 @@ impl TerminalPanel {
             } else {
                 match self.terminal.cursor_style {
                     CursorStyle::Bar => scene.decorations.push(fill(
-                        Bounds::new(origin, size(px(2.), px(LINE_HEIGHT))),
+                        Bounds::new(origin, size(px(2.), scaled_line_height())),
                         cursor_color,
                     )),
                     CursorStyle::Underline => scene.decorations.push(fill(
                         Bounds::new(
-                            origin + point(px(0.), px(LINE_HEIGHT - 2.)),
+                            origin + point(px(0.), scaled_line_height() - px(2.)),
                             size(cell_width, px(2.)),
                         ),
                         cursor_color,
@@ -296,17 +296,17 @@ impl TerminalPanel {
             style.color = theme.TEXT_DIM.into();
             let shaped = window.text_system().shape_line(
                 text.clone().into(),
-                px(FONT_SIZE),
+                scaled_font_size(),
                 &[style.to_run(text.len())],
                 None,
             );
             let origin = if self.exited {
-                point(bounds.origin.x, bounds.bottom() - px(LINE_HEIGHT))
+                point(bounds.origin.x, bounds.bottom() - scaled_line_height())
             } else {
                 bounds.origin
             };
             scene.backgrounds.push(fill(
-                Bounds::new(origin, size(bounds.size.width, px(LINE_HEIGHT))),
+                Bounds::new(origin, size(bounds.size.width, scaled_line_height())),
                 background,
             ));
             scene.lines.push((origin, shaped));

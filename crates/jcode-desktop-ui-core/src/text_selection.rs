@@ -812,10 +812,10 @@ pub fn selectable_with_underlay(
 /// A pill centered over the copied text, drawn above other content.
 fn copied_pill(selected: Bounds<Pixels>) -> gpui::AnyElement {
     let theme = Theme::global();
-    let height = 22.;
+    let height = crate::ui_scale::size_f32(22.);
     // A fixed box centered on the selection centers the pill without
     // measuring its text first.
-    let slot = gpui::size(px(160.), px(height));
+    let slot = gpui::size(crate::ui_scale::px(160.), px(height));
     let center = selected.center();
     let origin = gpui::point(center.x - slot.width / 2., center.y - slot.height / 2.);
     use gpui::AnimationExt as _;
@@ -831,8 +831,8 @@ fn copied_pill(selected: Bounds<Pixels>) -> gpui::AnyElement {
         .shadow_md()
         .font_family(theme.FONT_MONO)
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_size(px(12.))
-        .line_height(px(16.))
+        .text_size(crate::ui_scale::px(12.))
+        .line_height(crate::ui_scale::px(16.))
         .text_color(theme.BG)
         .whitespace_nowrap()
         .child("\u{2713} Copied")

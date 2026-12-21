@@ -778,7 +778,7 @@ impl Graph {
             .flex_col()
             .overflow_hidden()
             .track_focus(focus)
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(t.TEXT_DIM)
             .child(
                 div()
@@ -791,7 +791,7 @@ impl Graph {
                     .gap_3()
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(crate::ui_scale::px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.TEXT)
                             .child(crate::tr("Swarm graph")),
@@ -1353,6 +1353,7 @@ impl Graph {
                     div()
                         .id("swarm-graph")
                         .debug_selector(|| "swarm-graph".into())
+                        .relative()
                         .size_full()
                         .overflow_scroll()
                         .map(|mut el| {
@@ -1384,7 +1385,7 @@ impl Graph {
                         }))
                         .on_scroll_wheel(cx.listener(
                             |panel, event: &ScrollWheelEvent, window, cx| {
-                                if event.modifiers.control || event.modifiers.platform {
+                                if crate::ui_scale::is_zoom_modifier(event.modifiers) {
                                     if let Some(state) = panel.orchestration.as_mut()
                                         && let Some(g) = state.graph.as_mut()
                                     {
@@ -1481,7 +1482,8 @@ impl Graph {
                                 .items_center()
                                 .justify_center()
                                 .child(plane),
-                        ),
+                        )
+                        .child(crate::ui_scale::local_zoom_guard_for_scroll(&state.scroll)),
                 ),
         );
         if shows_single_hint(nodes.len(), playing.is_some()) {

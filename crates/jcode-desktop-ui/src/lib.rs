@@ -63,7 +63,7 @@ pub(crate) use jcode_desktop_model::{
 // crates can depend on it without the whole UI.
 pub(crate) use jcode_desktop_ui_core::{
     animation_clock, config, image_cache, prompt_background, pulse_text, render_stats, scrollbar,
-    text_selection, theme, transition, wallpaper,
+    text_selection, theme, transition, ui_scale, wallpaper,
 };
 // Feature leaves with no Panel/Workspace involvement, in their own crates.
 pub use jcode_desktop_accounts_ui::login_input;
@@ -107,9 +107,9 @@ use workspace::{
     FocusRight, FocusUp, ForkPanel, MaximizeWidth, MovePanelDown, MovePanelLeft, MovePanelRight,
     MovePanelToFirst, MovePanelToLast, MovePanelUp, NewHelpSession, NewPanel,
     NewPanelInPinnedDirectory, NewTerminal, NextWallpaper, OpenFolder, OpenGmail,
-    OpenOrchestration, OpenTodoist, PrevWallpaper, Quit, ToggleHints, ToggleOverview,
+    OpenOrchestration, OpenTodoist, PrevWallpaper, Quit, ResetZoom, ToggleHints, ToggleOverview,
     ToggleShowcase, ToggleSidebar, ToggleWallpaper, WidthPreset1, WidthPreset2, WidthPreset3,
-    WidthPreset4, Workspace,
+    WidthPreset4, Workspace, ZoomIn, ZoomOut,
 };
 
 // GPUI appends bindings to an app-global vector. Opening another window must
@@ -256,6 +256,10 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-n", NewPanel, None),
         KeyBinding::new("ctrl-t", NewPanel, None),
         KeyBinding::new("ctrl-o", OpenFolder, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ResetZoom, None),
     ]);
 
     // GPUI names the native macOS Command modifier `cmd`. Keep these explicit
@@ -291,6 +295,10 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-/", ToggleHints, None),
         KeyBinding::new("cmd-shift-q", Quit, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ResetZoom, None),
     ]);
 }
 
@@ -480,4 +488,45 @@ pub fn plugin_api() -> PluginApi {
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn jcode_desktop_ui_plugin() -> PluginApi {
     plugin_api()
+}
+
+#[cfg(test)]
+pub(crate) struct DisplayScaleTestGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev_scale: f32,
+    prev_collapse: bool,
+}
+
+#[cfg(test)]
+impl DisplayScaleTestGuard {
+    pub(crate) fn lock() -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev_scale = crate::config::text_scale();
+        let prev_collapse = crate::config::display().collapse_process;
+        crate::ui_scale::reset_wheel_accumulator();
+        crate::ui_scale::clear_zoom_hud();
+        Self {
+            _lock: lock,
+            prev_scale,
+            prev_collapse,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for DisplayScaleTestGuard {
+    fn drop(&mut self) {
+        if crate::config::display().collapse_process != self.prev_collapse {
+            let _ = crate::config::set_display(
+                "collapse_process",
+                if self.prev_collapse { "on" } else { "off" },
+            );
+        }
+        crate::config::set_text_scale_memory(self.prev_scale);
+        crate::ui_scale::reset_wheel_accumulator();
+        crate::ui_scale::clear_zoom_hud();
+    }
 }

@@ -143,7 +143,7 @@ impl Workspace {
                 div()
                     .id("sidebar-account")
                     .debug_selector(|| "sidebar-account".into())
-                    .h(px(40.0))
+                    .h(crate::ui_scale::px(40.0))
                     .pl(px(8.0))
                     .pr_3()
                     .flex()
@@ -196,7 +196,7 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "sidebar-account-avatar".into())
-                            .size(px(26.0))
+                            .size(crate::ui_scale::px(26.0))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -207,7 +207,7 @@ impl Workspace {
                             } else {
                                 theme.PANEL_BG
                             })
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(ink)
                             .child(account.initial(show_email)),
                     )
@@ -221,8 +221,8 @@ impl Workspace {
                                 div()
                                     .debug_selector(|| "sidebar-account-name".into())
                                     .truncate()
-                                    .text_size(px(11.0))
-                                    .line_height(px(14.0))
+                                    .text_size(crate::ui_scale::px(11.0))
+                                    .line_height(crate::ui_scale::px(14.0))
                                     .text_color(ink)
                                     .child(account.title(show_email)),
                             )
@@ -230,8 +230,8 @@ impl Workspace {
                                 div()
                                     .debug_selector(|| "sidebar-account-detail".into())
                                     .truncate()
-                                    .text_size(px(9.0))
-                                    .line_height(px(12.0))
+                                    .text_size(crate::ui_scale::px(9.0))
+                                    .line_height(crate::ui_scale::px(12.0))
                                     .text_color(theme.TEXT_DIM)
                                     .child(account.detail()),
                             ),

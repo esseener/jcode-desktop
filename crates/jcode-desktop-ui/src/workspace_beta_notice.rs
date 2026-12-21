@@ -9,12 +9,12 @@ fn countdown_ring(progress: f32) -> gpui::AnyElement {
     let remaining = (1.0 - progress).clamp(0.0, 1.0);
     div()
         .relative()
-        .size(px(28.0))
+        .size(crate::ui_scale::px(28.0))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .text_size(crate::ui_scale::px(12.0))
         .child(format!("{:.0}", (remaining * 3.0).ceil()))
         .child(
             gpui::canvas(
@@ -111,7 +111,7 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "desktop-beta-title".into())
-                            .text_size(px(13.0))
+                            .text_size(crate::ui_scale::px(13.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(crate::tr("Jcode Desktop is in beta testing")),
@@ -119,7 +119,7 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "desktop-beta-message".into())
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr(
                                 "Expect bugs. Please report anything that goes wrong.",

@@ -902,7 +902,7 @@ impl Panel {
             if matches!(status, ConnectionStatus::Expired | ConnectionStatus::Failed) {
                 body = body.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .text_color(theme.TEXT_DIM)
                         .child(status.detail()),
                 );
@@ -954,12 +954,12 @@ impl Panel {
                     }
                 }))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|event, _, cx| { if !crate::ui_scale::is_zoom_modifier(event.modifiers) { cx.stop_propagation(); } })
                 .flex()
                 .flex_col()
                 .p_4()
                 .gap_3()
-                .text_size(px(14.))
+                .text_size(crate::ui_scale::px(14.))
                 .text_color(theme.TEXT)
                 .child(
                     div()
@@ -1059,7 +1059,7 @@ fn login_method_icon(method: LoginMethod) -> gpui::AnyElement {
         .flex()
         .items_center()
         .gap_1p5()
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .text_color(Theme::global().TEXT_DIM)
         .child(if method == LoginMethod::ApiKey {
             gpui::svg()

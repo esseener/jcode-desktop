@@ -51,7 +51,7 @@ pub fn voice_shortcut_keycap(color: gpui::Hsla, theme: &Theme) -> gpui::AnyEleme
         .debug_selector(|| "voice-shortcut".into())
         .flex_none()
         .whitespace_nowrap()
-        .text_size(px(10.5))
+        .text_size(jcode_desktop_ui_core::ui_scale::px(10.5))
         .font_family(theme.FONT_MONO)
         .text_color(color)
         .child(VOICE_SHORTCUT_KEYCAP)
@@ -74,7 +74,7 @@ impl Render for VoiceTooltip {
             .p_2()
             .rounded_md()
             .bg(Theme::global().HEADER_BG)
-            .text_size(px(12.))
+            .text_size(jcode_desktop_ui_core::ui_scale::px(12.))
             .text_color(Theme::global().TEXT)
             .child(self.0.clone())
     }

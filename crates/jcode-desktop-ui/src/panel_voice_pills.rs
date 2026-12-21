@@ -255,7 +255,7 @@ impl Panel {
                 .flex_shrink_0()
                 .truncate()
                 .font_family(theme.FONT_MONO)
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .text_color(theme.TEXT_DIM)
                 .tooltip(move |_, cx| cx.new(|_| VoiceTooltip(tooltip.clone())).into())
                 .child(cost_summary(trace, waiting)),
@@ -307,13 +307,13 @@ impl Panel {
                     div()
                         .debug_selector(move || format!("voice-action-rank-{}", index + 1))
                         .flex_none()
-                        .size(px(18.))
+                        .size(crate::ui_scale::px(18.))
                         .rounded_full()
                         .bg(background)
                         .font_family(theme.FONT_MONO)
                         .text_center()
-                        .text_size(px(10.))
-                        .line_height(px(18.))
+                        .text_size(crate::ui_scale::px(10.))
+                        .line_height(crate::ui_scale::px(18.))
                         .text_color(theme.TEXT_DIM)
                         .child((index + 1).to_string()),
                 )
@@ -341,7 +341,7 @@ impl Panel {
                             div()
                                 .flex_shrink_0()
                                 .font_family(theme.FONT_MONO)
-                                .text_size(px(10.))
+                                .text_size(crate::ui_scale::px(10.))
                                 .text_color(if pill.winner {
                                     theme.ACCENT
                                 } else {
@@ -382,10 +382,10 @@ impl Panel {
             .bg(theme.PANEL_BG)
             .shadow_md()
             .text_color(theme.TEXT)
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|event, _, cx| { if !crate::ui_scale::is_zoom_modifier(event.modifiers) { cx.stop_propagation(); } })
             .child(
                 div()
                     .flex()
@@ -415,13 +415,13 @@ impl Panel {
                             .debug_selector(|| "voice-trace-expand".into())
                             .flex_shrink_0()
                             .px(px(8.))
-                            .h(px(18.))
+                            .h(crate::ui_scale::px(18.))
                             .flex()
                             .items_center()
                             .rounded_full()
                             .bg(theme.ACCENT_DIM.opacity(0.5))
                             .cursor_pointer()
-                            .text_size(px(10.))
+                            .text_size(crate::ui_scale::px(10.))
                             .text_color(theme.TEXT_DIM)
                             .hover(|el| el.bg(theme.ACCENT_DIM).text_color(theme.TEXT))
                             .on_click(cx.listener(|panel, _, _, cx| {
@@ -461,7 +461,7 @@ impl Panel {
                         .debug_selector(|| "voice-status".into())
                         .min_w_0()
                         .truncate()
-                        .text_size(px(10.))
+                        .text_size(crate::ui_scale::px(10.))
                         .child(super::global_pill_error(&error)),
                 )
             })

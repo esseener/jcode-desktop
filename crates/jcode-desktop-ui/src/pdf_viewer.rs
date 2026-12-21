@@ -208,7 +208,7 @@ impl Render for PdfViewer {
             .gap_1()
             .px_3()
             .py_2()
-            .text_size(px(12.))
+            .text_size(crate::ui_scale::px(12.))
             .text_color(Theme::global().TEXT)
             .children(
                 [
@@ -290,10 +290,21 @@ impl Render for PdfViewer {
         let mut contents = div()
             .id("pdf-viewport")
             .debug_selector(|| "pdf-viewport".into())
+            .relative()
             .size_full()
             .overflow_scroll()
             .track_scroll(&self.scroll)
-            .p_3();
+            .p_3()
+            .on_scroll_wheel(cx.listener(|viewer, event: &gpui::ScrollWheelEvent, window, cx| {
+                if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                    let delta = event.delta.pixel_delta(px(20.0));
+                    let factor = (f32::from(delta.y) * 0.01).clamp(-1.0, 1.0).exp();
+                    viewer.zoom(viewer.state.zoom * factor, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(crate::ui_scale::local_zoom_guard_for_scroll(&self.scroll));
         if let Some(image) = &self.image {
             contents = contents.child(
                 // GPUI substitutes the raster's intrinsic height when an img has

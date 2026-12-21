@@ -17,6 +17,11 @@ pub(super) struct TranscriptTextDocument {
 }
 
 impl TranscriptTextDocument {
+    pub(super) fn invalidate(&mut self) {
+        self.rows.clear();
+        self.order.clear();
+        self.settled_revision = None;
+    }
     /// Return a replacement only when text, disclosure state, or row order
     /// changes. Settled markdown is not reparsed on pointer/animation frames.
     pub(super) fn sync(
@@ -43,6 +48,7 @@ impl TranscriptTextDocument {
             };
             let prompt_expanded = expanded_prompts.contains(&(row.index, false));
             let tool_expanded = match item {
+                item if is_process_group_item(item) => false,
                 Item::Tool { call_id, name, .. } => {
                     expanded_tools.contains(call_id)
                         ^ (name == "agentgrep" && display.show_agentgrep_output)
@@ -210,6 +216,16 @@ pub(super) fn segments_with_display(
             error,
             ..
         } => {
+            if name == PROCESS_GROUP_TOOL {
+                push(format!("process-{index}-summary"), input.clone());
+                if let Some(error) = error {
+                    push(
+                        format!("process-{index}-error"),
+                        condense(&strip_ansi(error), 300),
+                    );
+                }
+                return result;
+            }
             // These cards have their own controls. The raw invocation isn't
             // visible transcript text (HTML has an explicit Copy button).
             if name == "todo" || name == "inline_html" {
@@ -616,6 +632,59 @@ mod tests {
             segments(&tool, 12, false, false)
                 .iter()
                 .all(|(key, _)| key.contains("replacement-call"))
+        );
+    }
+
+    #[test]
+    fn process_header_document_matches_collapsed_and_expanded_rows() {
+        let mut cache = TranscriptTextDocument::default();
+        let items: Transcript = vec![
+            Item::User("Prompt".into()),
+            tool(),
+            Item::Assistant("Answer".into()),
+        ]
+        .into();
+        let prompts = HashSet::new();
+        let tools = HashSet::new();
+        let base = rows(&items);
+        let header_index = usize::MAX - 2;
+        let header = TranscriptRenderRow {
+            index: header_index,
+            source: TranscriptRowSource::Owned(Box::new(Item::Tool {
+                call_id: "process:1".into(),
+                name: PROCESS_GROUP_TOOL.to_owned(),
+                input: "2 steps bash".into(),
+                output: "0:1:1:0".into(),
+                done: true,
+                error: None,
+            })),
+            role: None,
+            show_label: false,
+        };
+        let collapsed_rows = vec![base[0].clone(), header.clone(), base[2].clone()];
+        let doc = cache.sync(&items, &collapsed_rows, &prompts, &tools).unwrap();
+        let summary_key = format!("process-{header_index}-summary");
+        assert!(
+            doc.iter()
+                .any(|(key, text)| key.as_ref() == summary_key && text.contains("bash"))
+        );
+        assert!(!doc.iter().any(|(_, text)| text.contains("hidden output")));
+        assert!(!doc.iter().any(|(key, _)| key.as_ref() == "tool-summary-1"));
+        let expanded_rows = vec![
+            base[0].clone(),
+            header,
+            base[1].clone(),
+            base[2].clone(),
+        ];
+        let expanded = cache.sync(&items, &expanded_rows, &prompts, &tools).unwrap();
+        let keys: HashSet<_> = expanded.iter().map(|(key, _)| key.as_ref()).collect();
+        assert_eq!(keys.len(), expanded.len(), "selection keys stay unique");
+        assert!(expanded.iter().any(|(key, _)| key.as_ref() == summary_key));
+        assert!(expanded.iter().any(|(key, _)| key.as_ref() == "tool-summary-1"));
+        assert!(
+            cache
+                .sync(&items, &expanded_rows, &prompts, &tools)
+                .is_none()
         );
     }
 }

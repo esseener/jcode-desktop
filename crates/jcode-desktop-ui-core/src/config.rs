@@ -1,7 +1,20 @@
 //! Persisted user configuration for Jcode Desktop.
 
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::PathBuf, sync::OnceLock, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    sync::OnceLock,
+    time::Duration,
+};
+#[cfg(not(any(test, feature = "test-support")))]
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+pub const MIN_TEXT_SCALE: f32 = 0.75;
+pub const MAX_TEXT_SCALE: f32 = 2.5;
+pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
+pub const TEXT_SCALE_STEP: f32 = 0.1;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -49,7 +62,7 @@ pub struct AppearanceConfig {
     /// UI language tag (`"zh-CN"` or `"en"`). Unset uses the Chinese release
     /// default; an empty value normalizes to unset.
     pub language: Option<String>,
-    /// Global text scale. Values outside 0.75..=2.0 fall back to 1.0.
+    /// Global text scale. Values outside 0.75..=2.5 fall back to 1.0.
     pub text_scale: f32,
     /// Disable non-essential workspace motion.
     pub reduce_motion: bool,
@@ -174,9 +187,9 @@ impl DesktopConfig {
             .filter(|language| !language.is_empty())
             .map(str::to_owned);
         if !self.appearance.text_scale.is_finite()
-            || !(0.75..=2.0).contains(&self.appearance.text_scale)
+            || !(MIN_TEXT_SCALE..=MAX_TEXT_SCALE).contains(&self.appearance.text_scale)
         {
-            self.appearance.text_scale = 1.0;
+            self.appearance.text_scale = DEFAULT_TEXT_SCALE;
         }
         self.workspace.session_refresh_seconds =
             self.workspace.session_refresh_seconds.clamp(5, 300);
@@ -246,6 +259,17 @@ pub struct DisplayConfig {
     pub diff_display: DiffDisplay,
     pub debug_visual: bool,
     pub screenshot_mode: bool,
+    /// Fold intermediate reasoning and routine tool calls into compact
+    /// Antigravity/OpenCode-style process blocks while keeping active work,
+    /// interactive cards, and assistant conclusions clearly visible.
+    pub collapse_process: bool,
+}
+
+impl DisplayConfig {
+    /// Production default for collapsible thinking/tool process blocks.
+    pub const fn default_collapse_process_in_app() -> bool {
+        true
+    }
 }
 
 impl Default for DisplayConfig {
@@ -259,18 +283,39 @@ impl Default for DisplayConfig {
             diff_display: DiffDisplay::Inline,
             debug_visual: false,
             screenshot_mode: false,
+            // Test builds keep inline uncollapsed rows by default so upstream
+            // rendering/layout assertions stay intact; dedicated tests opt in.
+            collapse_process: if cfg!(any(test, feature = "test-support")) {
+                false
+            } else {
+                Self::default_collapse_process_in_app()
+            },
         }
     }
 }
 
+#[cfg(not(any(test, feature = "test-support")))]
 static DISPLAY: OnceLock<std::sync::RwLock<DisplayConfig>> = OnceLock::new();
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_DISPLAY: std::cell::RefCell<DisplayConfig> =
+        std::cell::RefCell::new(get().display.clone());
+}
+
 pub fn display() -> DisplayConfig {
-    DISPLAY
-        .get_or_init(|| std::sync::RwLock::new(get().display.clone()))
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        TEST_DISPLAY.with(|state| state.borrow().clone())
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        DISPLAY
+            .get_or_init(|| std::sync::RwLock::new(get().display.clone()))
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl DisplayConfig {
@@ -326,6 +371,7 @@ impl DisplayConfig {
             "tool_call_details" => next.tool_call_details = boolean(self.tool_call_details)?,
             "debug_visual" => next.debug_visual = boolean(self.debug_visual)?,
             "screenshot_mode" => next.screenshot_mode = boolean(self.screenshot_mode)?,
+            "collapse_process" => next.collapse_process = boolean(self.collapse_process)?,
             _ => return Err("Unknown Desktop display setting.".into()),
         }
         Ok(next)
@@ -346,13 +392,22 @@ impl DisplayConfig {
 /// Preserve unrelated settings and comments using the same writer as the
 /// appearance preferences. Runtime state changes only after persistence succeeds.
 pub fn set_display(key: &str, value: &str) -> Result<DisplayConfig, String> {
-    let state = DISPLAY.get_or_init(|| std::sync::RwLock::new(get().display.clone()));
-    let mut state = state
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let next = state.with_setting(key, value)?;
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        TEST_DISPLAY.with(|state| {
+            let mut state = state.borrow_mut();
+            let next = state.with_setting(key, value)?;
+            *state = next.clone();
+            Ok(next)
+        })
+    }
     #[cfg(not(any(test, feature = "test-support")))]
     {
+        let state = DISPLAY.get_or_init(|| std::sync::RwLock::new(get().display.clone()));
+        let mut state = state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = state.with_setting(key, value)?;
         let values = toml::Value::try_from(&next).map_err(|error| error.to_string())?;
         persist_value_at(
             &path(),
@@ -362,9 +417,9 @@ pub fn set_display(key: &str, value: &str) -> Result<DisplayConfig, String> {
             &values[key].to_string(),
         )
         .map_err(|error| format!("Could not save Desktop display setting: {error}"))?;
+        *state = next.clone();
+        Ok(next)
     }
-    *state = next.clone();
-    Ok(next)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -808,6 +863,128 @@ pub fn persist_language(language: &str) -> std::io::Result<()> {
 #[cfg(any(test, feature = "test-support"))]
 pub fn persist_language(_language: &str) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+static TEXT_SCALE_BITS: OnceLock<AtomicU32> = OnceLock::new();
+#[cfg(not(any(test, feature = "test-support")))]
+static TEXT_SCALE_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_TEXT_SCALE_BITS: std::cell::Cell<u32> =
+        std::cell::Cell::new(normalize_text_scale(get().appearance.text_scale).to_bits());
+    static TEST_TEXT_SCALE_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Clamp and round an interactive text scale to two decimal places.
+pub fn normalize_text_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return DEFAULT_TEXT_SCALE;
+    }
+    let clamped = scale.clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE);
+    (clamped * 100.0).round() / 100.0
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn text_scale_atomic() -> &'static AtomicU32 {
+    TEXT_SCALE_BITS
+        .get_or_init(|| AtomicU32::new(normalize_text_scale(get().appearance.text_scale).to_bits()))
+}
+
+/// Active runtime UI text scale (defaults to `config::get().appearance.text_scale`).
+pub fn text_scale() -> f32 {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        TEST_TEXT_SCALE_BITS.with(|bits| f32::from_bits(bits.get()))
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        f32::from_bits(text_scale_atomic().load(Ordering::Relaxed))
+    }
+}
+
+/// Monotonic generation bumped whenever runtime `text_scale` changes.
+pub fn text_scale_generation() -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        TEST_TEXT_SCALE_GEN.with(std::cell::Cell::get)
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        TEXT_SCALE_GEN.load(Ordering::Relaxed)
+    }
+}
+
+/// Update runtime `text_scale` immediately without disk I/O. Returns the
+/// normalized value actually stored.
+pub fn set_text_scale_memory(scale: f32) -> f32 {
+    let next = normalize_text_scale(scale);
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let next_bits = next.to_bits();
+        let previous = TEST_TEXT_SCALE_BITS.with(|bits| bits.replace(next_bits));
+        if previous != next_bits {
+            TEST_TEXT_SCALE_GEN.with(|generation| generation.set(generation.get().wrapping_add(1)));
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        let previous = text_scale_atomic().swap(next.to_bits(), Ordering::Relaxed);
+        if previous != next.to_bits() {
+            TEXT_SCALE_GEN.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    next
+}
+
+/// Compute the next stepped text scale relative to the current runtime scale.
+pub fn step_text_scale(steps: i32) -> f32 {
+    let current = text_scale();
+    normalize_text_scale(current + steps as f32 * TEXT_SCALE_STEP)
+}
+
+fn format_text_scale_toml(scale: f32) -> String {
+    let rounded = normalize_text_scale(scale);
+    let formatted = format!("{rounded:.2}");
+    let trimmed = formatted.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn persist_text_scale(scale: f32) -> std::io::Result<()> {
+    let path = path();
+    let standalone = std::env::var_os("JCODE_DESKTOP_CONFIG").is_some();
+    persist_text_scale_at(&path, standalone, scale)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn persist_text_scale(_scale: f32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Update runtime `text_scale` and persist it to `config.toml`.
+pub fn set_text_scale(scale: f32) -> std::io::Result<f32> {
+    let next = set_text_scale_memory(scale);
+    persist_text_scale(next)?;
+    Ok(next)
+}
+
+/// Reset runtime `text_scale` to `1.0` and persist it to `config.toml`.
+pub fn reset_text_scale() -> std::io::Result<f32> {
+    set_text_scale(DEFAULT_TEXT_SCALE)
+}
+
+fn persist_text_scale_at(
+    path: &std::path::Path,
+    standalone: bool,
+    scale: f32,
+) -> std::io::Result<()> {
+    persist_appearance_value_at(path, standalone, "text_scale", &format_text_scale_toml(scale))
 }
 
 fn persist_theme_at(path: &std::path::Path, standalone: bool, theme: &str) -> std::io::Result<()> {
@@ -1287,6 +1464,7 @@ mod tests {
             "tool_call_details",
             "debug_visual",
             "screenshot_mode",
+            "collapse_process",
         ] {
             assert_eq!(
                 defaults
@@ -2167,5 +2345,62 @@ mod workspace_preference_tests {
         hide_session("s-2").unwrap();
         restore_all_hidden_sessions().unwrap();
         assert!(hidden_sessions().is_empty());
+    }
+
+    #[test]
+    fn collapse_process_defaults_enabled_in_app_and_roundtrips_toml() {
+        assert!(DisplayConfig::default_collapse_process_in_app());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "# keep me\n[desktop.display]\ntool_call_details = false\n").unwrap();
+        persist_value_at(&path, false, "display", "collapse_process", "true").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# keep me"));
+        assert!(text.contains("tool_call_details = false"));
+        assert!(parse(&text, false).unwrap().display.collapse_process);
+
+        persist_value_at(&path, false, "display", "collapse_process", "false").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("collapse_process =").count(), 1);
+        assert!(!parse(&text, false).unwrap().display.collapse_process);
+    }
+
+    #[test]
+    fn text_scale_normalizes_steps_updates_memory_and_persists_cleanly() {
+        assert_eq!(normalize_text_scale(f32::NAN), DEFAULT_TEXT_SCALE);
+        assert_eq!(normalize_text_scale(f32::INFINITY), DEFAULT_TEXT_SCALE);
+        assert_eq!(normalize_text_scale(0.1), MIN_TEXT_SCALE);
+        assert_eq!(normalize_text_scale(9.0), MAX_TEXT_SCALE);
+        assert_eq!(normalize_text_scale(1.1000001), 1.1);
+        assert_eq!(format_text_scale_toml(1.0), "1.0");
+        assert_eq!(format_text_scale_toml(1.2), "1.2");
+        assert_eq!(format_text_scale_toml(1.25), "1.25");
+        assert_eq!(format_text_scale_toml(2.0), "2.0");
+
+        let previous = text_scale();
+        let gen_before = text_scale_generation();
+        assert_eq!(set_text_scale_memory(1.3), 1.3);
+        assert_eq!(text_scale(), 1.3);
+        assert!(text_scale_generation() > gen_before);
+        assert_eq!(step_text_scale(1), 1.4);
+        assert_eq!(step_text_scale(-1), 1.2);
+        assert_eq!(set_text_scale_memory(previous), previous);
+
+        for standalone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            fs::write(&path, "# keep\nmodel = \"openai:gpt-5\"\n").unwrap();
+            persist_text_scale_at(&path, standalone, 1.4).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("# keep"));
+            assert!(text.contains("text_scale = 1.4"));
+            assert_eq!(parse(&text, standalone).unwrap().appearance.text_scale, 1.4);
+
+            persist_text_scale_at(&path, standalone, 1.0).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(text.matches("text_scale =").count(), 1);
+            assert!(text.contains("text_scale = 1.0"));
+            assert_eq!(parse(&text, standalone).unwrap().appearance.text_scale, 1.0);
+        }
     }
 }

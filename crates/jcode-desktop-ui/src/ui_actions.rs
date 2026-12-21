@@ -86,6 +86,9 @@ gpui::actions!(
         ToggleOnboardingSimulator,
         OpenChangelog,
         OpenResume,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
     ]
 );
 

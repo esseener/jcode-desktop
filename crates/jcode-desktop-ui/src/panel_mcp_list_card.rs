@@ -139,8 +139,8 @@ fn pill(theme: &Theme, text: String) -> Div {
         .px_2()
         .rounded_full()
         .bg(theme.INLINE_CODE_BG)
-        .text_size(px(12.0))
-        .line_height(px(20.0))
+        .text_size(crate::ui_scale::px(12.0))
+        .line_height(crate::ui_scale::px(20.0))
         .text_color(theme.TEXT_DIM)
         .child(text)
 }
@@ -186,7 +186,7 @@ pub(super) fn render(
             div()
                 .flex_none()
                 .debug_selector(|| "mcp-list-summary".into())
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .text_color(theme.TEXT_FAINT)
                 .child(format!(
                     "{} connected · {}",
@@ -230,7 +230,7 @@ pub(super) fn render(
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .text_color(theme.TEXT_FAINT)
                             .child(plural(server.tools.len(), "tool")),
                     ),
@@ -271,7 +271,7 @@ pub(super) fn render(
             .debug_selector(|| "mcp-list-less".into())
             .mx_3()
             .mb_2()
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(theme.TEXT_DIM)
             .cursor_pointer()
             .hover(|style| style.text_color(theme.TEXT))
@@ -288,7 +288,7 @@ pub(super) fn render(
             .py_1p5()
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(theme.TEXT_FAINT)
                     .child("Configured, not connected"),
             )
@@ -319,8 +319,8 @@ pub(super) fn render(
         .border_color(theme.TOOL_BORDER)
         .bg(theme.TOOL_BG)
         .overflow_hidden()
-        .text_size(px(13.0))
-        .line_height(px(20.0))
+        .text_size(crate::ui_scale::px(13.0))
+        .line_height(crate::ui_scale::px(20.0))
         .child(header)
         .child(div().flex().flex_col().py_1().children(server_rows))
         .when_some(configured, |el, configured| el.child(configured))

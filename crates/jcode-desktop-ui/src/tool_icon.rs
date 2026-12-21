@@ -56,8 +56,8 @@ pub(crate) fn render_badge_with_label(
                 .debug_selector(|| "tool-name".into())
                 .font_family(theme.FONT_MONO)
                 .font_weight(gpui::FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .line_height(px(14.0))
+                .text_size(crate::ui_scale::px(11.0))
+                .line_height(crate::ui_scale::px(14.0))
                 .text_color(theme.TEXT_DIM)
                 .child(label),
         )

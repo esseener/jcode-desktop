@@ -250,7 +250,7 @@ impl Render for ImageView {
                         cx.stop_propagation();
                     }))
                     .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                        if this.pinch_active || event.modifiers.control || this.zoom > 1.0 {
+                        if this.pinch_active || crate::ui_scale::is_zoom_modifier(event.modifiers) || this.zoom > 1.0 {
                             if let Some(begin) = &this.on_gesture {
                                 begin(window, cx);
                             }
@@ -262,7 +262,7 @@ impl Render for ImageView {
                             // with Ctrl held or when zoom has reached Fit.
                             this.pan_to(this.scroll.offset() + delta);
                             cx.notify();
-                        } else if event.modifiers.control {
+                        } else if crate::ui_scale::is_zoom_modifier(event.modifiers) {
                             let factor = (f32::from(delta.y) * 0.01).clamp(-1.0, 1.0).exp();
                             this.zoom_at(this.zoom * factor, event.position, cx);
                         } else if this.zoom > 1.0 {
@@ -374,7 +374,8 @@ impl Render for ImageView {
                         )
                         .absolute()
                         .size_full()
-                    }),
+                    })
+                    .child(crate::ui_scale::local_zoom_guard_for_scroll(&self.scroll)),
             )
             .when(
                 self.metadata.is_some() || self.expanded || self.zoom > 1.0,
@@ -388,7 +389,7 @@ impl Render for ImageView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .when_some(self.metadata.clone(), |row, metadata| {
                                 row.child(
@@ -848,6 +849,93 @@ mod tests {
             bounds(cx),
             cx.debug_bounds("inline-image-viewport").unwrap(),
             "replacement must start at fit using its own aspect ratio"
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod zoom_guard_tests {
+    use super::*;
+
+    use gpui::{ImageFormat, Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext};
+
+    struct ZoomGuardProbe {
+        image: Arc<Image>,
+    }
+
+    impl Render for ZoomGuardProbe {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .relative()
+                .child(crate::ui_scale::wheel_capture_reset())
+                .child(div().child(InlineImage::new(0, self.image.clone())))
+                .child(crate::ui_scale::global_zoom_capture(|next, _, cx| {
+                    crate::ui_scale::persist_text_scale_async(next, cx);
+                    cx.refresh_windows();
+                }))
+                .children(crate::ui_scale::render_zoom_hud(window))
+        }
+    }
+
+    #[gpui::test]
+    fn ctrl_wheel_over_inline_image_zooms_locally_not_globally(cx: &mut TestAppContext) {
+        let _guard = crate::DisplayScaleTestGuard::lock();
+        crate::config::set_text_scale_memory(1.0);
+        let (_, vcx) = cx.add_window_view(|_, _| ZoomGuardProbe {
+            image: crate::image_cache::encoded(
+                ImageFormat::Png,
+                include_bytes!("../../../assets/previews/image-preview.png").to_vec(),
+            ),
+        });
+        vcx.run_until_parked();
+        let viewport = vcx
+            .debug_bounds("inline-image-viewport")
+            .expect("image paints");
+        let anchor = viewport.center();
+        let before = vcx
+            .debug_bounds("inline-image-content")
+            .expect("image content paints");
+        let ctrl_wheel = |vcx: &mut VisualTestContext,
+                          position: Point<Pixels>,
+                          delta: ScrollDelta| {
+            vcx.simulate_event(ScrollWheelEvent {
+                position,
+                delta,
+                modifiers: Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                touch_phase: TouchPhase::Moved,
+            });
+            vcx.run_until_parked();
+        };
+        ctrl_wheel(
+            vcx,
+            anchor,
+            ScrollDelta::Pixels(point(px(0.0), px(20.0))),
+        );
+        let after_local = vcx
+            .debug_bounds("inline-image-content")
+            .expect("image content paints after local zoom");
+        let global_after_local = crate::config::text_scale();
+        let below_image = point(viewport.center().x, viewport.bottom() + px(80.0));
+        ctrl_wheel(vcx, below_image, ScrollDelta::Lines(point(0.0, 1.0)));
+        let global_after_outside = crate::config::text_scale();
+        assert!(
+            after_local.size.width > before.size.width,
+            "ctrl+wheel over the image must zoom it locally ({} -> {})",
+            before.size.width,
+            after_local.size.width
+        );
+        assert!(
+            (global_after_local - 1.0).abs() < 1e-4,
+            "guard must keep ctrl+wheel off global zoom over the image, got {global_after_local}"
+        );
+        assert!(
+            (global_after_outside - 1.1).abs() < 1e-4,
+            "ctrl+wheel away from the image must zoom globally, got {global_after_outside}"
         );
     }
 }

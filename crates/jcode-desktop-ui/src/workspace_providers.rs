@@ -195,7 +195,7 @@ impl Workspace {
             .p_2()
             .rounded_lg()
             .bg(theme.PANEL_BG)
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .child(
                 div()
                     .flex()
@@ -212,15 +212,15 @@ impl Workspace {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(crate::ui_scale::px(12.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.TEXT)
                                     .child(provider_text(zh, "模型与供应商", "Models & Providers")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
-                                    .line_height(px(14.0))
+                                    .text_size(crate::ui_scale::px(10.0))
+                                    .line_height(crate::ui_scale::px(14.0))
                                     .text_color(theme.TEXT_DIM)
                                     .child(provider_text(
                                         zh,
@@ -261,7 +261,7 @@ impl Workspace {
                     .rounded_md()
                     .bg(theme.ERROR_BG)
                     .text_color(theme.ERROR)
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .child(error),
             );
         }
@@ -273,14 +273,14 @@ impl Workspace {
         // Part A — 自定义供应商列表 + 内联表单。
         let mut custom = div().flex().flex_col().gap_1().w_full().min_w_0().child(
             div()
-                .text_size(px(10.0))
+                .text_size(crate::ui_scale::px(10.0))
                 .text_color(theme.TEXT_DIM)
                 .child(provider_text(zh, "自定义供应商", "Custom providers")),
         );
         if snapshot.providers.is_empty() {
             custom = custom.child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.TEXT_FAINT)
                     .child(provider_text(
                         zh,
@@ -396,21 +396,21 @@ impl Workspace {
                                         .rounded_full()
                                         .bg(theme.ACCENT_DIM)
                                         .text_color(theme.ACCENT)
-                                        .text_size(px(9.0))
+                                        .text_size(crate::ui_scale::px(9.0))
                                         .child(provider_text(zh, "默认", "default")),
                                 )
                             })
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(9.5))
+                                    .text_size(crate::ui_scale::px(9.5))
                                     .text_color(theme.TEXT_FAINT)
                                     .child(model_count),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(theme.TEXT_DIM)
                             .truncate()
                             .child(host),
@@ -457,7 +457,7 @@ impl Workspace {
                 .p_2()
                 .rounded_lg()
                 .bg(theme.TOOL_BG.opacity(0.55))
-                .child(div().text_size(px(10.5)).text_color(theme.TEXT).child(title))
+                .child(div().text_size(crate::ui_scale::px(10.5)).text_color(theme.TEXT).child(title))
                 .child(field_label(
                     zh,
                     "供应商标识（如 magpie / my-relay）",
@@ -584,8 +584,8 @@ impl Workspace {
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(10.0))
-                        .line_height(px(14.0))
+                        .text_size(crate::ui_scale::px(10.0))
+                        .line_height(crate::ui_scale::px(14.0))
                         .text_color(theme.TEXT_DIM)
                         .child(provider_text(
                             zh,
@@ -668,8 +668,8 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .text_size(px(9.5))
-                                    .line_height(px(13.0))
+                                    .text_size(crate::ui_scale::px(9.5))
+                                    .line_height(crate::ui_scale::px(13.0))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .child(provider_text(
                                         zh,
@@ -1351,7 +1351,7 @@ fn provider_pill(
         .py(px(3.0))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(10.0))
+        .text_size(crate::ui_scale::px(10.0))
         .when(kind == PillKind::Primary, |el| {
             el.bg(Theme::global().ACCENT)
                 .text_color(Theme::global().BG)
@@ -1388,7 +1388,7 @@ fn toggle_pill(
         .py(px(3.0))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(10.0))
+        .text_size(crate::ui_scale::px(10.0))
         .when(active, |el| {
             el.bg(Theme::global().ACCENT_DIM)
                 .text_color(Theme::global().ACCENT)
@@ -1403,8 +1403,8 @@ fn toggle_pill(
 
 fn field_label(zh: bool, zh_text: &'static str, en_text: &'static str) -> gpui::Div {
     div()
-        .text_size(px(9.5))
-        .line_height(px(13.0))
+        .text_size(crate::ui_scale::px(9.5))
+        .line_height(crate::ui_scale::px(13.0))
         .text_color(Theme::global().TEXT_DIM)
         .child(provider_text(zh, zh_text, en_text))
 }

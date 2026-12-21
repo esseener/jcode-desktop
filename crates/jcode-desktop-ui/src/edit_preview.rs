@@ -192,14 +192,14 @@ impl TimedPreview {
         let line = &row.text;
         let base = div()
             .debug_selector(move || format!("edit-preview-line-{index}").into())
-            .h(px(LINE_HEIGHT))
-            .min_h(px(LINE_HEIGHT))
+            .h(crate::ui_scale::px(LINE_HEIGHT))
+            .min_h(crate::ui_scale::px(LINE_HEIGHT))
             .w_full()
             .flex()
             .items_center()
             .font_family(theme.FONT_MONO)
-            .text_size(px(12.5))
-            .line_height(px(LINE_HEIGHT));
+            .text_size(crate::ui_scale::px(12.5))
+            .line_height(crate::ui_scale::px(LINE_HEIGHT));
         if line.starts_with("@@") || line.starts_with('\\') {
             let label = if line.starts_with("@@") && line.matches('@').count() == 2 {
                 crate::tr("Change").to_owned()
@@ -208,7 +208,7 @@ impl TimedPreview {
             };
             return base
                 .px_3()
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .text_color(theme.TEXT_DIM)
                 .child(label);
         }
@@ -227,7 +227,7 @@ impl TimedPreview {
                 .flex_none()
                 .text_right()
                 .pr_1()
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .text_color(theme.CODE_GUTTER)
                 .child(number.to_owned())
         };
@@ -379,7 +379,7 @@ impl Render for TimedPreview {
                 div()
                     .px_3()
                     .py_2()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT_DIM)
                     .child(crate::tr("No changed lines to preview.")),
             );
@@ -399,7 +399,7 @@ impl Render for TimedPreview {
                     .bg(theme.CODE_BG)
                     .px_3()
                     .py_1()
-                    .text_size(px(10.))
+                    .text_size(crate::ui_scale::px(10.))
                     .child(
                         div()
                             .debug_selector(|| "tool-error".into())

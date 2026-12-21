@@ -298,7 +298,7 @@ impl Workspace {
             .mb_1()
             .pl_2()
             .pr_1()
-            .h(px(24.0))
+            .h(crate::ui_scale::px(24.0))
             .flex()
             .items_center()
             .gap_1()
@@ -322,7 +322,7 @@ impl Workspace {
                 div()
                     .w(px(12.0))
                     .flex_none()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.TEXT_DIM)
                     .child(if collapsed { "›" } else { "⌄" }),
             )
@@ -332,7 +332,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .debug_selector(move || format!("sidebar-project-label-{index}"))
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT_DIM)
                     .child(project.label.clone()),
@@ -342,14 +342,14 @@ impl Workspace {
                     .debug_selector(move || format!("sidebar-project-branch-{index}"))
                     .flex_shrink(1.0)
                     .min_w(px(24.0))
-                    .h(px(16.0))
+                    .h(crate::ui_scale::px(16.0))
                     .px(px(6.0))
                     .flex()
                     .items_center()
                     .gap(px(3.0))
                     .rounded_full()
                     .bg(theme.TOOL_BG)
-                    .text_size(px(9.0))
+                    .text_size(crate::ui_scale::px(9.0))
                     .text_color(theme.TEXT_DIM)
                     .child(sidebar_worktrees::icon(sidebar_worktrees::BRANCH_ICON, 9.0))
                     .child(div().min_w_0().truncate().child(branch))
@@ -360,7 +360,7 @@ impl Workspace {
                     .flex_none()
                     .w(px(16.0))
                     .text_right()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.TEXT_DIM)
                     .child(count.to_string()),
             )
@@ -515,12 +515,12 @@ impl Workspace {
             .mb(px(2.0))
             .pl_1()
             .pr_1()
-            .h(px(22.0))
+            .h(crate::ui_scale::px(22.0))
             .flex()
             .items_center()
             .gap_1()
             .rounded_full()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .text_color(theme.TEXT_DIM)
             .tooltip(move |_, cx| {
                 cx.new(|_| remotes::HeaderTooltip(tooltip.clone().into()))
@@ -549,7 +549,7 @@ impl Workspace {
                         .px(px(6.0))
                         .rounded_full()
                         .bg(theme.TOOL_BG)
-                        .text_size(px(9.0))
+                        .text_size(crate::ui_scale::px(9.0))
                         .child(if zh { "工作树" } else { "worktree" }),
                 )
             })
@@ -707,12 +707,12 @@ impl Workspace {
                     }))
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(crate::ui_scale::px(16.0))
                             .child(if zh { "重命名项目" } else { "Rename project" }),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(if zh {
                                 "回车保存 · 留空恢复默认名称 · Esc 取消"
@@ -724,7 +724,7 @@ impl Workspace {
                     .when_some(editor.error.clone(), |el, error| {
                         el.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(crate::ui_scale::px(12.0))
                                 .text_color(Theme::global().ERROR)
                                 .child(error),
                         )

@@ -536,7 +536,7 @@ impl Render for TabTooltip {
             .border_color(Theme::global().PANEL_BORDER)
             .bg(Theme::global().PANEL_BG)
             .text_color(Theme::global().TEXT)
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .child(self.0.clone())
     }
 }
@@ -668,14 +668,14 @@ impl Workspace {
                 div()
                     .id("tab-next-workspace")
                     .debug_selector(|| "tab-next-workspace".into())
-                    .h(px(22.0))
+                    .h(crate::ui_scale::px(22.0))
                     .px(px(7.0))
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .rounded_full()
                     .bg(accent.opacity(0.12))
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(accent)
                     .cursor_pointer()
@@ -696,7 +696,7 @@ impl Workspace {
                             cx.notify();
                         }),
                     )
-                    .child(div().text_size(px(10.0)).child("↓"))
+                    .child(div().text_size(crate::ui_scale::px(10.0)).child("↓"))
                     .child((target + 1).to_string()),
             )
     }
@@ -994,7 +994,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px((visible - 2.0 - 2.0 * padding).clamp(1.0, 14.0)))
+                        .text_size(crate::ui_scale::px((visible - 2.0 - 2.0 * padding).clamp(1.0, 14.0)))
                         .child(emoji),
                 )
                 .when(!compact && (focused || visible >= 52.0), |el| {
@@ -1053,7 +1053,7 @@ impl Workspace {
                             .bg(gpui::rgb(0x38d9f5).opacity(0.16))
                             .border_1()
                             .border_color(gpui::rgb(0x38d9f5).opacity(0.65))
-                            .text_size(px(9.5))
+                            .text_size(crate::ui_scale::px(9.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(gpui::rgb(0x38d9f5))
                             .child(
@@ -1095,7 +1095,7 @@ impl Workspace {
                         None => accent.opacity(0.35),
                     })
                     .bg(fill)
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .when(focused, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
                     .when(popped, |el| el.shadow_md())
                     .text_color(if focused || hot {
@@ -1229,7 +1229,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(accent)
                     .occlude()
@@ -1298,7 +1298,7 @@ impl Workspace {
                                 div()
                                     .debug_selector(|| "fps-counter".into())
                                     .font_family(Theme::global().FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(crate::ui_scale::px(10.0))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .child(fps),
                             ),

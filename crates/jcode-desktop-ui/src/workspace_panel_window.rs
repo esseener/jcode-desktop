@@ -188,7 +188,7 @@ impl Render for PanelWindow {
             .bg(theme.PANEL_BG)
             .text_color(theme.TEXT)
             .font_family(theme.FONT_UI)
-            .text_size(px(14.0 * crate::config::get().appearance.text_scale))
+            .text_size(crate::ui_scale::px(14.0))
             .on_action(cx.listener(
                 |this, action: &change_review::CloseChangeReview, window, cx| {
                     if action.panel == this.panel.entity_id() {
@@ -197,6 +197,30 @@ impl Render for PanelWindow {
                     }
                 },
             ))
+                        .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
+                let next = crate::config::set_text_scale_memory(crate::config::step_text_scale(1));
+                crate::ui_scale::notify_zoom_hud();
+                crate::ui_scale::persist_text_scale_async(next, cx);
+                cx.refresh_windows();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ZoomOut, _, cx| {
+                let next =
+                    crate::config::set_text_scale_memory(crate::config::step_text_scale(-1));
+                crate::ui_scale::notify_zoom_hud();
+                crate::ui_scale::persist_text_scale_async(next, cx);
+                cx.refresh_windows();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ResetZoom, _, cx| {
+                let next = crate::config::set_text_scale_memory(
+                    crate::config::DEFAULT_TEXT_SCALE,
+                );
+                crate::ui_scale::notify_zoom_hud();
+                crate::ui_scale::persist_text_scale_async(next, cx);
+                cx.refresh_windows();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ClosePanel, window, cx| {
                 this.close(false, window, cx);
                 cx.stop_propagation();
@@ -207,7 +231,13 @@ impl Render for PanelWindow {
                     cx.stop_propagation();
                 }
             }))
+            .child(crate::ui_scale::wheel_capture_reset())
             .child(self.panel.clone())
+            .child(crate::ui_scale::global_zoom_capture(|next, _, cx| {
+                crate::ui_scale::persist_text_scale_async(next, cx);
+                cx.refresh_windows();
+            }))
+            .children(crate::ui_scale::render_zoom_hud(window))
     }
 }
 

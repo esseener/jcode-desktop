@@ -32,7 +32,7 @@ impl Render for EditTooltip {
             .bg(Theme::global().HEADER_BG)
             .border_1()
             .border_color(Theme::global().PANEL_BORDER)
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(Theme::global().TEXT_DIM)
             .child(self.0.clone())
     }
@@ -72,7 +72,7 @@ pub(super) fn render(
         .items_center()
         .gap_1()
         .font_family(Theme::global().FONT_MONO)
-        .text_size(px(9.))
+        .text_size(crate::ui_scale::px(9.))
         .tooltip(move |_, cx| cx.new(|_| EditTooltip(detail.clone())).into())
         .child(
             div()

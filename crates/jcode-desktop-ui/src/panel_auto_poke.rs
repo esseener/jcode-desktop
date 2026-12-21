@@ -216,7 +216,7 @@ impl Panel {
             .py_1()
             .rounded_full()
             .bg(theme.HEADER_BG)
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(theme.TEXT_DIM)
             .child(text_selection::plain(
                 self.transcript_selection.clone(),

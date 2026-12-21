@@ -337,17 +337,17 @@ fn node(
         } => {
             let mut el = div().text_color(tone(*t)).min_w_0();
             el = match style {
-                TextStyle::Body => el.text_size(px(13.)),
+                TextStyle::Body => el.text_size(crate::ui_scale::px(13.)),
                 TextStyle::Title => el
-                    .text_size(px(18.))
+                    .text_size(crate::ui_scale::px(18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.HEADING),
                 TextStyle::Heading => el
-                    .text_size(px(14.))
+                    .text_size(crate::ui_scale::px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.HEADING),
-                TextStyle::Caption => el.text_size(px(11.)).text_color(theme.TEXT_DIM),
-                TextStyle::Mono => el.text_size(px(12.)).font_family(theme.FONT_MONO),
+                TextStyle::Caption => el.text_size(crate::ui_scale::px(11.)).text_color(theme.TEXT_DIM),
+                TextStyle::Mono => el.text_size(crate::ui_scale::px(12.)).font_family(theme.FONT_MONO),
             };
             if matches!(t, Tone::Default | Tone::Dim) && matches!(style, TextStyle::Caption) {
                 el = el.text_color(tone(Tone::Dim));
@@ -399,7 +399,7 @@ fn node(
         ),
         NodeKind::Icon { name, tone: t } => div()
             .text_color(tone(*t))
-            .text_size(px(14.))
+            .text_size(crate::ui_scale::px(14.))
             .child(icon_glyph(name))
             .into_any_element(),
         NodeKind::KeyValue { rows } => {
@@ -410,7 +410,7 @@ fn node(
                         .flex()
                         .flex_row()
                         .gap_3()
-                        .text_size(px(13.))
+                        .text_size(crate::ui_scale::px(13.))
                         .child(
                             div()
                                 .w(px(120.))
@@ -437,7 +437,7 @@ fn node(
                     .min_w(px(60.))
                     .px_2()
                     .py_1()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .when(header, |el| {
                         el.font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT_DIM)
@@ -478,7 +478,7 @@ fn node(
                 .when_some(label.as_ref(), |el, label| {
                     el.child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .child(label.clone()),
                     )
@@ -511,11 +511,11 @@ fn node(
             .py(space(Space::Xl, cx.compact))
             .text_color(theme.TEXT_DIM)
             .when_some(icon.as_ref(), |el, icon| {
-                el.child(div().text_size(px(22.)).child(icon_glyph(icon)))
+                el.child(div().text_size(crate::ui_scale::px(22.)).child(icon_glyph(icon)))
             })
             .child(div().text_color(theme.TEXT).child(title.clone()))
             .when_some(detail.as_ref(), |el, detail| {
-                el.child(div().text_size(px(12.)).child(detail.clone()))
+                el.child(div().text_size(crate::ui_scale::px(12.)).child(detail.clone()))
             })
             .into_any_element(),
         NodeKind::Error { message, retry } => div()
@@ -527,7 +527,7 @@ fn node(
             .py_1()
             .rounded_full()
             .bg(theme.ERROR_BG)
-            .text_size(px(12.))
+            .text_size(crate::ui_scale::px(12.))
             .text_color(theme.ERROR)
             .child(div().flex_1().min_w_0().child(message.clone()))
             .when_some(retry.as_ref(), |el, action| {
@@ -572,7 +572,7 @@ fn node(
                 .py(px(2.))
                 .rounded_full()
                 .bg(tone_fill(*t))
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(if matches!(t, Tone::Default) {
                     theme.TEXT_DIM
                 } else {
@@ -635,7 +635,7 @@ fn node(
                         })
                         .child(div().size(px(14.)).rounded_full().bg(theme.PANEL_BG)),
                 )
-                .child(div().text_size(px(13.)).child(label.clone()))
+                .child(div().text_size(crate::ui_scale::px(13.)).child(label.clone()))
                 .into_any_element()
         }
         NodeKind::Input {
@@ -727,7 +727,7 @@ fn node(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(crate::ui_scale::px(13.))
                                 .truncate()
                                 .when(*emphasized, |el| {
                                     el.font_weight(FontWeight::SEMIBOLD)
@@ -738,7 +738,7 @@ fn node(
                         .when_some(subtitle.as_ref(), |el, subtitle| {
                             el.child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(crate::ui_scale::px(12.))
                                     .text_color(theme.TEXT_DIM)
                                     .truncate()
                                     .child(subtitle.clone()),
@@ -751,14 +751,14 @@ fn node(
                         .px_2()
                         .rounded_full()
                         .bg(theme.ACCENT_DIM)
-                        .text_size(px(10.))
+                        .text_size(crate::ui_scale::px(10.))
                         .child(badge.clone())
                 }))
                 .when_some(meta.as_ref(), |el, meta| {
                     el.child(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .child(meta.clone()),
                     )
@@ -777,7 +777,7 @@ fn node(
                 .py_1()
                 .rounded_full()
                 .bg(theme.INLINE_CODE_BG)
-                .text_size(px(12.))
+                .text_size(crate::ui_scale::px(12.))
                 .text_color(theme.TEXT_DIM)
                 .child("Web content is blocked until you allow it for this applet.")
                 .into_any_element()
@@ -787,7 +787,7 @@ fn node(
                 .into_any_element()
         }
         NodeKind::Unknown { type_name, .. } => div()
-            .text_size(px(12.))
+            .text_size(crate::ui_scale::px(12.))
             .text_color(theme.TEXT_DIM)
             .child(
                 node_ref
@@ -820,7 +820,7 @@ fn pill(
         .py(px(3.))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(crate::ui_scale::px(12.))
         .bg(if selected {
             theme.ACCENT_DIM
         } else {
@@ -863,7 +863,7 @@ fn button(
         .px(px(if compact { 8. } else { 14. }))
         .py(px(if compact { 2. } else { 5. }))
         .rounded_full()
-        .text_size(px(if compact { 11. } else { 13. }))
+        .text_size(crate::ui_scale::px(if compact { 11. } else { 13. }))
         .font_weight(if matches!(variant, ButtonVariant::Primary) {
             FontWeight::SEMIBOLD
         } else {
@@ -1001,7 +1001,7 @@ fn image(
                 .items_center()
                 .justify_center()
                 .p_1()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(text.clone())
                 .into_any_element()
@@ -1108,7 +1108,7 @@ fn text_input(
         .bg(theme.INPUT_BG)
         .border_1()
         .border_color(theme.INPUT_BORDER)
-        .when(multiline, |el| el.min_h(px(64.)))
+        .when(multiline, |el| el.min_h(crate::ui_scale::px(64.)))
         .child(input)
         .into_any_element()
 }

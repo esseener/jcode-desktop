@@ -43,7 +43,7 @@ pub(super) fn pill(id: &'static str, label: &'static str, active: bool) -> State
         .rounded_full()
         .px_2()
         .py(px(3.))
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .text_color(if active { theme.ACCENT } else { theme.TEXT })
         .bg(if active {
             theme.ACCENT.opacity(0.16)
@@ -158,7 +158,7 @@ impl Preview {
             .child(div().rounded_xl().px_3().bg(theme.INPUT_BG).child(editor))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(if too_long {
                         theme.ERROR
                     } else {

@@ -374,7 +374,7 @@ impl DiffView {
             return div()
                 .flex_1()
                 .min_w_0()
-                .min_h(px(CODE_LINE_HEIGHT))
+                .min_h(crate::ui_scale::px(CODE_LINE_HEIGHT))
                 .into_any_element();
         };
         let source = &self.preview.files[file];
@@ -436,7 +436,7 @@ impl DiffView {
             .items_start()
             .flex_1()
             .min_w_0()
-            .min_h(px(CODE_LINE_HEIGHT))
+            .min_h(crate::ui_scale::px(CODE_LINE_HEIGHT))
             .when_some(tint, |el, color| el.bg(to_hsla(color).opacity(0.09)))
             .when(line.kind == LineKind::Meta, |el| {
                 el.text_color(theme.TEXT_DIM)
@@ -462,7 +462,7 @@ impl DiffView {
                     .child(div().when(!self.wrap, |el| el.whitespace_nowrap()).child(text))
                     .when(clipped, |el| el.child(div()
                         .debug_selector(move || notice_selector.clone())
-                        .py_1().text_size(px(10.)).text_color(theme.TEXT_DIM)
+                        .py_1().text_size(crate::ui_scale::px(10.)).text_color(theme.TEXT_DIM)
                         .child(crate::tr("Long line preview: first 4096 characters. Copy diff retains the full line.")))),
             )
             .into_any_element()
@@ -479,7 +479,7 @@ impl DiffView {
             .text_system()
             .shape_line(
                 digits.clone().into(),
-                px(CODE_FONT_SIZE),
+                crate::ui_scale::px(CODE_FONT_SIZE),
                 &[style.to_run(digits.len())],
                 None,
             )
@@ -649,7 +649,7 @@ impl DiffView {
                             .text_system()
                             .shape_line(
                                 text.to_owned().into(),
-                                px(CODE_FONT_SIZE),
+                                crate::ui_scale::px(CODE_FONT_SIZE),
                                 &[style.to_run(text.len())],
                                 None,
                             )
@@ -665,8 +665,8 @@ impl DiffView {
             .w_full()
             .when(!self.wrap, |el| el.w(width).min_w(relative(1.)))
             .font_family(theme.FONT_MONO)
-            .text_size(px(CODE_FONT_SIZE))
-            .line_height(px(CODE_LINE_HEIGHT))
+            .text_size(crate::ui_scale::px(CODE_FONT_SIZE))
+            .line_height(crate::ui_scale::px(CODE_LINE_HEIGHT))
             .text_color(theme.CODE_TEXT);
         for row in &state.rows[start..end] {
             body =
@@ -816,7 +816,7 @@ impl Render for DiffView {
             .w_full()
             .min_w_0()
             .gap_2()
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(Theme::global().TEXT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -975,7 +975,7 @@ mod tests {
         assert!(vcx.debug_bounds("diff-long-line-0-0-0-unified").is_some());
         let gutter = vcx.debug_bounds("diff-gutter-0-0-0-unified-new").unwrap();
         assert!(gutter.size.width > px(34.));
-        assert!(gutter.size.height <= px(CODE_LINE_HEIGHT));
+        assert!(gutter.size.height <= crate::ui_scale::px(CODE_LINE_HEIGHT));
         assert!(vcx.debug_bounds("diff-copy-file-0").is_none());
         assert!(vcx.debug_bounds("diff-copy-path-0").is_some());
         let copy = vcx.debug_bounds("diff-copy").unwrap();
@@ -1044,7 +1044,7 @@ mod tests {
                 .unwrap()
                 .size
                 .height
-                > px(CODE_LINE_HEIGHT)
+                > crate::ui_scale::px(CODE_LINE_HEIGHT)
         );
         let split = vcx.debug_bounds("diff-split").unwrap();
         assert!(split.right() <= px(320.));

@@ -83,6 +83,7 @@ impl Workspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
         // One wheel notch is one option. Precise touchpads accumulate smaller
         // movements instead of racing through the choices on every event.
         let delta = match event.delta {
@@ -291,7 +292,7 @@ impl Workspace {
                         .debug_selector(move || format!("{id}-expanded"))
                         .flex_1()
                         .min_w_0()
-                        .h(px(32.0))
+                        .h(crate::ui_scale::px(32.0))
                         .px_2()
                         .rounded_full()
                         .flex()
@@ -404,20 +405,20 @@ impl Workspace {
                     .shadow_lg()
                     .bg(Theme::global().popover_background())
                     .text_color(Theme::global().TEXT)
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(
                         div()
-                            .h(px(28.0))
+                            .h(crate::ui_scale::px(28.0))
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(crate::tr("Sidebar"))
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::ui_scale::px(10.0))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .child(crate::tr("Scroll to switch")),
                             ),
@@ -433,7 +434,7 @@ impl Workspace {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(crate::ui_scale::px(9.0))
                                     .text_color(Theme::global().TEXT_FAINT)
                                     .child(crate::tr("Actions · click to open")),
                             )

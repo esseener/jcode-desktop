@@ -102,7 +102,17 @@ impl Workspace {
         if self.sidebar_view == SidebarView::Settings {
             return self
                 .render_single_panel_settings(cx)
-                .pt(px(content_top_inset(false, window.is_fullscreen())));
+                .pt(px(content_top_inset(false, window.is_fullscreen())))
+                .text_size(crate::ui_scale::px(14.0))
+                .on_action(cx.listener(Self::zoom_in))
+                .on_action(cx.listener(Self::zoom_out))
+                .on_action(cx.listener(Self::reset_zoom))
+                .child(crate::ui_scale::wheel_capture_reset())
+                .child(crate::ui_scale::global_zoom_capture(|next, _, cx| {
+                    crate::ui_scale::persist_text_scale_async(next, cx);
+                    cx.refresh_windows();
+                }))
+                .children(crate::ui_scale::render_zoom_hud(window));
         }
         // Layout preferences and hot-reload snapshots cannot turn this window
         // back into a workspace. No strip router is mounted, so touchpad motion
@@ -156,7 +166,7 @@ impl Workspace {
             .pt(px(inset))
             .bg(Theme::global().PANEL_BG)
             .font_family(Theme::global().FONT_UI)
-            .text_size(px(14.0 * crate::config::get().appearance.text_scale))
+            .text_size(crate::ui_scale::px(14.0))
             .text_color(Theme::global().TEXT)
             .track_focus(&self.focus_handle)
             .capture_action(cx.listener(Self::toggle_onboarding_simulator))
@@ -193,6 +203,10 @@ impl Workspace {
             .on_action(cx.listener(Self::open_resume))
             .on_action(cx.listener(Self::open_change_review))
             .on_action(cx.listener(Self::close_change_review))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::reset_zoom))
+            .child(crate::ui_scale::wheel_capture_reset())
             .when(back, |root| {
                 root.child(
                     div()
@@ -201,7 +215,7 @@ impl Workspace {
                         .flex_none()
                         .px_3()
                         .py_2()
-                        .text_size(px(12.0))
+                        .text_size(crate::ui_scale::px(12.0))
                         .cursor_pointer()
                         .hover(|el| el.bg(Theme::global().TOOL_BG))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -230,7 +244,12 @@ impl Workspace {
             .when_some(self.render_quota_popover(window, cx), |root, popover| {
                 root.child(popover)
             })
-            .when_some(self.render_update_chip(cx), |root, chip| root.child(chip));
+            .when_some(self.render_update_chip(cx), |root, chip| root.child(chip))
+            .child(crate::ui_scale::global_zoom_capture(|next, _, cx| {
+                crate::ui_scale::persist_text_scale_async(next, cx);
+                cx.refresh_windows();
+            }))
+            .children(crate::ui_scale::render_zoom_hud(window));
         if Theme::is_transitioning() {
             cx.refresh_windows();
             window.request_animation_frame();

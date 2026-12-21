@@ -766,7 +766,7 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .text_color(theme.TEXT_DIM)
                             .text_ellipsis()
                             .child(
@@ -779,14 +779,14 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(theme.TEXT_FAINT)
                             .child(metadata),
                     )
                     .children(excerpt.map(|excerpt| {
                         div()
                             .debug_selector(move || format!("resume-row-excerpt-{index}"))
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(theme.TEXT_DIM)
                             .text_ellipsis()
                             .child(excerpt)
@@ -866,10 +866,10 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_size(px(16.0)).text_ellipsis().child(title))
+                    .child(div().text_size(crate::ui_scale::px(16.0)).text_ellipsis().child(title))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(theme.TEXT_DIM)
                             .text_ellipsis()
                             .child(detail),
@@ -911,7 +911,7 @@ impl Workspace {
             .bg(theme.PANEL_BG)
             .text_color(theme.TEXT)
             .font_family(theme.FONT_UI)
-            .text_size(px(14.0))
+            .text_size(crate::ui_scale::px(14.0))
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(Self::resume_key_down))
             .capture_action(cx.listener(|this, _: &crate::input::Clear, window, cx| {
@@ -935,7 +935,7 @@ impl Workspace {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_size(px(22.0)).child(crate::tr("Resume session")))
+                    .child(div().text_size(crate::ui_scale::px(22.0)).child(crate::tr("Resume session")))
                     .child(
                         div()
                             .id("resume-close")
@@ -1014,7 +1014,7 @@ impl Workspace {
                     )
                     .child(preview),
             )
-            .child(div().text_size(px(11.0)).text_color(theme.TEXT_DIM).child(
+            .child(div().text_size(crate::ui_scale::px(11.0)).text_color(theme.TEXT_DIM).child(
                 crate::tr("↑ ↓ Navigate   Page Up / Down   Enter Resume   Esc Back   Ctrl+1/2/3/4 Filters"),
             ))
     }
@@ -1113,7 +1113,7 @@ fn resume_liveness_badge(
             .px_2()
             .py(px(1.0))
             .rounded_full()
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(ink)
             .when_some(fill, |el, fill| el.bg(fill))
             .when(live == Liveness::Working, |el| match spinner {
@@ -1138,7 +1138,7 @@ fn resume_preview_notice(text: impl Into<gpui::SharedString>) -> gpui::AnyElemen
     div()
         .size_full()
         .p_4()
-        .text_size(px(13.0))
+        .text_size(crate::ui_scale::px(13.0))
         .text_color(Theme::global().TEXT_DIM)
         .child(text.into())
         .into_any_element()

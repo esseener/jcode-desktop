@@ -748,7 +748,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_3()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .child(
                 div()
                     .flex()
@@ -757,7 +757,7 @@ impl Workspace {
                         div()
                             .debug_selector(|| "account-menu-title".into())
                             .truncate()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .text_color(theme.TEXT)
                             .child(title),
                     )
@@ -780,7 +780,7 @@ impl Workspace {
                     .child(div().text_color(theme.TEXT_DIM).child(crate::tr("This month")))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(crate::ui_scale::px(13.0))
                             .text_color(theme.TEXT)
                             .child(snapshot.usage_line()),
                     );
@@ -957,7 +957,7 @@ impl Workspace {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .h(px(28.0))
+                .h(crate::ui_scale::px(28.0))
                 .px_3()
                 .flex()
                 .items_center()

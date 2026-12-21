@@ -159,7 +159,7 @@ impl Panel {
             .child(
                 div()
                     .flex_none()
-                    .h(px(52.))
+                    .h(crate::ui_scale::px(52.))
                     .px_4()
                     .flex()
                     .items_center()
@@ -178,7 +178,7 @@ impl Panel {
                                 .px_2()
                                 .rounded_full()
                                 .bg(theme.ACCENT_DIM)
-                                .text_size(px(11.))
+                                .text_size(crate::ui_scale::px(11.))
                                 .child("Working…"),
                         )
                     })
@@ -190,7 +190,7 @@ impl Panel {
                             .rounded_full()
                             .px_3()
                             .py(px(3.))
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .bg(theme.INLINE_CODE_BG)
                             .text_color(theme.TEXT_DIM)
                             .hover(|el| el.bg(theme.ACCENT_DIM))
@@ -210,7 +210,7 @@ impl Panel {
                         .py_1()
                         .rounded_full()
                         .bg(theme.ERROR_BG)
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .text_color(theme.ERROR)
                         .child(error),
                 )

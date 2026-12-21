@@ -154,7 +154,7 @@ fn buttons(window: &Window) -> impl IntoElement {
             .items_center()
             .justify_center()
             .font_family(font)
-            .text_size(px(10.0))
+            .text_size(crate::ui_scale::px(10.0))
             .text_color(glyph)
             .occlude()
             .window_control_area(area)

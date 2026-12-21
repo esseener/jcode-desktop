@@ -156,7 +156,7 @@ impl Panel {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_size(px(12.))
+                .text_size(crate::ui_scale::px(12.))
                 .text_color(theme.TEXT_DIM)
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {

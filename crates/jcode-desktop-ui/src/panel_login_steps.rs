@@ -187,13 +187,13 @@ impl Panel {
             let number = index + 1;
             let expanded = matches!(status, StepStatus::Active | StepStatus::Failed);
             let badge = div()
-                .size(px(22.))
+                .size(crate::ui_scale::px(22.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .text_size(px(12.))
+                .text_size(crate::ui_scale::px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .map(|el| match status {
                     StepStatus::Done => el.bg(theme.ACCENT_DIM).text_color(theme.OK).child("✓"),
@@ -234,7 +234,7 @@ impl Panel {
                 .when(status == StepStatus::Done, |el| {
                     el.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .text_color(theme.TEXT_DIM)
                             .child(done_summary(kind, state)),
                     )
@@ -247,7 +247,7 @@ impl Panel {
                             login_button("login-back", "Change")
                                 .px_3()
                                 .py_0p5()
-                                .text_size(px(12.))
+                                .text_size(crate::ui_scale::px(12.))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_login_picker(cx);
                                     this.open_login_picker(cx);
@@ -409,7 +409,7 @@ impl Panel {
                 if manual_input_visible(state) {
                     body.push(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .text_color(theme.TEXT_DIM)
                             .child(if state.callback_waiting {
                                 "Paste the full address your browser ended on. It stays private."

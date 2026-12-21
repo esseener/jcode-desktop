@@ -1010,7 +1010,7 @@ impl Workspace {
             .py_3()
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .child(crate::tr("Jcode account")),
             )
             .child(
@@ -1247,14 +1247,14 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(crate::ui_scale::px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child("Jcode Desktop"),
                     ),
             )
             .child(
                 div()
-                    .text_size(px(28.0))
+                    .text_size(crate::ui_scale::px(28.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(title),
             )
@@ -1288,7 +1288,7 @@ impl Workspace {
                     .py(px(10.0))
                     .rounded_full()
                     .bg(theme.OK.opacity(0.12))
-                    .text_size(px(13.0))
+                    .text_size(crate::ui_scale::px(13.0))
                     .text_color(theme.OK)
                     .truncate()
                     .child(status),
@@ -1317,7 +1317,7 @@ impl Workspace {
                 .child(
                     div()
                         .debug_selector(|| "account-sign-in-sent".into())
-                        .text_size(px(12.0))
+                        .text_size(crate::ui_scale::px(12.0))
                         .text_color(theme.TEXT_DIM)
                         .child(if jcode_desktop_i18n::is_zh() {
                             format!("验证码已发送至 {email}")
@@ -1337,7 +1337,7 @@ impl Workspace {
                                 false,
                                 state.focused(Choice::OpenGmail),
                             )
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .px_3()
                             .py_1()
                             .on_click(cx.listener(|this, _, _, cx| this.open_account_gmail(cx))),
@@ -1349,7 +1349,7 @@ impl Workspace {
                                 false,
                                 state.focused(Choice::StartOver),
                             )
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .px_3()
                             .py_1()
                             .on_click(cx.listener(
@@ -1363,7 +1363,7 @@ impl Workspace {
                 div()
                     .debug_selector(|| "account-sign-in-error".into())
                     .px_2()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(theme.ERROR)
                     .child(error),
             );
@@ -1426,13 +1426,13 @@ impl Workspace {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(crate::ui_scale::px(13.0))
                                     .truncate()
                                     .child(detected.email.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::ui_scale::px(11.0))
                                     .text_color(theme.TEXT_DIM)
                                     .truncate()
                                     .child(from_label(&detected.sources.join(", "))),
@@ -1444,7 +1444,7 @@ impl Workspace {
                             .px_3()
                             .py(px(5.0))
                             .rounded_full()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .when(picked && sending, |el| {
                                 el.bg(theme.ACCENT).text_color(theme.BG)
                             })
@@ -1472,7 +1472,7 @@ impl Workspace {
                             false,
                             state.focused(Choice::OtherEmail),
                         )
-                        .text_size(px(12.0))
+                        .text_size(crate::ui_scale::px(12.0))
                         .px_3()
                         .py_1()
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1652,7 +1652,7 @@ impl Workspace {
             .bg(theme.TEXT.opacity(0.06))
             .hover(|el| el.bg(theme.TEXT.opacity(0.1)))
             .cursor_pointer()
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(theme.TEXT_DIM)
             .child(label)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_account_theme_picker(cx)));
@@ -1698,7 +1698,7 @@ impl Workspace {
                     .child(theme_swatch(preset, preset == active))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(if preset == active {
                                 theme.TEXT
                             } else {
@@ -1785,7 +1785,7 @@ fn import_slider(importing: bool, focused: bool) -> gpui::Div {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(if active { theme.BG } else { theme.TEXT_DIM })
             .child(crate::tr(text))
     };
@@ -1793,7 +1793,7 @@ fn import_slider(importing: bool, focused: bool) -> gpui::Div {
     div()
         .relative()
         .w(width)
-        .h(px(26.0))
+        .h(crate::ui_scale::px(26.0))
         .flex_none()
         .rounded_full()
         .border_1()
@@ -1834,7 +1834,7 @@ fn import_slider(importing: bool, focused: bool) -> gpui::Div {
 fn section(title: &'static str) -> gpui::Div {
     div().flex().flex_col().gap_3().child(
         div()
-            .text_size(px(15.0))
+            .text_size(crate::ui_scale::px(15.0))
             .font_weight(gpui::FontWeight::MEDIUM)
             .child(crate::tr(title)),
     )
@@ -1842,7 +1842,7 @@ fn section(title: &'static str) -> gpui::Div {
 
 fn subheading(text: &'static str) -> gpui::Div {
     div()
-        .text_size(px(11.0))
+        .text_size(crate::ui_scale::px(11.0))
         .text_color(Theme::global().TEXT_DIM)
         .child(crate::tr(text))
 }
@@ -1850,7 +1850,7 @@ fn subheading(text: &'static str) -> gpui::Div {
 fn empty_note(id: &'static str, text: &'static str) -> gpui::Div {
     div()
         .debug_selector(move || id.into())
-        .text_size(px(13.0))
+        .text_size(crate::ui_scale::px(13.0))
         .text_color(Theme::global().TEXT_DIM)
         .child(crate::tr(text))
 }
@@ -1893,16 +1893,16 @@ fn login_row(logo: &str, name: String, detail: String, trailing: gpui::Div) -> g
             .min_w_0()
             .flex()
             .flex_col()
-            .child(div().text_size(px(13.0)).truncate().child(name))
+            .child(div().text_size(crate::ui_scale::px(13.0)).truncate().child(name))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(theme.TEXT_DIM)
                     .truncate()
                     .child(detail),
             ),
     )
-    .child(div().flex_none().text_size(px(12.0)).child(trailing))
+    .child(div().flex_none().text_size(crate::ui_scale::px(12.0)).child(trailing))
 }
 
 /// A miniature workspace painted in the preset's own palette.
@@ -1968,7 +1968,7 @@ fn account_button(
         } else {
             theme.TEXT.opacity(0.06)
         })
-        .text_size(px(14.0))
+        .text_size(crate::ui_scale::px(14.0))
         .text_color(if primary { theme.BG } else { theme.TEXT })
         .text_center()
         .cursor_pointer()

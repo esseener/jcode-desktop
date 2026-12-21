@@ -29,6 +29,14 @@ const LINE_HEIGHT: f32 = 18.0;
 /// Pinch scale change that produces one Ctrl+wheel notch (Jcode zooms 10%).
 const PINCH_STEP: f32 = 0.1;
 const PADDING: f32 = 10.0;
+
+fn scaled_font_size() -> Pixels {
+    crate::ui_scale::px(FONT_SIZE)
+}
+
+fn scaled_line_height() -> Pixels {
+    crate::ui_scale::px(LINE_HEIGHT)
+}
 // Keep one busy PTY from starving the UI thread. A later tick drains the rest.
 const POLL_BUDGET: usize = 256 * 1024;
 
@@ -201,7 +209,7 @@ impl TerminalPanel {
             status,
             exited: false,
             bounds: Bounds::default(),
-            cell_width: px(8.0),
+            cell_width: crate::ui_scale::px(8.0),
             selecting: false,
             wheel_remainder: 0.0,
             pinch_remainder: 0.0,
@@ -293,7 +301,7 @@ impl TerminalPanel {
         self.bounds = bounds;
         self.cell_width = cell_width.max(px(1.));
         let cols = ((bounds.size.width / self.cell_width).floor() as u16).clamp(1, 1000);
-        let rows = ((bounds.size.height / px(LINE_HEIGHT)).floor() as u16).clamp(1, 1000);
+        let rows = ((bounds.size.height / scaled_line_height()).floor() as u16).clamp(1, 1000);
         if (cols, rows) != (self.terminal.cols, self.terminal.rows) {
             self.terminal.resize(cols, rows);
             self.terminal.grid.selection = None;
@@ -331,7 +339,7 @@ impl TerminalPanel {
         let col = ((position.x - self.bounds.origin.x) / self.cell_width)
             .floor()
             .max(0.) as usize;
-        let row = ((position.y - self.bounds.origin.y) / px(LINE_HEIGHT))
+        let row = ((position.y - self.bounds.origin.y) / scaled_line_height())
             .floor()
             .max(0.) as usize;
         (
@@ -456,13 +464,16 @@ impl TerminalPanel {
     }
 
     fn scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+            return;
+        }
         if self.pinch_active {
             // Linux forwards a pinch's translation as precise scroll. Do not
             // let it scroll the app underneath the zoom gesture.
             cx.stop_propagation();
             return;
         }
-        let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y / px(LINE_HEIGHT);
+        let delta = event.delta.pixel_delta(scaled_line_height()).y / scaled_line_height();
         self.wheel_remainder += delta;
         let lines = self.wheel_remainder.trunc() as i32;
         self.wheel_remainder -= lines as f32;
@@ -681,8 +692,8 @@ impl EntityInputHandler for TerminalPanel {
     ) -> Option<Bounds<Pixels>> {
         let (col, row) = self.terminal.grid.cursor_pos();
         Some(Bounds::new(
-            bounds.origin + gpui::point(self.cell_width * col, px(LINE_HEIGHT) * row),
-            gpui::size(self.cell_width, px(LINE_HEIGHT)),
+            bounds.origin + gpui::point(self.cell_width * col, scaled_line_height() * row),
+            gpui::size(self.cell_width, scaled_line_height()),
         ))
     }
 

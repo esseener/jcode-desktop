@@ -363,7 +363,7 @@ fn account_logo(account: &accounts::Account, size: f32, color: gpui::Rgba) -> gp
             .justify_center()
             .rounded_sm()
             .bg(color.opacity(0.12))
-            .text_size(px(size * 0.62))
+            .text_size(crate::ui_scale::px(size * 0.62))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(color)
             .child(accounts::lettermark(&account.display_name))
@@ -479,7 +479,7 @@ impl Render for QuotaTooltip {
                                     el.child(
                                         div()
                                             .flex_none()
-                                            .text_size(px(9.0))
+                                            .text_size(crate::ui_scale::px(9.0))
                                             .text_color(theme.TEXT_FAINT)
                                             .child(reset.clone()),
                                     )
@@ -551,7 +551,7 @@ impl Render for QuotaTooltip {
             .border_1()
             .border_color(theme.PANEL_BORDER_FOCUS)
             .shadow_lg()
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .flex()
             .flex_col()
             .gap_2()
@@ -564,7 +564,7 @@ impl Render for QuotaTooltip {
             .children(body)
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(crate::ui_scale::px(10.))
                     .text_color(theme.TEXT_FAINT)
                     .child(if zh {
                         "点击查看全部详情与手动刷新"
@@ -579,12 +579,12 @@ fn mini_badge(label: String, bg: gpui::Rgba, fg: gpui::Rgba) -> gpui::AnyElement
     div()
         .flex_none()
         .px(px(6.0))
-        .h(px(16.0))
+        .h(crate::ui_scale::px(16.0))
         .flex()
         .items_center()
         .rounded_full()
         .bg(bg)
-        .text_size(px(9.0))
+        .text_size(crate::ui_scale::px(9.0))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(fg)
         .whitespace_nowrap()
@@ -611,7 +611,7 @@ fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .text_color(theme.TEXT_DIM)
                         .child(localized_window_name(&limit.name)),
                 )
@@ -620,12 +620,12 @@ fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
                         div()
                             .flex_none()
                             .px(px(6.0))
-                            .h(px(16.0))
+                            .h(crate::ui_scale::px(16.0))
                             .flex()
                             .items_center()
                             .rounded_full()
                             .bg(theme.INLINE_CODE_BG)
-                            .text_size(px(9.0))
+                            .text_size(crate::ui_scale::px(9.0))
                             .text_color(theme.TEXT_DIM)
                             .whitespace_nowrap()
                             .child(if is_zh() {
@@ -639,7 +639,7 @@ fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
                     div()
                         .flex_none()
                         .font_family(theme.FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(color)
                         .child(format!("{used:.0}%")),
@@ -669,7 +669,7 @@ fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElemen
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(10.0))
+                .text_size(crate::ui_scale::px(10.0))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(format!("{key}: {value}"))
                 .into_any_element(),
@@ -679,7 +679,7 @@ fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElemen
         div()
             .min_w_0()
             .truncate()
-            .text_size(px(10.0))
+            .text_size(crate::ui_scale::px(10.0))
             .text_color(Theme::global().TEXT_DIM)
             .child(if is_zh() {
                 format!("今日约 {amount}")
@@ -696,8 +696,8 @@ fn error_box(message: &str, theme: &Theme) -> gpui::AnyElement {
         .py_1p5()
         .rounded_lg()
         .bg(theme.ERROR_BG)
-        .text_size(px(10.0))
-        .line_height(px(14.0))
+        .text_size(crate::ui_scale::px(10.0))
+        .line_height(crate::ui_scale::px(14.0))
         .text_color(theme.ERROR)
         .child(message.to_string())
         .into_any_element()
@@ -876,7 +876,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family(theme.FONT_MONO)
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT)
                     .child(label)
@@ -894,7 +894,7 @@ impl Workspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(color)
                     .child(label.to_string())
@@ -915,7 +915,7 @@ impl Workspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.TEXT)
                     .child(label)
@@ -927,7 +927,7 @@ impl Workspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(theme.TEXT_DIM)
                     .child(zh_text("Quota…", "额度…").to_string())
                     .into_any_element(),
@@ -938,7 +938,7 @@ impl Workspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(theme.TEXT_DIM)
                     .child(zh_text("No auth", "未登录").to_string())
                     .into_any_element(),
@@ -1053,7 +1053,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(13.0))
+                    .text_size(crate::ui_scale::px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT)
                     .child(zh_text("Subscription Quota", "订阅额度监控")),
@@ -1069,7 +1069,7 @@ impl Workspace {
                     .id("quota-popover-refresh")
                     .debug_selector(|| "quota-popover-refresh".into())
                     .flex_none()
-                    .h(px(24.0))
+                    .h(crate::ui_scale::px(24.0))
                     .px(px(9.0))
                     .flex()
                     .items_center()
@@ -1077,7 +1077,7 @@ impl Workspace {
                     .border_1()
                     .border_color(theme.PANEL_BORDER)
                     .bg(theme.TOOL_BG)
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(if refreshing {
                         theme.TEXT_FAINT
@@ -1106,12 +1106,12 @@ impl Workspace {
                     .id("quota-popover-close")
                     .debug_selector(|| "quota-popover-close".into())
                     .flex_none()
-                    .size(px(24.0))
+                    .size(crate::ui_scale::px(24.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .text_size(px(14.0))
+                    .text_size(crate::ui_scale::px(14.0))
                     .text_color(theme.TEXT_DIM)
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.INLINE_CODE_BG).text_color(theme.TEXT))
@@ -1164,6 +1164,7 @@ impl Workspace {
             .track_scroll(&self.quota_bar.scroll)
             .on_scroll_wheel(
                 cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
+                    if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
                     let handle = this.quota_bar.scroll.clone();
                     let max = f32::from(handle.max_offset().y).max(0.0);
                     let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
@@ -1186,7 +1187,7 @@ impl Workspace {
                         .debug_selector(|| "quota-popover-other-heading".into())
                         .px_1()
                         .pt_1()
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.TEXT_FAINT)
                         .child(zh_text("Other connected", "其他已连接账号")),
@@ -1211,7 +1212,7 @@ impl Workspace {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .text_color(theme.TEXT)
                             .child(zh_text(
                                 "No connected subscription accounts yet",
@@ -1220,7 +1221,7 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(crate::ui_scale::px(10.5))
                             .text_color(theme.TEXT_DIM)
                             .child(zh_text(
                                 "Connect an account to monitor its quota windows here.",
@@ -1232,13 +1233,13 @@ impl Workspace {
                             .id("quota-connect-accounts")
                             .debug_selector(|| "quota-connect-accounts".into())
                             .flex_none()
-                            .h(px(26.0))
+                            .h(crate::ui_scale::px(26.0))
                             .px(px(10.0))
                             .flex()
                             .items_center()
                             .rounded_full()
                             .bg(theme.ACCENT)
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.BG)
                             .cursor_pointer()
@@ -1295,7 +1296,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(9.5))
+                    .text_size(crate::ui_scale::px(9.5))
                     .text_color(theme.TEXT_FAINT)
                     .child(freshness),
             )
@@ -1304,12 +1305,12 @@ impl Workspace {
                     .id("quota-popover-manage-accounts")
                     .debug_selector(|| "quota-popover-manage-accounts".into())
                     .flex_none()
-                    .h(px(24.0))
+                    .h(crate::ui_scale::px(24.0))
                     .px(px(9.0))
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.ACCENT)
                     .cursor_pointer()
@@ -1393,7 +1394,7 @@ impl Workspace {
                 .id(all_id)
                 .debug_selector(|| "quota-filter-all".into())
                 .flex_none()
-                .h(px(24.0))
+                .h(crate::ui_scale::px(24.0))
                 .px(px(9.0))
                 .flex()
                 .items_center()
@@ -1409,7 +1410,7 @@ impl Workspace {
                 } else {
                     theme.HEADER_BG
                 })
-                .text_size(px(10.5))
+                .text_size(crate::ui_scale::px(10.5))
                 .font_weight(if all_active {
                     gpui::FontWeight::SEMIBOLD
                 } else {
@@ -1449,7 +1450,7 @@ impl Workspace {
                 Some(percent) if percent.is_finite() => div()
                     .flex_none()
                     .font_family(theme.FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(crate::ui_scale::px(9.5))
                     .text_color(threshold_color(percent, &theme))
                     .child(format!("{percent:.0}%"))
                     .into_any_element(),
@@ -1461,7 +1462,7 @@ impl Workspace {
                     .id(chip_id)
                     .debug_selector(move || debug_id.clone())
                     .flex_none()
-                    .h(px(24.0))
+                    .h(crate::ui_scale::px(24.0))
                     .px(px(8.0))
                     .flex()
                     .items_center()
@@ -1478,7 +1479,7 @@ impl Workspace {
                     } else {
                         theme.HEADER_BG
                     })
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(if active {
                         gpui::FontWeight::SEMIBOLD
                     } else {
@@ -1540,7 +1541,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT)
                     .child(account.display_name.clone()),
@@ -1600,7 +1601,7 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.TEXT_FAINT)
                         .child(report.title()),
@@ -1645,13 +1646,13 @@ impl Workspace {
                         .id(chip_id)
                         .debug_selector(move || format!("quota-reset-{debug_account}-{index}"))
                         .flex_none()
-                        .h(px(22.0))
+                        .h(crate::ui_scale::px(22.0))
                         .px(px(9.0))
                         .flex()
                         .items_center()
                         .rounded_full()
                         .bg(theme.ACCENT.opacity(0.16))
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.ACCENT)
                         .cursor_pointer()
@@ -1698,7 +1699,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.OK)
                     .child(status_dot(theme.OK))
                     .child(div().min_w_0().truncate().child(if is_zh() {
@@ -1716,7 +1717,7 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(theme.TEXT_DIM)
                         .child(format!("{key}: {value}")),
                 );
@@ -1760,7 +1761,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(account.display_name.clone()),
@@ -1773,7 +1774,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .text_color(theme.TEXT_DIM)
                     .child(zh_text(
                         "This login stopped working. Sign in again to keep using it.",
@@ -1785,13 +1786,13 @@ impl Workspace {
                     .id(signin_id)
                     .debug_selector(move || signin_debug.clone())
                     .flex_none()
-                    .h(px(24.0))
+                    .h(crate::ui_scale::px(24.0))
                     .px(px(9.0))
                     .flex()
                     .items_center()
                     .rounded_full()
                     .bg(theme.WARN.opacity(0.18))
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.WARN)
                     .cursor_pointer()

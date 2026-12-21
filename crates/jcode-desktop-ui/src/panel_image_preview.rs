@@ -130,7 +130,7 @@ impl Panel {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .text_size(px(12.0))
+                        .text_size(crate::ui_scale::px(12.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(
                             div()
@@ -195,6 +195,7 @@ impl Panel {
                     div()
                         .id("image-preview-viewport")
                         .debug_selector(|| "image-preview-viewport".into())
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .w_full()
@@ -217,7 +218,7 @@ impl Panel {
                             cx.stop_propagation();
                         }))
                         .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
-                            if event.modifiers.control {
+                            if crate::ui_scale::is_zoom_modifier(event.modifiers) {
                                 let delta = event.delta.pixel_delta(px(20.0));
                                 let factor = (f32::from(delta.y) * 0.01).clamp(-1.0, 1.0).exp();
                                 this.zoom_image_preview_at(this.image_preview_zoom * factor, event.position, cx);
@@ -274,12 +275,13 @@ impl Panel {
                                         .size_full()
                                         .object_fit(gpui::ObjectFit::Contain),
                                 ),
-                        ),
+                        )
+                        .child(crate::ui_scale::local_zoom_guard_for_scroll(&self.image_preview_scroll)),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child("Pinch or Ctrl+scroll to zoom · Drag or scroll to pan · Click image to close"),
                 )

@@ -291,8 +291,8 @@ impl Workspace {
 
         let line = |text: String| {
             div()
-                .text_size(px(12.0))
-                .line_height(px(18.0))
+                .text_size(crate::ui_scale::px(12.0))
+                .line_height(crate::ui_scale::px(18.0))
                 .text_color(theme.TEXT_DIM)
                 .child(text)
         };
@@ -313,8 +313,8 @@ impl Workspace {
                     div()
                         .debug_selector(|| "usage-reset-warning".into())
                         .pt_1()
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
+                        .text_size(crate::ui_scale::px(12.0))
+                        .line_height(crate::ui_scale::px(18.0))
                         .text_color(theme.WARN)
                         .child("This spends one reset and cannot be undone. It does not buy credits or raise your plan limits."),
                 );
@@ -328,8 +328,8 @@ impl Workspace {
                 body = body.child(
                     div()
                         .debug_selector(|| "usage-reset-result".into())
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
+                        .text_size(crate::ui_scale::px(12.0))
+                        .line_height(crate::ui_scale::px(18.0))
                         .text_color(if *ok { theme.OK } else { theme.TEXT_DIM })
                         .child(message.clone()),
                 );
@@ -340,8 +340,8 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "usage-reset-result".into())
-                            .text_size(px(12.0))
-                            .line_height(px(18.0))
+                            .text_size(crate::ui_scale::px(12.0))
+                            .line_height(crate::ui_scale::px(18.0))
                             .text_color(theme.WARN)
                             .child(message.clone()),
                     )
@@ -364,7 +364,7 @@ impl Workspace {
                     .py_1()
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .bg(theme.HEADER_BG)
                     .text_color(theme.TEXT)
                     .hover(|el| el.bg(theme.INLINE_CODE_BG))
@@ -383,7 +383,7 @@ impl Workspace {
                     .px_4()
                     .py_1()
                     .rounded_full()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .bg(if enabled {
                         theme.ACCENT
                     } else {
@@ -434,7 +434,7 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "usage-reset-title".into())
-                            .text_size(px(14.0))
+                            .text_size(crate::ui_scale::px(14.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(title),
@@ -442,7 +442,7 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "usage-reset-login".into())
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(theme.TEXT_DIM)
                             .child(login),
                     )

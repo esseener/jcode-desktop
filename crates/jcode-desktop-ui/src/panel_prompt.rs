@@ -193,14 +193,14 @@ pub(super) fn number_badge(number: usize, background: gpui::Rgba) -> gpui::Div {
     div()
         .flex_none()
         .mt(px(4.))
-        .w(px(width))
-        .h(px(20.))
+        .w(crate::ui_scale::px(width))
+        .h(crate::ui_scale::px(20.))
         .rounded_full()
         .bg(background)
         .font_family(Theme::global().FONT_MONO)
         .text_center()
-        .text_size(px(10.))
-        .line_height(px(20.))
+        .text_size(crate::ui_scale::px(10.))
+        .line_height(crate::ui_scale::px(20.))
         .text_color(Theme::global().TEXT_DIM)
         .child(label)
 }
@@ -293,7 +293,7 @@ impl Panel {
                             .mx(px(-8.))
                             .py(px(4.))
                             .my(px(-4.))
-                            .max_h(px(COLLAPSED_PROMPT_MAX_HEIGHT + 8.))
+                            .max_h(crate::ui_scale::px(COLLAPSED_PROMPT_MAX_HEIGHT) + px(8.))
                             .overflow_hidden()
                     })
                     .child(markdown::render_prompt_with_prefix(
@@ -322,17 +322,17 @@ impl Panel {
                         .gap(px(4.))
                         .self_start()
                         .px(px(7.))
-                        .h(px(18.))
+                        .min_h(crate::ui_scale::px(18.))
                         .rounded_full()
                         .bg(theme.INLINE_CODE_BG)
-                        .text_size(px(10.))
+                        .text_size(crate::ui_scale::px(10.))
                         .text_color(theme.TEXT_DIM)
                         .child(
                             gpui::svg()
                                 .data(include_bytes!("../../../assets/icons/microphone.svg")
                                     as &'static [u8])
                                 .text_color(theme.TEXT_DIM)
-                                .size(px(10.)),
+                                .size(crate::ui_scale::px(10.)),
                         )
                         .child(crate::tr("Transcribed")),
                 )
@@ -349,7 +349,7 @@ impl Panel {
                             }
                         })
                         .mt_1()
-                        .text_size(px(11.))
+                        .text_size(crate::ui_scale::px(11.))
                         .text_color(Theme::global().TEXT_DIM)
                         .cursor_pointer()
                         .hover(|style| style.text_color(Theme::global().TEXT_USER))
@@ -447,7 +447,7 @@ impl Panel {
             })
             .occlude()
             .px_3()
-            .text_size(px(13.5))
+            .text_size(crate::ui_scale::px(13.5))
             .child(self.render_user_prompt(index, text, true, window, cx));
         let transparent = gpui::Rgba {
             a: 0.,

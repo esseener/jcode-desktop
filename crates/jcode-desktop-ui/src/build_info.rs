@@ -124,7 +124,7 @@ impl Render for BuildTooltip {
             .bg(theme.HEADER_BG)
             .border_1()
             .border_color(theme.PANEL_BORDER)
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .text_color(theme.TEXT_DIM)
             .child(format!(
                 "Jcode Desktop · {}",

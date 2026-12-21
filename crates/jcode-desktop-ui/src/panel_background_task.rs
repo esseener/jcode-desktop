@@ -12,7 +12,7 @@ impl Render for TaskTooltip {
             .p_2()
             .rounded_md()
             .bg(Theme::global().HEADER_BG)
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(Theme::global().TEXT)
             .child(self.0.clone())
     }
@@ -50,9 +50,9 @@ pub(super) fn render(
         .items_center()
         .gap_2()
         .min_w_0()
-        .h(px(24.0))
+        .h(crate::ui_scale::px(24.0))
         .px_1()
-        .text_size(px(11.0))
+        .text_size(crate::ui_scale::px(11.0))
         .tooltip(move |_, cx| cx.new(|_| TaskTooltip(details.clone())).into())
         .child(
             div()
@@ -156,7 +156,7 @@ fn completed_card(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.0))
+                        .text_size(crate::ui_scale::px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.TOOL_TEXT)
                         .child(text_selection::plain(
@@ -170,7 +170,7 @@ fn completed_card(
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(crate::ui_scale::px(11.0))
                 .text_color(completion_color(summary))
                 .child(text_selection::plain(
                     selection.clone(),
@@ -182,7 +182,7 @@ fn completed_card(
         )
         .child(
             div()
-                .text_size(px(10.0))
+                .text_size(crate::ui_scale::px(10.0))
                 .font_family(theme.FONT_MONO)
                 .text_color(theme.TEXT_FAINT)
                 .child(format!("Background task · {task_id}")),

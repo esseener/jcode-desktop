@@ -170,7 +170,7 @@ fn render_shortcut_keys(shortcut: &str, icons: bool) -> gpui::AnyElement {
             if matches!(part, "/" | ".." | "→" | "then" | "or") {
                 div()
                     .px_1()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(theme.TEXT_DIM)
                     .child(
                         if part == "/" {
@@ -193,7 +193,7 @@ fn render_shortcut_keys(shortcut: &str, icons: bool) -> gpui::AnyElement {
                             .map(|key| {
                                 div()
                                     .min_w(px(24.0))
-                                    .h(px(24.0))
+                                    .h(crate::ui_scale::px(24.0))
                                     .px(px(6.0))
                                     .flex()
                                     .items_center()
@@ -204,7 +204,7 @@ fn render_shortcut_keys(shortcut: &str, icons: bool) -> gpui::AnyElement {
                                     .border_b_2()
                                     .border_color(theme.PANEL_BORDER)
                                     .font_family(theme.FONT_MONO)
-                                    .text_size(px(11.0))
+                                    .text_size(crate::ui_scale::px(11.0))
                                     .text_color(theme.TEXT)
                                     .child(match icons.then(|| showcase_key_icon(key)).flatten() {
                                         Some(data) => gpui::svg()
@@ -266,7 +266,7 @@ impl Render for CoachDetails {
             .bg(theme.PANEL_BG)
             .border_1()
             .border_color(theme.PANEL_BORDER)
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(theme.TEXT)
             .flex()
             .flex_col()
@@ -327,7 +327,7 @@ impl Workspace {
             .left(px(left))
             .top(px(2.0 + slide))
             .w(px(COACH_CHIP_WIDTH))
-            .h(px(28.0))
+            .h(crate::ui_scale::px(28.0))
             .rounded_md()
             .bg(theme.PANEL_BG.opacity(0.65))
             .opacity(progress)
@@ -354,7 +354,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(theme.TEXT_DIM)
                     .child(label),
             )
@@ -363,7 +363,7 @@ impl Workspace {
                     .debug_selector(|| "coach-keys".into())
                     .flex_none()
                     .font_family(theme.FONT_MONO)
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.TEXT)
                     .child(chip_keys(hint.keys)),
             )
@@ -371,14 +371,14 @@ impl Workspace {
                 div()
                     .id("coach-dismiss")
                     .debug_selector(|| "coach-dismiss".into())
-                    .size(px(20.0))
+                    .size(crate::ui_scale::px(20.0))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .text_size(px(14.0))
+                    .text_size(crate::ui_scale::px(14.0))
                     .text_color(theme.TEXT_DIM)
                     .hover(|s| s.bg(theme.HEADER_BG).text_color(theme.TEXT))
                     .on_mouse_down(

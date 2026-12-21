@@ -133,7 +133,7 @@ impl Progress {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(crate::ui_scale::px(10.))
                     .text_color(theme.TEXT_DIM)
                     .child(self.timing_label()),
             )
@@ -154,7 +154,7 @@ impl Progress {
                     .child(*label)
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(crate::ui_scale::px(10.))
                             .text_color(theme.TEXT_DIM)
                             .child(state),
                     )

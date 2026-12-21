@@ -90,7 +90,7 @@ impl PromptInput {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(size * 0.6))
+                    .text_size(crate::ui_scale::px(size * 0.6))
                     .text_color(color)
                     .child(crate::accounts::lettermark(fallback))
                     .into_any_element(),
@@ -119,7 +119,7 @@ impl PromptInput {
                 .px_3()
                 .pt_3()
                 .pb_1()
-                .text_size(px(11.0))
+                .text_size(crate::ui_scale::px(11.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(faint);
             let Some(model) = model else {
@@ -188,7 +188,7 @@ impl PromptInput {
                     .when(!selected, |row| {
                         row.hover(|style| style.bg(Theme::global().INPUT_BG))
                     })
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(ink)
                     .cursor_pointer()
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -229,7 +229,7 @@ impl PromptInput {
                                             })
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(11.0))
+                                            .text_size(crate::ui_scale::px(11.0))
                                             .font_weight(gpui::FontWeight::NORMAL)
                                             .text_color(if selected {
                                                 ink

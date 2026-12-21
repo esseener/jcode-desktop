@@ -115,7 +115,7 @@ fn settings_machine_entry_opens_the_connectable_picker(cx: &mut gpui::TestAppCon
         w.sidebar_view = SidebarView::Settings;
         w
     });
-    click(vcx, "settings-machines");
+    super::tests::click_settings_control(vcx, "settings-machines");
     assert!(vcx.debug_bounds("machines-picker").is_some());
     assert!(vcx.debug_bounds("machine-host-input").is_some());
     workspace.read_with(vcx, |w, _| {

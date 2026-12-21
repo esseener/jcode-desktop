@@ -127,7 +127,7 @@ pub(crate) fn card(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(crate::ui_scale::px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.TEXT_DIM)
                                 .child(title),
@@ -138,7 +138,7 @@ pub(crate) fn card(
                                     .px_2()
                                     .rounded_full()
                                     .bg(theme.ACCENT_DIM)
-                                    .text_size(px(11.))
+                                    .text_size(crate::ui_scale::px(11.))
                                     .child("Working…"),
                             )
                         })
@@ -151,7 +151,7 @@ pub(crate) fn card(
                                 .cursor_pointer()
                                 .rounded_full()
                                 .px_2()
-                                .text_size(px(11.))
+                                .text_size(crate::ui_scale::px(11.))
                                 .text_color(theme.TEXT_DIM)
                                 .hover(|el| el.bg(theme.ACCENT_DIM).text_color(theme.TEXT))
                                 .on_click(move |_, _, app| {
@@ -170,7 +170,7 @@ pub(crate) fn card(
                         .py_1()
                         .rounded_full()
                         .bg(theme.ERROR_BG)
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .text_color(theme.ERROR)
                         .child(error),
                 )

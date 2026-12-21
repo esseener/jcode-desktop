@@ -420,7 +420,7 @@ impl Render for Preview {
                         .gap_1()
                         .px_3()
                         .py_2()
-                        .text_size(px(11.))
+                        .text_size(crate::ui_scale::px(11.))
                         .text_color(theme.TEXT_DIM)
                         .bg(theme.CODE_HEADER_BG)
                         .child(
@@ -509,7 +509,7 @@ impl Render for Preview {
             return root.child(
                 div()
                     .p_3()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(theme.TEXT_DIM)
                     .child(error.clone()),
             );
@@ -564,6 +564,7 @@ impl Render for Preview {
             .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, window, cx| {
                 // The transcript keeps its normal scroll until the user focuses
                 // the preview. Escape/outer click returns focus to the app.
+                if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
                 if !this.focus.is_focused(window) { return; }
                 let delta = event.delta.pixel_delta(px(20.0));
                 let (x, y) = this.position(event.position);

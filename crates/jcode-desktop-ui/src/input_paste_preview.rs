@@ -136,7 +136,7 @@ impl PromptInput {
                     .h(px(28.0 * chrome))
                     .flex_none()
                     .overflow_hidden()
-                    .text_size(px(12.0))
+                    .text_size(crate::ui_scale::px(12.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .opacity(chrome)
                     .child("Screenshot attached"),

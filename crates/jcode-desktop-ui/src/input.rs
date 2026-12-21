@@ -1439,7 +1439,7 @@ impl PromptInput {
             .h(px(CONTEXT_MENU_ITEM_HEIGHT))
             .px(px(10.))
             .rounded_full()
-            .text_size(px(13.));
+            .text_size(crate::ui_scale::px(13.));
         item = if enabled {
             item.cursor_pointer()
                 .text_color(theme.TEXT)
@@ -1451,7 +1451,7 @@ impl PromptInput {
         item.child(crate::tr(label))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT_FAINT)
                     .child(shortcut),
             )
@@ -2649,7 +2649,7 @@ impl Render for PromptInput {
                     .gap_1()
                     .p_1()
                     .bg(Theme::global().USER_BG)
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .when(attachment.preview.is_none(), |el| {
                         el.debug_selector(|| "video-attachment".into())
@@ -2765,7 +2765,10 @@ impl Render for PromptInput {
                                     }
                                 },
                             ))
-                            .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                            .on_scroll_wheel(cx.listener(|_, event: &gpui::ScrollWheelEvent, _, cx| {
+                                if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                    return;
+                                }
                                 cx.stop_propagation();
                                 cx.notify();
                             }))
@@ -2787,7 +2790,10 @@ impl Render for PromptInput {
                                                 window.viewport_size().height,
                                                 self.content.trim_start().starts_with("/model"),
                                             ))
-                                            .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                                            .on_scroll_wheel(cx.listener(|_, event: &gpui::ScrollWheelEvent, _, cx| {
+                                                if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                                    return;
+                                                }
                                                 cx.stop_propagation();
                                                 cx.notify();
                                             }))
@@ -2797,7 +2803,7 @@ impl Render for PromptInput {
                                                     div()
                                                         .px_3()
                                                         .py_2()
-                                                        .text_size(px(12.0))
+                                                        .text_size(crate::ui_scale::px(12.0))
                                                         .text_color(Theme::global().TEXT_FAINT)
                                                         .child(crate::tr("No models match")),
                                                 )
@@ -2923,7 +2929,7 @@ impl Render for PromptInput {
                                 el.pr(px(self.trailing_inset))
                             })
                             .pt_1()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(Theme::global().TEXT_FAINT)
                             .child(notice)
                     }),
@@ -2935,13 +2941,13 @@ impl Render for PromptInput {
                     .items_start()
                     .px_4()
                     .py_2()
-                    .text_size(px(14.0))
+                    .text_size(crate::ui_scale::px(14.0))
                     .when(spacious, |el| {
                         // One line of 16px text plus padding.
                         el.min_h(px(SPACIOUS_MIN_HEIGHT))
                             .px_4()
                             .py_4()
-                            .text_size(px(16.0))
+                            .text_size(crate::ui_scale::px(16.0))
                     })
                     .when(self.trailing_inset > 0., |el| {
                         el.pr(px(self.trailing_inset))
@@ -2971,10 +2977,10 @@ impl Render for PromptInput {
                     .track_scroll(&self.voice_preview_scroll)
                     .px_3()
                     .pb_2()
-                    .text_size(px(14.0))
+                    .text_size(crate::ui_scale::px(14.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .when(!self.content.is_empty(), |el| {
-                        el.child(div().text_size(px(10.0)).child(crate::tr("Appending on a new line")))
+                        el.child(div().text_size(crate::ui_scale::px(10.0)).child(crate::tr("Appending on a new line")))
                     })
                     .child(div().flex_none().child(if preview.trim().is_empty() {
                         crate::tr("Listening…").to_owned()

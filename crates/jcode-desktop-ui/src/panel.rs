@@ -355,6 +355,7 @@ struct TranscriptDerivedKey {
     /// Visible live text, reasoning, by pointer-free content hash.
     streaming: u64,
     expansions: u64,
+    process_expansions: u64,
     display: crate::config::DisplayConfig,
 }
 
@@ -364,6 +365,53 @@ struct TranscriptRenderRow {
     source: TranscriptRowSource,
     role: Option<&'static str>,
     show_label: bool,
+}
+
+/// Synthetic tool name marking a collapsed process-group header row. The
+/// header reuses `Item::Tool` so the row stays compact and keeps flowing
+/// through selection, fingerprinting and pacing without a new `Item`
+/// variant: `call_id` is the stable `process:<first index>` key, `input`
+/// is the human summary line, `output` encodes
+/// `thinking:tools:completed:errors`, `done` is false while work is live,
+/// and `error` carries the first failure when one is present.
+const PROCESS_GROUP_TOOL: &str = "__process_group";
+
+fn process_group_key(first_index: usize) -> String {
+    format!("process:{first_index}")
+}
+
+fn is_process_group_item(item: &Item) -> bool {
+    matches!(item, Item::Tool { name, .. } if name == PROCESS_GROUP_TOOL)
+}
+
+/// Counts describing one process run, encoded into the header row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ProcessGroupStats {
+    thinking: usize,
+    tools: usize,
+    completed: usize,
+    errors: usize,
+}
+
+impl ProcessGroupStats {
+    fn encode(self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            self.thinking, self.tools, self.completed, self.errors
+        )
+    }
+
+    fn decode(output: &str) -> Self {
+        let mut parts = output
+            .split(':')
+            .map(|part| part.parse::<usize>().unwrap_or(0));
+        Self {
+            thinking: parts.next().unwrap_or(0),
+            tools: parts.next().unwrap_or(0),
+            completed: parts.next().unwrap_or(0),
+            errors: parts.next().unwrap_or(0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -635,6 +683,19 @@ pub struct Panel {
     awaiting_persisted: bool,
     /// Tool rows the user expanded, keyed by call id.
     expanded_tools: HashSet<String>,
+    /// Process groups the user expanded by hand, keyed by
+    /// `process_group_key(first_index)`. Wins over the collapsed default.
+    process_expanded: HashSet<String>,
+    /// Process groups the user collapsed by hand (e.g. a failure group
+    /// that defaults to expanded). Wins over the expanded default.
+    process_collapsed: HashSet<String>,
+    /// Tool call ids anchored to an applet card, refreshed by
+    /// `sync_applet_rows`; such rich cards must never fold into a process
+    /// block.
+    applet_tool_calls: HashSet<String>,
+    /// `ui_scale::generation()` last observed by this panel. A change
+    /// invalidates transcript measurements so rows re-wrap at the new size.
+    last_text_scale_generation: u64,
     /// Retain closing cards until their fade finishes, and allow smooth reversal.
     tool_detail_motion: HashMap<String, crate::transition::AnimatedValue>,
     prompt_queue: queue::PromptQueue,
@@ -1130,6 +1191,10 @@ impl Panel {
             provisional_task: None,
             awaiting_persisted: false,
             expanded_tools: HashSet::new(),
+            process_expanded: HashSet::new(),
+            process_collapsed: HashSet::new(),
+            applet_tool_calls: HashSet::new(),
+            last_text_scale_generation: crate::ui_scale::generation(),
             tool_detail_motion: HashMap::new(),
             prompt_queue: queue::PromptQueue::default(),
             pending_users: VecDeque::new(),
@@ -1570,7 +1635,7 @@ impl Panel {
                 } else {
                     Theme::global().HEADER_BG
                 })
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .child(crate::tr("All"))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -1601,7 +1666,7 @@ impl Panel {
                         Theme::global().HEADER_BG
                     })
                     .hover(|el| el.bg(Theme::global().ACCENT_DIM))
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .child(
                         div()
                             .size(px(7.))
@@ -1710,12 +1775,12 @@ impl Panel {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().text_size(px(13.)).child(task.content))
+                            .child(div().text_size(crate::ui_scale::px(13.)).child(task.content))
                             .child(
                                 div()
                                     .flex()
                                     .gap_2()
-                                    .text_size(px(10.))
+                                    .text_size(crate::ui_scale::px(10.))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .when_some(task.due.map(|due| due.string), |el, due| {
                                         el.child(format!("◷ {due}"))
@@ -1753,13 +1818,13 @@ impl Panel {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(18.))
+                                    .text_size(crate::ui_scale::px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(crate::tr("Todos")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(crate::ui_scale::px(10.))
                                     .text_color(Theme::global().TEXT_DIM)
                                     .child(if jcode_desktop_i18n::is_zh() {
                                         format!(
@@ -1781,7 +1846,7 @@ impl Panel {
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(Theme::global().TEXT_DIM)
                             .hover(|el| el.bg(Theme::global().HEADER_BG))
                             .child(crate::tr("↻ refresh"))
@@ -3738,6 +3803,7 @@ impl Panel {
         let host = runtime.host.borrow();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
+        let mut tool_calls = HashSet::new();
         for mounted in host.inline_for(&self.session_id) {
             let id = mounted.instance.id.clone();
             if let Placement::Inline {
@@ -3749,6 +3815,7 @@ impl Panel {
                     .iter()
                     .any(|item| matches!(item, Item::Tool { call_id: c, .. } if c == call_id))
             {
+                tool_calls.insert(call_id.clone());
                 continue;
             }
             let position = *self
@@ -3759,12 +3826,238 @@ impl Panel {
             rows.push((position, id));
         }
         drop(host);
+        self.applet_tool_calls = tool_calls;
         self.applet_positions.retain(|id, _| seen.contains(id));
         rows.sort_by_key(|(position, _)| *position);
         // Any card change (mount, patch, close) can change row heights.
         self.transcript_measurements.dirty = true;
         self.applet_rows = rows;
         self.applet_rows_version = self.applet_rows_version.wrapping_add(1);
+    }
+
+    /// Refresh the observed text-scale generation. On change, invalidate
+    /// transcript measurements and derived rows so cached heights and
+    /// wrapping are recomputed at the new size instead of overlapping.
+    fn sync_text_scale_generation(&mut self) -> bool {
+        let generation = crate::ui_scale::generation();
+        if generation == self.last_text_scale_generation {
+            return false;
+        }
+        self.last_text_scale_generation = generation;
+        self.transcript_measurements.dirty = true;
+        self.transcript_derived = None;
+        self.transcript_text_document.invalidate();
+        true
+    }
+
+    fn row_item<'a>(&'a self, row: &'a TranscriptRenderRow) -> &'a Item {
+        match &row.source {
+            TranscriptRowSource::Settled(index) => &self.items[*index],
+            TranscriptRowSource::Owned(item) => item,
+        }
+    }
+
+    /// Whether a manual override or the failure default expands this group.
+    fn process_group_expanded(&self, key: &str, has_error: bool) -> bool {
+        if self.process_collapsed.contains(key) {
+            return false;
+        }
+        if self.process_expanded.contains(key) {
+            return true;
+        }
+        has_error
+    }
+
+    fn toggle_process_group(&mut self, key: &str, currently_expanded: bool) {
+        if currently_expanded {
+            self.process_expanded.remove(key);
+            self.process_collapsed.insert(key.to_owned());
+        } else {
+            self.process_collapsed.remove(key);
+            self.process_expanded.insert(key.to_owned());
+        }
+        self.transcript_measurements.dirty = true;
+    }
+
+    /// Reasoning and routine tools may fold; interactive and rich-media
+    /// cards (user questions, Gmail/MCP cards, applet cards, inline HTML,
+    /// edit previews while diffs are shown) always stay outside the fold
+    /// so a group naturally splits around them.
+    fn row_is_process_collapsible(
+        &self,
+        item: &Item,
+        display: &crate::config::DisplayConfig,
+    ) -> bool {
+        match item {
+            Item::Reasoning(_) => {
+                display.thinking_display == crate::config::ThinkingDisplay::Full
+            }
+            Item::Tool {
+                call_id,
+                name,
+                input,
+                output,
+                done,
+                error,
+            } => {
+                if name == PROCESS_GROUP_TOOL
+                    || name == "todo"
+                    || self.applet_tool_calls.contains(call_id)
+                {
+                    return false;
+                }
+                if error.is_none() && user_response::parse(name, input).is_some() {
+                    return false;
+                }
+                if name == jcode_sdk::api::inline_html::NAME {
+                    return false;
+                }
+                if gmail_draft_card::parse(name, input).is_some() {
+                    return false;
+                }
+                if gmail_read_card::parse(name, input, output, *done, error.as_deref())
+                    .is_some()
+                {
+                    return false;
+                }
+                if mcp_list_card::parse(name, input, output, *done, error.as_deref()).is_some()
+                {
+                    return false;
+                }
+                if display.diff_display != crate::config::DiffDisplay::Off
+                    && !diff_review::inline_result_files(
+                        name,
+                        input,
+                        if error.is_none() { output } else { "" },
+                    )
+                    .is_empty()
+                {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Build the header row for one collapsible run and report whether
+    /// the run expands under it.
+    fn process_group_header(
+        &self,
+        run: &[TranscriptRenderRow],
+        ordinal: usize,
+    ) -> (TranscriptRenderRow, bool) {
+        let mut stats = ProcessGroupStats::default();
+        let mut tool_names: Vec<String> = Vec::new();
+        let mut active_label: Option<String> = None;
+        let mut first_error: Option<String> = None;
+        for row in run {
+            match self.row_item(row) {
+                Item::Reasoning(_) => {
+                    stats.thinking += 1;
+                    if row.index == usize::MAX - 1 {
+                        active_label = Some(format!("{}...", crate::tr("Thinking")));
+                    }
+                }
+                Item::Tool {
+                    name,
+                    input,
+                    done,
+                    error,
+                    ..
+                } => {
+                    stats.tools += 1;
+                    if !tool_names.iter().any(|seen| seen == name) {
+                        tool_names.push(name.clone());
+                    }
+                    if *done {
+                        stats.completed += 1;
+                    }
+                    if let Some(error) = error {
+                        stats.errors += 1;
+                        first_error.get_or_insert_with(|| condense(&strip_ansi(error), 160));
+                    } else if !*done {
+                        let summary = condense(&tool_summary(input), 80);
+                        active_label = Some(if summary.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{name}: {summary}")
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let steps = stats.thinking + stats.tools;
+        let mut summary = format!("{} {}", steps, crate::tr("Process steps"));
+        if stats.thinking > 0 {
+            summary.push_str(&format!(" \u{00b7} {} {}", stats.thinking, crate::tr("Thought")));
+        }
+        if stats.tools > 0 {
+            summary.push_str(&format!(" \u{00b7} {} ({})", stats.tools, tool_names.join(", ")));
+        }
+        if let Some(active) = &active_label {
+            summary.push_str(&format!(" \u{00b7} {active}"));
+        }
+        if stats.errors > 0 {
+            summary.push_str(&format!(" \u{00b7} {} {}", stats.errors, crate::tr("Error")));
+        }
+        let first_index = run.first().map(|row| row.index).unwrap_or(0);
+        let key = process_group_key(first_index);
+        let expanded = self.process_group_expanded(&key, stats.errors > 0);
+        let header = TranscriptRenderRow {
+            index: usize::MAX - 2 - ordinal,
+            source: TranscriptRowSource::Owned(Box::new(Item::Tool {
+                call_id: key,
+                name: PROCESS_GROUP_TOOL.to_owned(),
+                input: summary,
+                output: stats.encode(),
+                done: active_label.is_none(),
+                error: first_error,
+            })),
+            role: None,
+            show_label: false,
+        };
+        (header, expanded)
+    }
+
+    /// Fold each maximal run of collapsible rows into a header row plus,
+    /// when expanded, the original detail rows. Non-collapsible rows
+    /// (user/assistant text, errors, interactive cards, media) break runs.
+    fn collapse_process_rows(
+        &self,
+        rows: Vec<TranscriptRenderRow>,
+        display: &crate::config::DisplayConfig,
+    ) -> Vec<TranscriptRenderRow> {
+        let mut out: Vec<TranscriptRenderRow> = Vec::with_capacity(rows.len() + 1);
+        let mut run: Vec<TranscriptRenderRow> = Vec::new();
+        let mut ordinal = 0usize;
+        for row in rows {
+            let collapsible = self.row_is_process_collapsible(self.row_item(&row), display);
+            if collapsible {
+                run.push(row);
+                continue;
+            }
+            if !run.is_empty() {
+                let (header, expanded) = self.process_group_header(&run, ordinal);
+                ordinal += 1;
+                out.push(header);
+                if expanded {
+                    out.extend(run.drain(..));
+                } else {
+                    run.clear();
+                }
+            }
+            out.push(row);
+        }
+        if !run.is_empty() {
+            let (header, expanded) = self.process_group_header(&run, ordinal);
+            out.push(header);
+            if expanded {
+                out.extend(run);
+            }
+        }
+        out
     }
 
     /// Rows, pinnable prompt rows and the latest todo snapshot, rebuilt only
@@ -3795,13 +4088,30 @@ impl Panel {
                 entry.hash(&mut state);
                 sum = sum.wrapping_add(state.finish().rotate_left(17));
             }
-            sum ^ (self.expanded_prompts.len() as u64) << 32 ^ self.expanded_tools.len() as u64
+            sum ^ (self.expanded_prompts.len() as u64) << 32
+                ^ (self.expanded_tools.len() as u64) << 40
+        };
+        let process_expansions = {
+            let mut sum = 0u64;
+            for entry in &self.process_expanded {
+                let mut state = std::collections::hash_map::DefaultHasher::new();
+                entry.hash(&mut state);
+                sum = sum.wrapping_add(state.finish());
+            }
+            for entry in &self.process_collapsed {
+                let mut state = std::collections::hash_map::DefaultHasher::new();
+                entry.hash(&mut state);
+                sum = sum.wrapping_add(state.finish().rotate_left(29));
+            }
+            sum ^ (self.process_expanded.len() as u64) << 32
+                ^ (self.process_collapsed.len() as u64) << 48
         };
         let key = TranscriptDerivedKey {
             items_revision: self.items.revision(),
             applet_rows_version: self.applet_rows_version,
             streaming,
             expansions,
+            process_expansions,
             display: crate::config::display(),
         };
         if self
@@ -3834,7 +4144,10 @@ impl Panel {
                 .filter(|derived| {
                     derived.key.items_revision == key.items_revision
                         && derived.key.applet_rows_version == key.applet_rows_version
-                        && derived.key.display == key.display
+                        && derived.key.display.thinking_display == key.display.thinking_display
+                        && derived.key.display.screenshot_mode == key.display.screenshot_mode
+                        && derived.key.display.collapse_process == key.display.collapse_process
+                        && derived.key.process_expansions == key.process_expansions
                 })
                 .map(|derived| derived.prompt_rows.clone())
                 .unwrap_or_else(|| {
@@ -4000,7 +4313,11 @@ impl Panel {
             previous_role = role.or(previous_role);
         }
 
-        rows
+        if display.collapse_process && !display.screenshot_mode {
+            self.collapse_process_rows(rows, display)
+        } else {
+            rows
+        }
     }
 
     /// Compact elapsed time: ticking while a tool runs, final duration after.
@@ -4014,7 +4331,7 @@ impl Panel {
         let clock = div()
             .debug_selector(|| "tool-elapsed".into())
             .flex_none()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .text_color(Theme::global().TEXT_FAINT);
         if finished {
             let duration = self.tool_durations.get(call_id)?;
@@ -4041,6 +4358,116 @@ impl Panel {
         }
     }
 
+    /// One-line Antigravity/OpenCode-style header for a folded process run.
+    /// The whole bar toggles the group; the bar itself carries the live
+    /// or failing step so a collapsed group is never a black box.
+    fn render_process_group(
+        &self,
+        index: usize,
+        call_id: &str,
+        summary: &str,
+        output: &str,
+        done: bool,
+        error: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let stats = ProcessGroupStats::decode(output);
+        let expanded = self.process_group_expanded(call_id, error.is_some());
+        let active = !done;
+        let toggle_key = call_id.to_owned();
+        let theme = Theme::global();
+        div()
+            .id(("process-group", index))
+            .debug_selector(|| "process-group".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py(crate::ui_scale::px(4.0))
+            .rounded_md()
+            .border_1()
+            .border_color(theme.TOOL_BORDER)
+            .bg(theme.INLINE_CODE_BG)
+            .cursor_pointer()
+            .hover(|style| style.bg(Theme::global().TOOL_BORDER))
+            .text_size(crate::ui_scale::px(12.0))
+            .line_height(crate::ui_scale::px(16.0))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                cx.stop_propagation();
+                this.toggle_process_group(&toggle_key, expanded);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "process-group-arrow".into())
+                    .flex_none()
+                    .text_color(theme.TEXT_DIM)
+                    .child(if expanded { "\u{25be}" } else { "\u{25b8}" }),
+            )
+            .when(active, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "process-group-active".into())
+                        .flex_none()
+                        .w(crate::ui_scale::px(7.0))
+                        .h(crate::ui_scale::px(7.0))
+                        .rounded_full()
+                        .bg(theme.ACCENT),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(|| "process-group-summary".into())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(theme.TEXT_DIM)
+                    .child(text_selection::plain(
+                        self.transcript_selection.clone(),
+                        format!("process-{index}-summary"),
+                        summary.to_owned(),
+                        window,
+                        cx,
+                    )),
+            )
+            .when(stats.errors > 0, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "process-group-error".into())
+                        .flex_none()
+                        .px_2()
+                        .py(crate::ui_scale::px(2.0))
+                        .rounded_full()
+                        .bg(theme.ERROR_BG)
+                        .text_color(theme.ERROR)
+                        .child(format!("{} {}", stats.errors, crate::tr("Error"))),
+                )
+            })
+            .when_some(error, |el, error| {
+                el.child(
+                    div()
+                        .debug_selector(|| "process-group-error-detail".into())
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .max_w(crate::ui_scale::px(280.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(theme.ERROR)
+                        .child(text_selection::plain(
+                            self.transcript_selection.clone(),
+                            format!("process-{index}-error"),
+                            error.to_owned(),
+                            window,
+                            cx,
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_item(
         &self,
         index: usize,
@@ -4054,7 +4481,7 @@ impl Panel {
         if display.screenshot_mode && matches!(item, Item::Error(_) | Item::BackgroundTask { .. }) {
             return div()
                 .px_1()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(if matches!(item, Item::Error(_)) {
                     crate::tr("Error details hidden")
@@ -4074,7 +4501,7 @@ impl Panel {
             return div()
                 .px_2()
                 .py_1()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(title.to_owned())
                 .into_any_element();
@@ -4097,7 +4524,7 @@ impl Panel {
                 .px_3()
                 .py_1()
                 .rounded_full()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(Theme::global().TEXT_DIM)
                 .bg(Theme::global().USER_BG)
                 .child(if jcode_desktop_i18n::is_zh() {
@@ -4133,6 +4560,9 @@ impl Panel {
                             crate::inline_image::InlineImage::new(index, preview)
                                 .metadata(label.clone())
                                 .on_fit_scroll(move |event, window, cx| {
+                                    if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                        return;
+                                    }
                                     let _ = scroll_panel.update(cx, |panel, cx| {
                                         if panel.transcript_list.is_scrollbar_dragging() {
                                             return;
@@ -4160,7 +4590,7 @@ impl Panel {
                     .when(image.preview.is_none(), |el| {
                         el.child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(crate::ui_scale::px(11.0))
                                 .text_color(Theme::global().TEXT_DIM)
                                 .child(if jcode_desktop_i18n::is_zh() {
                                     format!("{label}（无法显示 {}）", image.media_type)
@@ -4204,7 +4634,7 @@ impl Panel {
                 .font_family(Theme::global().FONT_AI)
                 .flex_none()
                 .px_1()
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .text_color(Theme::global().REASONING)
                 .child(markdown::with_stream_fade(
                     if index == usize::MAX - 1 {
@@ -4259,6 +4689,18 @@ impl Panel {
                 done,
                 error,
             } => {
+                if name == PROCESS_GROUP_TOOL {
+                    return self.render_process_group(
+                        index,
+                        call_id,
+                        input,
+                        output,
+                        *done,
+                        error.as_deref(),
+                        window,
+                        cx,
+                    );
+                }
                 if let Some(response) = error
                     .is_none()
                     .then(|| user_response::parse(name, input))
@@ -4277,7 +4719,7 @@ impl Panel {
                 if display.screenshot_mode {
                     return div()
                         .px_1()
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(format!(
                             "{name} · {}",
@@ -4519,9 +4961,9 @@ impl Panel {
                             .items_center()
                             .px_1()
                             .py(px(2.0))
-                            .text_size(px(14.0))
+                            .text_size(crate::ui_scale::px(14.0))
                             // Match the token pill's 14px line plus 2px padding per side.
-                            .line_height(px(18.0))
+                            .line_height(crate::ui_scale::px(18.0))
                             .child(crate::tool_icon::render_badge_with_label(
                                 name,
                                 *done,
@@ -4571,8 +5013,8 @@ impl Panel {
                                         .bg(Theme::global().INLINE_CODE_BG)
                                         .hover(|style| style.bg(Theme::global().TOOL_BORDER))
                                         .cursor_pointer()
-                                        .text_size(px(10.0))
-                                        .line_height(px(14.0))
+                                        .text_size(crate::ui_scale::px(10.0))
+                                        .line_height(crate::ui_scale::px(14.0))
                                         .text_color(Theme::global().TEXT_FAINT)
                                         .on_click(cx.listener(|this, _event, _window, cx| {
                                             cx.stop_propagation();
@@ -4596,8 +5038,8 @@ impl Panel {
                                         .bg(Theme::global().INLINE_CODE_BG)
                                         .hover(|style| style.bg(Theme::global().TOOL_BORDER))
                                         .cursor_pointer()
-                                        .text_size(px(10.0))
-                                        .line_height(px(14.0))
+                                        .text_size(crate::ui_scale::px(10.0))
+                                        .line_height(crate::ui_scale::px(14.0))
                                         .text_color(token_color)
                                         .on_click(cx.listener(move |this, _event, _window, cx| {
                                             cx.stop_propagation();
@@ -4651,7 +5093,7 @@ impl Panel {
                                 .rounded_lg()
                                 .bg(Theme::global().CODE_BG)
                                 .font_family(Theme::global().FONT_MONO)
-                                .text_size(px(11.5))
+                                .text_size(crate::ui_scale::px(11.5))
                                 .line_height(relative(1.45))
                                 .text_color(Theme::global().CODE_TEXT)
                                 .child(text_selection::plain(
@@ -4669,7 +5111,7 @@ impl Panel {
                             .ml(px(24.0))
                             .pr_1()
                             .py_1()
-                            .text_size(px(11.5))
+                            .text_size(crate::ui_scale::px(11.5))
                             .font_family(Theme::global().FONT_MONO)
                             .text_color(Theme::global().ERROR)
                             .child(text_selection::plain(
@@ -4782,7 +5224,7 @@ impl Panel {
             .h(px(32.))
             .px(px(10.))
             .rounded_full()
-            .text_size(px(13.));
+            .text_size(crate::ui_scale::px(13.));
         item = if enabled {
             item.cursor_pointer()
                 .text_color(theme.TEXT)
@@ -4792,7 +5234,7 @@ impl Panel {
             item.cursor_default().text_color(theme.TEXT_FAINT)
         };
         item.child(crate::tr(label))
-            .child(div().text_size(px(11.)).text_color(theme.TEXT_FAINT).child(shortcut))
+            .child(div().text_size(crate::ui_scale::px(11.)).text_color(theme.TEXT_FAINT).child(shortcut))
             .into_any_element()
     }
 
@@ -5031,6 +5473,7 @@ fn append_reasoning(items: &mut Vec<Item>, text: String) {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _render_scope = crate::render_stats::scope("Panel");
+        self.sync_text_scale_generation();
         if std::mem::take(&mut self.focus_pending) {
             self.focus_input(window, cx);
         }
@@ -5103,7 +5546,7 @@ impl Render for Panel {
                 .min_h_0()
                 .overflow_scroll()
                 .font_family(Theme::global().FONT_MONO)
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .py_2();
             match &file.contents {
                 Ok(contents) => {
@@ -5176,7 +5619,7 @@ impl Render for Panel {
                         .border_color(Theme::global().CODE_BORDER)
                         .bg(Theme::global().CODE_HEADER_BG)
                         .font_family(Theme::global().FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(crate::ui_scale::px(11.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -5211,8 +5654,8 @@ impl Render for Panel {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(crate::tr("Unfinished work")))
-                .child(div().text_size(px(11.)).text_color(Theme::global().TEXT_DIM).child(crate::tr("Todos left in closed sessions. Open the session from the sidebar to continue.")));
+                .child(div().text_size(crate::ui_scale::px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(crate::tr("Unfinished work")))
+                .child(div().text_size(crate::ui_scale::px(11.)).text_color(Theme::global().TEXT_DIM).child(crate::tr("Todos left in closed sessions. Open the session from the sidebar to continue.")));
             if sessions.is_empty() {
                 list = list.child(
                     div()
@@ -5263,7 +5706,7 @@ impl Render for Panel {
                 if let Some(dir) = &session.working_dir {
                     card = card.child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(crate::ui_scale::px(10.))
                             .text_color(Theme::global().TEXT_FAINT)
                             .child(dir.clone()),
                     );
@@ -5278,7 +5721,7 @@ impl Render for Panel {
                         div()
                             .flex()
                             .gap_2()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .child(marker)
                             .child(todo.content.clone()),
                     );
@@ -5323,7 +5766,7 @@ impl Render for Panel {
                 });
             })
             .size_full()
-            .text_size(px(13.5))
+            .text_size(crate::ui_scale::px(13.5))
             .overflow_hidden()
             // Clear and collect only this frame's painted leaf geometry before
             // the virtual list paints. Logical text is maintained independently.
@@ -5541,7 +5984,7 @@ impl Render for Panel {
                         .gap_4()
                         .child(
                             div()
-                                .text_size(px(22.0))
+                                .text_size(crate::ui_scale::px(22.0))
                                 .text_color(Theme::global().TEXT)
                                 .child(crate::tr("What would you like to work on?")),
                         )
@@ -5653,15 +6096,17 @@ impl Render for Panel {
                                         |el| {
                                             if let Item::Tool {
                                                 call_id,
+                                                name,
                                                 input,
                                                 done,
                                                 ..
                                             } = item
+                                                && name != PROCESS_GROUP_TOOL
                                             {
                                                 el.child(
                                                     div()
                                                         .px_1()
-                                                        .text_size(px(10.))
+                                                        .text_size(crate::ui_scale::px(10.))
                                                         .text_color(Theme::global().TEXT_FAINT)
                                                         .child(if jcode_desktop_i18n::is_zh() {
                                                             format!(
@@ -5891,7 +6336,7 @@ impl Render for Panel {
                     .flex_none()
                     .px_3()
                     .py_1()
-                    .text_size(px(11.0))
+                    .text_size(crate::ui_scale::px(11.0))
                     .text_color(theme.ACCENT)
                     .bg(theme.ACCENT_DIM)
                     .truncate()
@@ -5918,6 +6363,9 @@ impl Render for Panel {
                                 let input_bounds = wheel_input_bounds.clone();
                                 window.on_mouse_event(
                                     move |event: &gpui::ScrollWheelEvent, phase, window, cx| {
+                                        if crate::ui_scale::is_zoom_modifier(event.modifiers) {
+                                            return;
+                                        }
                                         if phase != gpui::DispatchPhase::Capture
                                             || !hitbox.should_handle_scroll(window)
                                         {
@@ -6039,7 +6487,7 @@ impl Render for Panel {
                                         .bg(Theme::global().HEADER_BG)
                                         .border_1()
                                         .border_color(Theme::global().PANEL_BORDER)
-                                        .text_size(px(10.5))
+                                        .text_size(crate::ui_scale::px(10.5))
                                         .font_family(Theme::global().FONT_MONO)
                                         .text_color(Theme::global().TEXT_DIM)
                                         .cursor_pointer()
@@ -6509,8 +6957,8 @@ pub(crate) fn tool_card_token_pill(output: &str) -> Option<gpui::Div> {
             .py(px(2.0))
             .rounded_full()
             .bg(Theme::global().INLINE_CODE_BG)
-            .text_size(px(10.0))
-            .line_height(px(14.0))
+            .text_size(crate::ui_scale::px(10.0))
+            .line_height(crate::ui_scale::px(14.0))
             .text_color(color)
             .child(label),
     )
@@ -6919,7 +7367,7 @@ fn render_todo_gate_row(goal: &jcode_base::todo::TodoGoal) -> impl IntoElement {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(11.0))
+        .text_size(crate::ui_scale::px(11.0))
         .child(gpui::StyledText::new(text).with_highlights(highlights))
 }
 
@@ -6977,7 +7425,7 @@ fn render_transcript_todo(
         body = body.child(
             div()
                 .py_1()
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .text_color(Theme::global().TEXT_DIM)
                 .child(crate::tr("No tasks yet. Jcode will populate them as work is planned.")),
         );
@@ -6998,7 +7446,7 @@ fn render_transcript_todo(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .pt_0p5()
                         .child(
                             div()
@@ -7046,7 +7494,7 @@ fn render_transcript_todo(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(12.5))
+                                .text_size(crate::ui_scale::px(12.5))
                                 .text_color(if todo.status == "completed" {
                                     Theme::global().TEXT_DIM
                                 } else {
@@ -7106,7 +7554,7 @@ fn render_transcript_todo(
                 })
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(crate::ui_scale::px(10.5))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(if jcode_desktop_i18n::is_zh() {
                             format!("已完成 {completed}/{total}")

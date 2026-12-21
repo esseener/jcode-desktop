@@ -130,7 +130,7 @@ impl Render for AccountDragPreview {
             .border_1()
             .border_color(theme.ACCENT)
             .cursor(gpui::CursorStyle::ClosedHand)
-            .text_size(px(13.))
+            .text_size(crate::ui_scale::px(13.))
             .text_color(theme.TEXT)
             .child("≡")
             .child(self.0.clone())
@@ -584,7 +584,7 @@ fn limit_meter(limit: &UsageLimit) -> gpui::AnyElement {
         .max_w(px(160.))
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .text_color(theme.TEXT_DIM)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -617,7 +617,7 @@ fn chip(label: impl Into<SharedString>, color: gpui::Rgba) -> gpui::Div {
 }
 
 fn icon_reset(color: gpui::Rgba) -> gpui::Div {
-    div().text_size(px(11.)).text_color(color).child("↻")
+    div().text_size(crate::ui_scale::px(11.)).text_color(color).child("↻")
 }
 
 /// Caption for a login's banked resets, e.g. "2 resets banked".
@@ -661,7 +661,7 @@ fn chip_base(color: gpui::Rgba) -> gpui::Div {
         .py(px(3.))
         .rounded_full()
         .bg(color.opacity(0.12))
-        .text_size(px(11.))
+        .text_size(crate::ui_scale::px(11.))
         .text_color(color)
         .whitespace_nowrap()
 }
@@ -833,7 +833,7 @@ impl Panel {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(14.))
+                    .text_size(crate::ui_scale::px(14.))
                     .text_color(theme.TEXT)
                     .whitespace_nowrap()
                     .child(title.clone()),
@@ -882,7 +882,7 @@ impl Panel {
         if !detail.is_empty() {
             text = text.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT_DIM)
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -901,7 +901,7 @@ impl Panel {
         if let Some(error) = live_error {
             text = text.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.ERROR)
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -952,7 +952,7 @@ impl Panel {
                     .debug_selector(move || selector.clone())
                     .flex_none()
                     .w(px(28.))
-                    .h(px(40.))
+                    .h(crate::ui_scale::px(40.))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1000,13 +1000,13 @@ impl Panel {
                         .id(SharedString::from(id))
                         .debug_selector(move || selector.clone())
                         .w(px(28.))
-                        .h(px(24.))
+                        .h(crate::ui_scale::px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_full()
                         .bg(theme.PANEL_BG)
-                        .text_size(px(14.))
+                        .text_size(crate::ui_scale::px(14.))
                         .text_color(theme.TEXT_DIM)
                         .when(enabled, |el| {
                             el.cursor_pointer()
@@ -1045,20 +1045,20 @@ impl Panel {
             element = element.child(
                 div()
                     .flex_none()
-                    .size(px(20.))
+                    .size(crate::ui_scale::px(20.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
                     .bg(theme.ACCENT.opacity(0.16))
-                    .text_size(px(10.))
+                    .text_size(crate::ui_scale::px(10.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.ACCENT)
                     .child(format!("{}", position + 1)),
             );
         } else if connected {
             // Manual rows keep the same logo column as ordered rows.
-            element = element.child(div().flex_none().size(px(20.)));
+            element = element.child(div().flex_none().size(crate::ui_scale::px(20.)));
         }
         element = element
             .child(
@@ -1105,7 +1105,7 @@ impl Panel {
                     .rounded_full()
                     .border_1()
                     .border_color(theme.PANEL_BORDER)
-                    .text_size(px(11.))
+                    .text_size(crate::ui_scale::px(11.))
                     .text_color(theme.TEXT_DIM)
                     .whitespace_nowrap()
                     .when(!busy, |el| {
@@ -1207,7 +1207,7 @@ impl Panel {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(crate::ui_scale::px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.TEXT)
                                     .child(crate::tr(title)),
@@ -1216,7 +1216,7 @@ impl Panel {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr(hint)),
                     ),
@@ -1228,7 +1228,7 @@ impl Panel {
                     .py_3()
                     .rounded_full()
                     .bg(theme.HEADER_BG.opacity(0.5))
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .text_color(theme.TEXT_DIM)
                     .child(crate::tr("Drag an account here")),
             );
@@ -1294,7 +1294,7 @@ impl Panel {
                 .child(
                     div()
                         .px_2()
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(crate::tr("Connect an account")),
                 );
@@ -1314,7 +1314,7 @@ impl Panel {
                             .rounded_full()
                             .bg(theme.ACCENT.opacity(0.16))
                             .text_color(theme.ACCENT)
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .cursor_pointer()
                             .hover(|el| el.bg(theme.ACCENT.opacity(0.26)))
                             .child(if jcode_desktop_i18n::is_zh() {

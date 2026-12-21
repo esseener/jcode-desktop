@@ -55,7 +55,7 @@ impl Render for HeaderTooltip {
             .bg(Theme::global().PANEL_BG)
             .border_1()
             .border_color(Theme::global().PANEL_BORDER)
-            .text_size(px(12.0))
+            .text_size(crate::ui_scale::px(12.0))
             .text_color(Theme::global().TEXT)
             .child(self.0.clone())
     }
@@ -313,7 +313,7 @@ impl Workspace {
                     .p_2()
                     .rounded_md()
                     .bg(theme.TOOL_BG)
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -324,7 +324,7 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .text_size(px(14.))
+                                .text_size(crate::ui_scale::px(14.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(theme.TEXT)
                                 .child(
@@ -904,7 +904,7 @@ impl Workspace {
             .gap_1()
             .border_b_1()
             .border_color(theme.PANEL_BORDER)
-            .text_size(px(10.5))
+            .text_size(crate::ui_scale::px(10.5))
             .child(
                 div()
                     .when(trailing.is_some(), |el| {
@@ -1021,9 +1021,9 @@ impl Workspace {
     pub(super) fn render_machines(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::global();
         let mut picker = div().id("machines-picker").debug_selector(|| "machines-picker".into())
-            .size_full().p_3().flex().flex_col().gap_2().overflow_y_scroll().text_size(px(11.0))
+            .size_full().p_3().flex().flex_col().gap_2().overflow_y_scroll().text_size(crate::ui_scale::px(11.0))
             .child(div().flex().justify_between()
-                .child(div().text_size(px(14.0)).child(crate::tr("New session destination")))
+                .child(div().text_size(crate::ui_scale::px(14.0)).child(crate::tr("New session destination")))
                 .child(div().id("machines-panel-close").debug_selector(|| "machines-panel-close".into())
                     .cursor_pointer().px_2().py_1().rounded_full().bg(theme.TOOL_BG).child(if jcode_desktop_i18n::is_zh() { "关闭" } else { "close" })
                     .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.close_machines(cx); }))))

@@ -23,6 +23,7 @@ pub mod scrollbar;
 pub mod text_selection;
 pub mod theme;
 pub mod transition;
+pub mod ui_scale;
 pub mod wallpaper;
 
 // Zero-dependency translation catalog, shared with UI and feature crates.

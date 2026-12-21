@@ -287,7 +287,7 @@ fn logo_svg(logo: &str, size: f32, color: gpui::Rgba) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(size * 0.65))
+            .text_size(crate::ui_scale::px(size * 0.65))
             .text_color(color)
             .child(crate::accounts::lettermark(logo))
             .into_any_element(),
@@ -339,7 +339,7 @@ fn provider_pill(
         .py(px(2.))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(10.5))
+        .text_size(crate::ui_scale::px(10.5))
         .font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
@@ -378,12 +378,12 @@ fn render_model_row(row: &PopoverModelRow, index: usize, cx: &mut Context<Panel>
     };
     let logo = if row.logo.is_empty() {
         div()
-            .size(px(16.))
+            .size(crate::ui_scale::px(16.))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(10.))
+            .text_size(crate::ui_scale::px(10.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.TEXT_DIM)
             .child(crate::accounts::lettermark(&row.provider_label))
@@ -454,7 +454,7 @@ fn render_model_row(row: &PopoverModelRow, index: usize, cx: &mut Context<Panel>
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(12.5))
+                                .text_size(crate::ui_scale::px(12.5))
                                 .text_color(theme.TEXT)
                                 .when(row.current, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .child(title),
@@ -464,7 +464,7 @@ fn render_model_row(row: &PopoverModelRow, index: usize, cx: &mut Context<Panel>
                                 .debug_selector(move || format!("model-popover-detail-{index}"))
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(crate::ui_scale::px(11.))
                                 .text_color(theme.TEXT_FAINT)
                                 .child(detail),
                         ),
@@ -479,7 +479,7 @@ fn render_model_row(row: &PopoverModelRow, index: usize, cx: &mut Context<Panel>
                 .when(row.supports_swarm, |el| {
                     el.child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(crate::ui_scale::px(10.))
                             .text_color(theme.TEXT_FAINT)
                             .child(if zh { "可编排" } else { "Swarm" }),
                     )
@@ -488,7 +488,7 @@ fn render_model_row(row: &PopoverModelRow, index: usize, cx: &mut Context<Panel>
                     el.child(
                         div()
                             .debug_selector(|| "model-popover-current".into())
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.ACCENT)
                             .child("✓"),
@@ -715,14 +715,14 @@ impl Panel {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(crate::ui_scale::px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
                             .child(if zh { "选择模型" } else { "Select model" }),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(crate::ui_scale::px(10.5))
                             .text_color(theme.TEXT_FAINT)
                             .child(if zh {
                                 format!("{total} 个模型")
@@ -736,13 +736,13 @@ impl Panel {
                     .id("model-popover-close")
                     .debug_selector(|| "model-popover-close".into())
                     .flex_none()
-                    .size(px(20.))
+                    .size(crate::ui_scale::px(20.))
                     .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(crate::ui_scale::px(13.))
                     .text_color(theme.TEXT_DIM)
                     .hover(|el| el.bg(Theme::global().HEADER_BG).text_color(Theme::global().TEXT))
                     .child("×")
@@ -796,7 +796,7 @@ impl Panel {
                     .gap_2()
                     .px_3()
                     .py_5()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .text_color(theme.TEXT_DIM)
                     .child(if zh {
                         "暂无可用模型"
@@ -839,7 +839,7 @@ impl Panel {
                     .debug_selector(|| "model-popover-no-matches".into())
                     .px_3()
                     .py_5()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .text_color(theme.TEXT_FAINT)
                     .child(if zh {
                         "没有匹配的模型"
@@ -870,6 +870,7 @@ impl Panel {
                 .pr(px(crate::scrollbar::GUTTER))
                 .on_scroll_wheel(cx.listener(
                     |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                        if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
                         let Some(handle) = this
                             .model_popover
                             .as_ref()
@@ -913,7 +914,7 @@ impl Panel {
                             .px_2()
                             .pt_2()
                             .pb_1()
-                            .text_size(px(10.5))
+                            .text_size(crate::ui_scale::px(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT_FAINT)
                             .child(header_label),
@@ -1033,7 +1034,7 @@ impl Panel {
                     .py_1p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .text_color(if active { theme.ACCENT } else { theme.TEXT })
                     .when(active, |el| el.bg(theme.ACCENT_DIM))
                     .when(!active, |el| {
@@ -1060,7 +1061,7 @@ impl Panel {
                             div()
                                 .debug_selector(|| "effort-popover-current".into())
                                 .flex_none()
-                                .text_size(px(12.))
+                                .text_size(crate::ui_scale::px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.ACCENT)
                                 .child("✓"),
@@ -1073,7 +1074,7 @@ impl Panel {
                 div()
                     .px_2()
                     .py_2()
-                    .text_size(px(11.5))
+                    .text_size(crate::ui_scale::px(11.5))
                     .text_color(theme.TEXT_FAINT)
                     .child(if zh {
                         "当前模型不支持思考深度调节"
@@ -1109,7 +1110,7 @@ impl Panel {
                 div()
                     .px_1()
                     .pb_1()
-                    .text_size(px(10.5))
+                    .text_size(crate::ui_scale::px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT_FAINT)
                     .child(if zh { "思考深度" } else { "Reasoning effort" }),

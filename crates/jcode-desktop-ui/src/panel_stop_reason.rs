@@ -241,7 +241,7 @@ impl Panel {
             })
             .rounded_xl()
             .bg(Theme::global().HEADER_BG)
-            .text_size(px(if compact { 11. } else { 12. }))
+            .text_size(crate::ui_scale::px(if compact { 11. } else { 12. }))
             .text_color(Theme::global().TEXT_DIM)
             .child(
                 div()

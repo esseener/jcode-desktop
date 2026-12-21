@@ -119,7 +119,7 @@ impl Workspace {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(28.0))
+                    .text_size(crate::ui_scale::px(28.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.TEXT)
                     .child(if zh {
@@ -130,7 +130,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(crate::ui_scale::px(12.5))
                     .text_color(theme.TEXT_DIM)
                     .child(if zh {
                         "点击下方项目进入对应会话，或打开新目录"
@@ -184,16 +184,16 @@ impl Workspace {
                                 .pl(px(12.0))
                                 .pr(px(6.0))
                                 .py(px(6.0))
-                                .child(div().text_size(px(11.0)).opacity(0.8).child("📁"))
+                                .child(div().text_size(crate::ui_scale::px(11.0)).opacity(0.8).child("📁"))
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(crate::ui_scale::px(13.0))
                                         .text_color(theme.TEXT)
                                         .child(label),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::ui_scale::px(11.0))
                                         .text_color(theme.TEXT_FAINT)
                                         .child(count.to_string()),
                                 ),
@@ -205,12 +205,12 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .w(px(22.0))
-                                .h(px(22.0))
+                                .w(crate::ui_scale::px(22.0))
+                                .h(crate::ui_scale::px(22.0))
                                 .mr(px(4.0))
                                 .rounded_full()
                                 .cursor_pointer()
-                                .text_size(px(13.0))
+                                .text_size(crate::ui_scale::px(13.0))
                                 .text_color(theme.TEXT_FAINT)
                                 .hover(|el| {
                                     el.bg(theme.TOOL_BG.opacity(0.6)).text_color(theme.TEXT)
@@ -276,7 +276,7 @@ impl Workspace {
                         .cursor_pointer()
                         .px(px(16.0))
                         .py(px(8.0))
-                        .text_size(px(13.0))
+                        .text_size(crate::ui_scale::px(13.0))
                         .text_color(theme.TEXT)
                         .on_mouse_down(
                             gpui::MouseButton::Left,
@@ -306,7 +306,7 @@ impl Workspace {
                         .cursor_pointer()
                         .px(px(16.0))
                         .py(px(8.0))
-                        .text_size(px(13.0))
+                        .text_size(crate::ui_scale::px(13.0))
                         .text_color(theme.TEXT_DIM)
                         .on_mouse_down(
                             gpui::MouseButton::Left,
@@ -324,7 +324,7 @@ impl Workspace {
         if let Some(status) = status_line {
             stack = stack.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::ui_scale::px(11.5))
                     .text_color(theme.TEXT_FAINT)
                     .child(status),
             );
@@ -343,6 +343,7 @@ impl Workspace {
             // 保留空行的向上触摸板切换手势。
             .on_scroll_wheel(cx.listener(
                 move |this, event: &gpui::ScrollWheelEvent, window, cx| {
+                    if crate::ui_scale::is_zoom_modifier(event.modifiers) { return; }
                     if this.active_row != row || !event.delta.precise() {
                         return;
                     }

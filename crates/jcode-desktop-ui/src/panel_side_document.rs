@@ -225,7 +225,7 @@ impl Panel {
             .when(document.pdf.is_none(), |view| {
                 view.track_focus(&self.focus_handle)
             })
-            .text_size(px(13.5))
+            .text_size(crate::ui_scale::px(13.5))
             .text_color(Theme::global().TEXT)
             .child(
                 div()
@@ -255,7 +255,7 @@ impl Panel {
                             .debug_selector(|| "side-document-source".into())
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(crate::ui_scale::px(11.))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(text_selection::plain(
                                 document.selection.clone(),

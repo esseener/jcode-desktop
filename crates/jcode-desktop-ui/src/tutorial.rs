@@ -27,7 +27,7 @@ impl Workspace {
             .items_center()
             .when(selected, |el| el.border_b_0().bg(Theme::global().HEADER_BG))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(crate::ui_scale::px(11.0))
             .text_color(if selected {
                 Theme::global().TEXT
             } else {
@@ -162,14 +162,14 @@ impl Workspace {
                 .id(id)
                 .debug_selector(move || id.into())
                 .w_full()
-                .min_h(px(30.0))
+                .min_h(crate::ui_scale::px(30.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .py_1()
-                .text_size(px(12.0))
+                .text_size(crate::ui_scale::px(12.0))
                 .text_color(Theme::global().TEXT)
                 .when_some(action, |el, action| {
                     el.cursor_pointer()
@@ -187,7 +187,7 @@ impl Workspace {
                     el.child(
                         div()
                             .debug_selector(move || format!("tutorial-learned-{skill}").into())
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(Theme::global().OK)
                             .child("✓"),
                     )
@@ -200,7 +200,7 @@ impl Workspace {
                         .rounded_sm()
                         .bg(Theme::global().BG)
                         .font_family(Theme::global().FONT_MONO)
-                        .text_size(px(10.0))
+                        .text_size(crate::ui_scale::px(10.0))
                         .text_color(Theme::global().TEXT_DIM)
                         .child(key)
                         .into_any_element()
@@ -218,7 +218,7 @@ impl Workspace {
                                 .rounded_sm()
                                 .bg(Theme::global().BG)
                                 .font_family(Theme::global().FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(crate::ui_scale::px(10.0))
                                 .cursor_pointer()
                                 .hover(|el| el.text_color(Theme::global().ACCENT))
                                 .on_mouse_down(
@@ -252,20 +252,20 @@ impl Workspace {
                     .child(
                         div()
                             .debug_selector(|| "tutorial-heading".into())
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(heading),
                     )
                     .child(
                         div()
                             .mt_3()
-                            .text_size(px(19.0))
+                            .text_size(crate::ui_scale::px(19.0))
                             .child(crate::tr("Workspace shortcuts")),
                     )
                     .child(
                         div()
                             .mt_2()
-                            .text_size(px(12.0))
+                            .text_size(crate::ui_scale::px(12.0))
                             .line_height(relative(1.5))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(crate::tr("Navigate, arrange panels, and adjust your view.")),
@@ -274,7 +274,7 @@ impl Workspace {
                         div()
                             .mt_4()
                             .mb_2()
-                            .text_size(px(10.0))
+                            .text_size(crate::ui_scale::px(10.0))
                             .text_color(Theme::global().TEXT_DIM)
                             .child(if jcode_desktop_i18n::is_zh() {
                                 format!("按住 {modifier} 再按键，或点击任意一行。")

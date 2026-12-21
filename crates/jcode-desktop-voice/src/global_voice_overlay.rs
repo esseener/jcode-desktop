@@ -267,14 +267,14 @@ impl Render for VoiceOverlay {
                     // shadow would be clipped into a visible hard edge.
                     .shadow_md()
                     .text_color(theme.TEXT)
-                    .text_size(px(12.))
+                    .text_size(jcode_desktop_ui_core::ui_scale::px(12.))
                     // Retain the status even while the waveform is visible.
                     .child(
                         div()
                             .debug_selector(|| "global-voice-status".into())
                             .min_w_0()
                             .flex_shrink(1.)
-                            .line_height(px(16.))
+                            .line_height(jcode_desktop_ui_core::ui_scale::px(16.))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()

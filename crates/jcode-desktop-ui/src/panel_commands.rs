@@ -22,6 +22,7 @@ fn display_key(command: &str) -> Option<&'static str> {
         "/show-agentgrep-output" => "show_agentgrep_output",
         "/tool-call-details" => "tool_call_details",
         "/thinking-display" | "/thinking" | "/reasoning" => "thinking_display",
+        "/collapse-process" | "/steps" | "/collapse" => "collapse_process",
         "/debug-visual" => "debug_visual",
         "/screenshot-mode" => "screenshot_mode",
         "/diff" => "diff_display",
@@ -607,6 +608,39 @@ mod tests {
         for alias in ["/thinking-display", "/thinking", "/reasoning"] {
             assert_eq!(display_key(alias), Some("thinking_display"));
         }
+        assert!(display_key("/collapse-process-extra").is_none());
+        for alias in ["/collapse-process", "/steps", "/collapse"] {
+            assert_eq!(display_key(alias), Some("collapse_process"));
+        }
+    }
+
+    #[gpui::test]
+    fn collapse_process_command_toggles_display_setting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _guard = crate::DisplayScaleTestGuard::lock();
+        let (bridge, _commands) = crate::harness::spawn_recording();
+        let panel = cx.new(|cx| Panel::new("collapse-process-command".into(), None, None, bridge, cx));
+        panel.update(cx, |panel, cx| {
+            panel.items.clear();
+            for (command, expected) in [
+                ("/collapse-process off", false),
+                ("/collapse-process on", true),
+                ("/steps toggle", false),
+                ("/collapse", true),
+                ("/collapse-process status", true),
+            ] {
+                assert!(panel.handle_desktop_command(command, cx), "{command}");
+                assert_eq!(
+                    crate::config::display().collapse_process,
+                    expected,
+                    "{command}"
+                );
+            }
+            assert!(panel.handle_desktop_command("/collapse-process bogus", cx));
+            assert!(matches!(panel.items.last(), Some(Item::Error(_))));
+            assert!(crate::config::display().collapse_process);
+        });
     }
 
     #[test]

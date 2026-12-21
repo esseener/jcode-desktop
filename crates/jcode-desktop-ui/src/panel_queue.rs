@@ -339,7 +339,7 @@ impl Panel {
                 .when(connecting && !self.prompt_queue.paused, |el| {
                     el.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .text_color(theme.TEXT_DIM)
                             .child("Queued · sends when connected"),
                     )
@@ -425,7 +425,7 @@ impl Panel {
                             .bg(theme.QUOTE_BG)
                             .px_2()
                             .py_1()
-                            .text_size(px(12.))
+                            .text_size(crate::ui_scale::px(12.))
                             .child("Queue paused · Resume queue")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prompt_queue.paused = false;

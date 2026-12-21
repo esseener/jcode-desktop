@@ -881,7 +881,7 @@ impl Panel {
                 .py_1()
                 .rounded_full()
                 .bg(theme.prompt_background(0))
-                .text_size(px(12.))
+                .text_size(crate::ui_scale::px(12.))
                 .child(gpui::AnimationExt::with_animation(
                     div()
                         .debug_selector(|| "voice-pending-status".into())

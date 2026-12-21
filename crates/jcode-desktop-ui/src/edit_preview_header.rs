@@ -78,7 +78,7 @@ impl TimedPreview {
         let counts = super::super::counts(file)
             .id("edit-change-counts")
             .debug_selector(move || format!("edit-change-counts-{index}").into())
-            .text_size(px(11.))
+            .text_size(crate::ui_scale::px(11.))
             .rounded_full()
             .cursor_pointer()
             .hover(|style| style.bg(theme.ACCENT_DIM))
@@ -125,8 +125,8 @@ impl TimedPreview {
                 |el| el.rounded_b_lg(),
             )
             .min_w_0()
-            .text_size(px(11.))
-            .line_height(px(16.))
+            .text_size(crate::ui_scale::px(11.))
+            .line_height(crate::ui_scale::px(16.))
             .child(path)
             .when(!status.is_empty(), |el| {
                 el.child(
@@ -156,8 +156,8 @@ impl TimedPreview {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .line_height(px(20.))
-                    .text_size(px(12.))
+                    .line_height(crate::ui_scale::px(20.))
+                    .text_size(crate::ui_scale::px(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.TEXT)
                     .child(crate::tool_icon::render_badge_with_label(

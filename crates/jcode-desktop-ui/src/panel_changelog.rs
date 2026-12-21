@@ -28,8 +28,8 @@ fn update_entries(entries: Vec<String>) -> gpui::Div {
                 .flex()
                 .items_start()
                 .gap_3()
-                .text_size(px(14.))
-                .line_height(px(22.))
+                .text_size(crate::ui_scale::px(14.))
+                .line_height(crate::ui_scale::px(22.))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -53,8 +53,8 @@ fn theme_block(number: usize, text: String, shot: Option<update_notes::Shot>) ->
                 .debug_selector(move || format!("update-theme-number-{number}").into())
                 .flex_shrink_0()
                 .w(px(22.))
-                .text_size(px(15.))
-                .line_height(px(24.))
+                .text_size(crate::ui_scale::px(15.))
+                .line_height(crate::ui_scale::px(24.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.TEXT_DIM)
                 .child(format!("{number}.")),
@@ -68,8 +68,8 @@ fn theme_block(number: usize, text: String, shot: Option<update_notes::Shot>) ->
                 .gap_3()
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .line_height(px(24.))
+                        .text_size(crate::ui_scale::px(15.))
+                        .line_height(crate::ui_scale::px(24.))
                         .text_color(theme.TEXT)
                         .child(text),
                 )
@@ -106,7 +106,7 @@ fn theme_block(number: usize, text: String, shot: Option<update_notes::Shot>) ->
 
 fn section_label(label: impl Into<SharedString>) -> gpui::Div {
     div()
-        .text_size(px(12.))
+        .text_size(crate::ui_scale::px(12.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(Theme::global().TEXT_DIM)
         .child(label.into())
@@ -121,14 +121,14 @@ fn release_heading(version: String, date: String) -> gpui::Div {
         .gap_2()
         .child(
             div()
-                .text_size(px(15.))
+                .text_size(crate::ui_scale::px(15.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(version),
         )
         .when(!date.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::ui_scale::px(12.))
                     .text_color(theme.TEXT_DIM)
                     .child(date),
             )
@@ -152,15 +152,15 @@ fn running_build(headline: Option<String>) -> gpui::Div {
                 .child(
                     div()
                         .debug_selector(|| "update-version".into())
-                        .text_size(px(30.))
-                        .line_height(px(36.))
+                        .text_size(crate::ui_scale::px(30.))
+                        .line_height(crate::ui_scale::px(36.))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.TEXT)
                         .child(crate::build_info::version()),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::ui_scale::px(12.))
                         .text_color(theme.TEXT_DIM)
                         .child(format!(
                             "{} · {}",
@@ -173,8 +173,8 @@ fn running_build(headline: Option<String>) -> gpui::Div {
             el.child(
                 div()
                     .debug_selector(|| "update-headline".into())
-                    .text_size(px(16.))
-                    .line_height(px(24.))
+                    .text_size(crate::ui_scale::px(16.))
+                    .line_height(crate::ui_scale::px(24.))
                     .text_color(theme.TEXT_DIM)
                     .child(headline),
             )
@@ -189,7 +189,7 @@ fn pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .rounded_full()
         .px_3()
         .py(px(3.))
-        .text_size(px(12.))
+        .text_size(crate::ui_scale::px(12.))
 }
 
 impl Panel {
@@ -348,7 +348,7 @@ impl Panel {
             .flex_col()
             .overflow_hidden()
             .font_family(PROSE_FONT)
-            .text_size(px(14.))
+            .text_size(crate::ui_scale::px(14.))
             .text_color(theme.TEXT)
             .track_focus(&self.focus_handle)
             .on_key_down(
@@ -395,7 +395,7 @@ impl Panel {
                         .child(
                             div()
                                 .mr_2()
-                                .text_size(px(14.))
+                                .text_size(crate::ui_scale::px(14.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(crate::tr("Changelog")),
                         )

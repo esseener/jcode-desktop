@@ -285,7 +285,7 @@ impl Workspace {
             .min_w_0()
             .gap_1()
             .px_2()
-            .h(px(28.0))
+            .h(crate::ui_scale::px(28.0))
             .flex()
             .items_center()
             .rounded_full()
@@ -322,7 +322,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             // Keep the leaf directory readable when the path overflows.
-                            .text_size(px(11.0))
+                            .text_size(crate::ui_scale::px(11.0))
                             .text_color(Theme::global().ACCENT)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -333,7 +333,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(10.0))
+                    .text_size(crate::ui_scale::px(10.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .child("⌄"),
             )

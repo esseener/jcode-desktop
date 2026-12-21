@@ -94,7 +94,7 @@ impl Panel {
                 .items_center()
                 .gap_1p5()
                 .rounded_full()
-                .text_size(px(10.5))
+                .text_size(crate::ui_scale::px(10.5))
                 .font_family(theme.FONT_MONO)
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -222,7 +222,7 @@ impl Panel {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(crate::ui_scale::px(13.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(headline_color)
                                 .child(headline),
@@ -231,7 +231,7 @@ impl Panel {
                             div()
                                 .flex_none()
                                 .font_family(theme.FONT_MONO)
-                                .text_size(px(10.5))
+                                .text_size(crate::ui_scale::px(10.5))
                                 .text_color(theme.TEXT_DIM)
                                 .child(format!("{done}/{}", STAGES.len())),
                         ),
@@ -288,9 +288,9 @@ fn stage_row(
         .flex()
         .items_center()
         .gap_2()
-        .h(px(20.))
+        .h(crate::ui_scale::px(20.))
         .min_w_0()
-        .text_size(px(12.))
+        .text_size(crate::ui_scale::px(12.))
         .child(marker)
         .child(
             div()
@@ -309,7 +309,7 @@ fn stage_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(11.))
+                .text_size(crate::ui_scale::px(11.))
                 .text_color(theme.TEXT_FAINT)
                 .child(detail),
         )
@@ -317,7 +317,7 @@ fn stage_row(
             div()
                 .flex_none()
                 .font_family(theme.FONT_MONO)
-                .text_size(px(10.))
+                .text_size(crate::ui_scale::px(10.))
                 .text_color(color)
                 .child(match state {
                     StageState::Done => "done",
@@ -339,7 +339,7 @@ impl Render for PublishTooltip {
             .p_2()
             .rounded_md()
             .bg(Theme::global().HEADER_BG)
-            .text_size(px(12.))
+            .text_size(crate::ui_scale::px(12.))
             .text_color(Theme::global().TEXT)
             .child(self.0)
     }
