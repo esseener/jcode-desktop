@@ -479,19 +479,60 @@ impl Panel {
                                         .debug_selector(|| "panel-swarm-live-dot".into())
                                         .flex_none()
                                         .relative()
-                                        .size(px(11.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(swarm_cyan.opacity(0.55))
+                                        .size(px(SWARM_LIVE_DOT_SIZE))
                                         .child(
-                                            div()
-                                                .flex_none()
-                                                .size(px(4.5))
-                                                .rounded_full()
-                                                .bg(swarm_cyan),
+                                            gpui::canvas(
+                                                |_, _, _| (),
+                                                move |bounds, _, window, _| {
+                                                    // Ring and core are both derived from this one
+                                                    // centre, so they are concentric by construction
+                                                    // at any DPI / ui_scale.
+                                                    let center = bounds.center();
+                                                    let size = f32::from(bounds.size.width)
+                                                        .min(f32::from(bounds.size.height));
+                                                    let (outer_radius, inner_radius) =
+                                                        swarm_live_dot_radii(size);
+                                                    let mut ring =
+                                                        gpui::PathBuilder::stroke(px(SWARM_LIVE_DOT_STROKE));
+                                                    for k in 0..=48 {
+                                                        let angle = std::f32::consts::TAU
+                                                            * k as f32
+                                                            / 48.;
+                                                        let p = center
+                                                            + gpui::point(
+                                                                px(outer_radius * angle.cos()),
+                                                                px(outer_radius * angle.sin()),
+                                                            );
+                                                        if k == 0 {
+                                                            ring.move_to(p)
+                                                        } else {
+                                                            ring.line_to(p)
+                                                        }
+                                                    }
+                                                    if let Ok(path) = ring.build() {
+                                                        window.paint_path(
+                                                            path,
+                                                            swarm_cyan.opacity(0.55),
+                                                        );
+                                                    }
+                                                    let d = gpui::point(
+                                                        px(inner_radius),
+                                                        px(inner_radius),
+                                                    );
+                                                    window.paint_quad(
+                                                        gpui::fill(
+                                                            gpui::Bounds::from_corners(
+                                                                center - d,
+                                                                center + d,
+                                                            ),
+                                                            swarm_cyan,
+                                                        )
+                                                        .corner_radii(px(inner_radius)),
+                                                    );
+                                                },
+                                            )
+                                            .absolute()
+                                            .inset_0(),
                                         ),
                                 )
                             })
@@ -546,20 +587,75 @@ impl Panel {
                             .id("panel-swarm-live-graph")
                             .debug_selector(|| "panel-swarm-live-graph".into())
                             .flex_none()
-                            .w(px(22.))
-                            .h(px(TAB_HEIGHT))
+                            .relative()
+                            // Strictly square, so the pill is a circle at any
+                            // TAB_HEIGHT; the icon inside is painted from
+                            // `bounds.center()` rather than a font glyph.
+                            .size(px(TAB_HEIGHT))
                             .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
                             .bg(theme.ACCENT_DIM)
                             .border_1()
                             .border_color(swarm_cyan.opacity(0.55))
-                            .text_color(swarm_cyan)
-                            .text_size(crate::ui_scale::px(11.))
                             .cursor_pointer()
                             .hover(|el| el.bg(theme.USER_BG))
-                            .child("◈")
+                            .child(
+                                gpui::canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, _| {
+                                        let center = bounds.center();
+                                        let size = f32::from(bounds.size.width)
+                                            .min(f32::from(bounds.size.height));
+                                        let (diamond_radius, node_radius, dot_radius) =
+                                            swarm_graph_icon_geometry(size);
+                                        let vertices = swarm_graph_icon_vertices(diamond_radius);
+                                        let at = |offset: (f32, f32)| {
+                                            center
+                                                + gpui::point(px(offset.0), px(offset.1))
+                                        };
+                                        let mut diamond =
+                                            gpui::PathBuilder::stroke(px(1.2));
+                                        for (k, vertex) in vertices.iter().enumerate() {
+                                            if k == 0 {
+                                                diamond.move_to(at(*vertex))
+                                            } else {
+                                                diamond.line_to(at(*vertex))
+                                            }
+                                        }
+                                        diamond.close();
+                                        if let Ok(path) = diamond.build() {
+                                            window.paint_path(path, swarm_cyan);
+                                        }
+                                        for vertex in vertices {
+                                            let node_center = at(vertex);
+                                            let d =
+                                                gpui::point(px(node_radius), px(node_radius));
+                                            window.paint_quad(
+                                                gpui::fill(
+                                                    gpui::Bounds::from_corners(
+                                                        node_center - d,
+                                                        node_center + d,
+                                                    ),
+                                                    swarm_cyan,
+                                                )
+                                                .corner_radii(px(node_radius)),
+                                            );
+                                        }
+                                        let d = gpui::point(px(dot_radius), px(dot_radius));
+                                        window.paint_quad(
+                                            gpui::fill(
+                                                gpui::Bounds::from_corners(
+                                                    center - d,
+                                                    center + d,
+                                                ),
+                                                swarm_cyan,
+                                            )
+                                            .corner_radii(px(dot_radius)),
+                                        );
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
                             .tooltip(move |_, cx| {
                                 cx.new(|_| {
                                     super::usage::MeterTooltip(
@@ -1070,6 +1166,44 @@ impl Panel {
     }
 }
 
+/// Diameter of the composer's live-swarm dot. An even integer size keeps
+/// the painted centre on a whole pixel at 1x, and the canvas below derives
+/// every radius from the same `bounds.center()`, so ring and core stay
+/// concentric at any DPI / ui_scale (the old nested 11px ring around a
+/// 4.5px core inside a 1px border was off by a quarter pixel).
+const SWARM_LIVE_DOT_SIZE: f32 = 12.;
+/// Stroke width of the live-swarm dot's outer ring.
+const SWARM_LIVE_DOT_STROKE: f32 = 1.;
+
+/// `(outer ring stroke-centre radius, inner solid-dot radius)` for a square
+/// box of `size`, both measured from the box centre: the ring stroke spans
+/// `outer ..= outer + SWARM_LIVE_DOT_STROKE`, flush with the box edge.
+fn swarm_live_dot_radii(size: f32) -> (f32, f32) {
+    let half = size / 2.;
+    (
+        (half - SWARM_LIVE_DOT_STROKE / 2.).max(0.),
+        half * 0.375,
+    )
+}
+
+/// `(diamond radius, vertex-node radius, centre-dot radius)` for the live
+/// graph icon painted into a square canvas of `size`. The diamond's
+/// vertices sit on the axes at `diamond` from the centre, so the icon is
+/// centred by construction instead of by font metrics.
+fn swarm_graph_icon_geometry(size: f32) -> (f32, f32, f32) {
+    (
+        (size / 2. - 2.).max(1.),
+        (size * 0.065).clamp(0.8, 1.6),
+        (size * 0.09).clamp(1., 2.2),
+    )
+}
+
+/// Axis vertices of a diamond of `radius` centred on the origin. Their
+/// centroid is the origin, which is what makes the painted icon concentric.
+fn swarm_graph_icon_vertices(radius: f32) -> [(f32, f32); 4] {
+    [(0., -radius), (radius, 0.), (0., radius), (-radius, 0.)]
+}
+
 /// Seconds since a process-wide epoch, shared by every glowing swarm pill
 /// so all of them breathe and sweep in lockstep.
 fn swarm_glow_clock() -> f32 {
@@ -1226,6 +1360,50 @@ mod tests {
             model_tab_label(Some("gpt-5.1-codex-max"), Some("")),
             "GPT-5.1 Codex Max"
         );
+    }
+
+    #[test]
+    fn swarm_live_dot_radii_stay_concentric_and_flush_at_any_size() {
+        // Even integer diameter: the shared centre lands on whole pixels.
+        assert_eq!(SWARM_LIVE_DOT_SIZE % 2., 0.);
+        for size in [10., 11., 12., 20., 22., 44.] {
+            let (outer, inner) = swarm_live_dot_radii(size);
+            // Both radii are measured from the same centre in the painter,
+            // so the centre offset between ring and core is zero by
+            // construction; pin the radii that guarantee it.
+            assert!(
+                (outer + SWARM_LIVE_DOT_STROKE / 2. - size / 2.).abs() < 1e-6,
+                "ring stroke must end flush with the box edge at size {size}"
+            );
+            assert!((inner - size * 0.1875).abs() < 1e-6, "size {size}");
+            assert!(inner < outer, "core must stay inside the ring at {size}");
+        }
+        let (outer, inner) = swarm_live_dot_radii(SWARM_LIVE_DOT_SIZE);
+        assert_eq!((outer, inner), (5.5, 2.25));
+    }
+
+    #[test]
+    fn swarm_graph_icon_is_square_and_centred_on_its_canvas() {
+        for size in [20., 22., 44.] {
+            let (diamond, node, dot) = swarm_graph_icon_geometry(size);
+            let vertices = swarm_graph_icon_vertices(diamond);
+            // Centroid of the axis vertices is the origin: the icon's
+            // centre is the canvas centre, no font metrics involved.
+            let centroid_x: f32 = vertices.iter().map(|v| v.0).sum::<f32>() / 4.;
+            let centroid_y: f32 = vertices.iter().map(|v| v.1).sum::<f32>() / 4.;
+            assert!((centroid_x).abs() < 1e-6 && (centroid_y).abs() < 1e-6, "size {size}");
+            let xs: Vec<f32> = vertices.iter().map(|v| v.0).collect();
+            let ys: Vec<f32> = vertices.iter().map(|v| v.1).collect();
+            let width = xs.iter().cloned().fold(f32::MIN, f32::max)
+                - xs.iter().cloned().fold(f32::MAX, f32::min);
+            let height = ys.iter().cloned().fold(f32::MIN, f32::max)
+                - ys.iter().cloned().fold(f32::MAX, f32::min);
+            assert!((width - height).abs() < 1e-6, "diamond must be square at {size}");
+            assert!((width - 2. * diamond).abs() < 1e-6, "size {size}");
+            // Vertex nodes and the centre dot stay inside the canvas.
+            assert!(diamond + node <= size / 2. + 1e-6, "size {size}");
+            assert!(dot < node.max(diamond), "size {size}");
+        }
     }
 
     #[test]

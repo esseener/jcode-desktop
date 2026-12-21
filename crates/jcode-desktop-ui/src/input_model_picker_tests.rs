@@ -235,3 +235,40 @@ fn model_picker_virtualizes_thousand_routes_and_clicks_exact_last_route(
         );
     });
 }
+
+#[gpui::test]
+fn refreshed_magpie_routes_hit_the_query_already_typed(cx: &mut gpui::TestAppContext) {
+    let input = cx.new(|cx| PromptInput::new(cx, "test", |_, _, _, _| {}));
+    input.update(cx, |input, cx| {
+        let mut catalog = routes(3);
+        input.set_model_routes(Vec::new(), &catalog, None, cx);
+        // The user already typed the provider before the catalog caught up.
+        input.set_content("/model magpie".into(), cx);
+        assert!(input.command_suggestions().is_empty());
+
+        // Slash-bearing ids from a custom openai-compatible provider arrive
+        // with the refresh; the untouched query must hit them immediately.
+        for model in ["agy-cli/gemini-4-neon", "auto/deepseek-v4.1-flash-1214"] {
+            catalog.push(jcode_sdk::ModelRouteInfo {
+                model: model.into(),
+                provider: "magpie".into(),
+                api_method: "openai-compatible:magpie".into(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+            });
+        }
+        input.set_model_routes(Vec::new(), &catalog, None, cx);
+        let hits = input.command_suggestions();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+
+        input.set_content("/model gemini-4-neon".into(), cx);
+        let hits = input.command_suggestions();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            hits[0].value.contains("gemini-4-neon"),
+            "{}",
+            hits[0].value
+        );
+    });
+}

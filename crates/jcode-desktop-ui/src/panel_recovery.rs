@@ -327,6 +327,9 @@ impl Panel {
     }
 
     pub(super) fn render_recovery_model_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::global();
+        let refreshing = self.models_refreshing;
+        let refresh_notice = self.active_models_refresh_notice().cloned();
         div()
             .debug_selector(|| "recovery-model-picker".into())
             .flex_none()
@@ -376,22 +379,41 @@ impl Panel {
                                 .on_click(cx.listener(|this, _, _, cx| this.open_login_picker(cx))),
                         )
                         .child(
-                            div()
-                                .id("recovery-refresh-models")
-                                .debug_selector(|| "recovery-refresh-models".into())
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|el| el.bg(Theme::global().ACCENT_DIM))
-                                .child(crate::tr("Refresh choices"))
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    this.bridge.send(Command::RefreshRuntime {
-                                        session_id: this.session_id.clone(),
-                                    });
-                                })),
+                            {
+                                let mut pill = div()
+                                    .id("recovery-refresh-models")
+                                    .debug_selector(|| "recovery-refresh-models".into())
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|el| el.bg(Theme::global().ACCENT_DIM));
+                                if refreshing {
+                                    pill = pill
+                                        .bg(theme.ACCENT_DIM)
+                                        .text_color(theme.ACCENT);
+                                }
+                                pill.child(if refreshing {
+                                    crate::tr("Refreshing…")
+                                } else {
+                                    crate::tr("Refresh choices")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.request_models_refresh(cx);
+                                }))
+                            },
                         ),
                 )
+                .when(refresh_notice.is_some(), |el| {
+                    let notice = refresh_notice.as_ref().expect("checked above");
+                    el.child(
+                        div()
+                            .debug_selector(|| "recovery-refresh-notice".into())
+                            .text_size(crate::ui_scale::px(11.))
+                            .text_color(if notice.ok { theme.ACCENT } else { theme.ERROR })
+                            .child(notice.text.clone()),
+                    )
+                })
             })
             .into_any_element()
     }

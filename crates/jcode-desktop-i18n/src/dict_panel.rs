@@ -186,6 +186,7 @@ pub(crate) const ENTRIES: &[(&str, &str)] = &[
     ("Recorded tool change, not a live working-tree diff.", "记录的工具更改，并非实时工作区差异。"),
     ("Refactor the messiest file here", "重构这里最混乱的文件"),
     ("Refresh choices", "刷新选项"),
+    ("Refresh models", "刷新模型列表"),
     ("Release build", "发布构建"),
     ("Relevance", "相关性"),
     ("Rename session (F2)", "重命名会话 (F2)"),

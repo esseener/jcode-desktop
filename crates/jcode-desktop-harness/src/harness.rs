@@ -151,6 +151,16 @@ pub enum Update {
         session_id: String,
         state: Option<jcode_sdk::todo::TodoSnapshot>,
     },
+    /// Reply to `Command::RefreshModels`. `ok` is false when the daemon's
+    /// `RefreshModelList` runtime command (or the follow-up runtime-info read)
+    /// failed; `message` then carries the first error. The refreshed
+    /// `RuntimeInfo` event is always sent before this update.
+    ModelsRefreshed {
+        session_id: String,
+        ok: bool,
+        model_count: usize,
+        message: Option<String>,
+    },
     /// A per-session connection died.
     SessionLost {
         session_id: String,
@@ -191,6 +201,13 @@ pub enum Command {
     Shutdown,
     RefreshSessions,
     RefreshRuntime {
+        session_id: String,
+    },
+    /// Really reload the daemon's model list: on the session worker, run the
+    /// `RefreshModelList` runtime command (reloads `config.toml` and pulls
+    /// compatible `/models` catalogs), then re-read runtime info so the UI
+    /// receives a fresh `RuntimeInfo` event before `Update::ModelsRefreshed`.
+    RefreshModels {
         session_id: String,
     },
     /// Credentials for `provider` changed. Tell the daemon on this session's
@@ -308,6 +325,7 @@ pub enum SessionOperation {
 
 enum SessionCommand {
     RefreshRuntime,
+    RefreshModels,
     TodoState,
     AckTodoFollowUp(jcode_sdk::todo::TodoEffects),
     AuthChanged(String),
@@ -1070,6 +1088,14 @@ fn run_with_transports(
                     &mut workers,
                     session_id,
                     SessionCommand::RefreshRuntime,
+                    |session_id| spawn_session_worker(session_id, &updates, &transports),
+                );
+            }
+            Command::RefreshModels { session_id } => {
+                send_to_session_worker(
+                    &mut workers,
+                    session_id,
+                    SessionCommand::RefreshModels,
                     |session_id| spawn_session_worker(session_id, &updates, &transports),
                 );
             }
@@ -2246,6 +2272,57 @@ fn session_worker_with_connector(
                                 },
                             });
                         }
+                    }
+                    SessionCommand::RefreshModels => {
+                        // Really reload the daemon catalog on this session's own
+                        // connection, then republish runtime info either way so
+                        // any partial success still reaches the pickers.
+                        let refresh = client.runtime_command(
+                            real_id,
+                            jcode_sdk::api::RuntimeCommand::RefreshModelList,
+                            Vec::new(),
+                        );
+                        let mut ok = refresh.is_ok();
+                        let mut message = refresh.err().map(|error| error.to_string());
+                        let mut model_count = 0usize;
+                        match client.get_runtime_info(real_id) {
+                            Ok(info) => {
+                                let available = info
+                                    .routes
+                                    .iter()
+                                    .filter(|route| route.available)
+                                    .count();
+                                model_count = if available > 0 {
+                                    available
+                                } else {
+                                    info.routes.len()
+                                };
+                                let _ = updates.send(Update::Event {
+                                    session_id: session_id.clone(),
+                                    event: ApiEvent::RuntimeInfo {
+                                        session_id: session_id.clone(),
+                                        provider: info.provider,
+                                        model: info.model,
+                                        routes: info.routes,
+                                        reasoning_effort: info.reasoning_effort,
+                                        auth_method: info.auth_method,
+                                        account_label: info.account_label,
+                                    },
+                                });
+                            }
+                            Err(error) => {
+                                ok = false;
+                                if message.is_none() {
+                                    message = Some(error.to_string());
+                                }
+                            }
+                        }
+                        let _ = updates.send(Update::ModelsRefreshed {
+                            session_id: session_id.clone(),
+                            ok,
+                            model_count,
+                            message,
+                        });
                     }
                     SessionCommand::TodoState => {
                         let state = client

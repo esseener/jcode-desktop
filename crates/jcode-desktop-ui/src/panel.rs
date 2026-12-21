@@ -92,7 +92,7 @@ mod diff_review;
 #[path = "panel_effort.rs"]
 mod effort_switch;
 #[path = "panel_model_popover.rs"]
-mod model_popover;
+pub(crate) mod model_popover;
 #[path = "panel_flicker.rs"]
 mod flicker;
 #[path = "panel_image_pane.rs"]
@@ -762,6 +762,15 @@ pub struct Panel {
     pub(crate) transcript_only: bool,
     login: Option<login::LoginState>,
     available_models: Vec<String>,
+    /// Routes of the most recent `RuntimeInfo` push, kept so the workspace can
+    /// hand the active session's catalog to surfaces (settings) that do not own
+    /// this panel's input entity.
+    pub(crate) model_routes_cache: Vec<jcode_sdk::ModelRouteInfo>,
+    /// A real model-list reload is in flight for this session.
+    models_refreshing: bool,
+    /// Latest settled refresh outcome, shown next to the refresh pill until it
+    /// expires (see `ModelsRefreshNotice::NOTICE_TTL`).
+    models_refresh_notice: Option<model_popover::ModelsRefreshNotice>,
 }
 
 /// Panel/chrome notifications do not imply that settled message heights changed.
@@ -1234,6 +1243,9 @@ impl Panel {
             transcript_only: false,
             login: None,
             available_models: Vec::new(),
+            model_routes_cache: Vec::new(),
+            models_refreshing: false,
+            models_refresh_notice: None,
         }
     }
 
@@ -3409,6 +3421,7 @@ impl Panel {
                     .map(human_auth_method)
                     .or_else(|| auth_method_for_model(self.model.as_deref(), routes));
                 let models = available_model_names(routes);
+                self.model_routes_cache = routes.clone();
                 self.available_models = models.clone();
                 self.input.update(cx, |input, cx| {
                     input.set_model_routes(models, routes, self.model.clone(), cx);

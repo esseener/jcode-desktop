@@ -55,6 +55,8 @@ pub(crate) struct OrchestrationHost {
     pub toggle_swarm: Arc<dyn Fn(&mut App) -> bool>,
     pub open_graphvis: Arc<dyn Fn(&mut Window, &mut App)>,
     pub open_swarm_prompt: Arc<dyn Fn(&mut Window, &mut App)>,
+    /// Reload every live session's model catalog through the workspace.
+    pub refresh_models: Arc<dyn Fn(&mut App)>,
 }
 
 /// Global orchestration settings persisted to config.toml.
@@ -199,6 +201,9 @@ struct Runtime {
     picker_scroll: ScrollHandle,
     notice: Option<Notice>,
     main_notice: Option<Notice>,
+    /// A workspace-wide model reload is in flight; the header pill shows it.
+    models_refreshing: bool,
+    models_refresh_notice: Option<Notice>,
 }
 
 impl Default for Runtime {
@@ -213,6 +218,8 @@ impl Default for Runtime {
             picker_scroll: ScrollHandle::new(),
             notice: None,
             main_notice: None,
+            models_refreshing: false,
+            models_refresh_notice: None,
         }
     }
 }
@@ -329,6 +336,8 @@ impl Panel {
                 picker_scroll: ScrollHandle::new(),
                 notice: None,
                 main_notice: None,
+                models_refreshing: false,
+                models_refresh_notice: None,
             },
         );
         panel
@@ -443,6 +452,8 @@ impl Panel {
     }
 
     /// Reload config.toml when an already-open orchestration panel is focused.
+    /// Open pickers stay open (only their provider tab resets to All) so a
+    /// model refresh lands in the picker the user is already looking at.
     pub(crate) fn refresh_orchestration(&mut self, cx: &mut Context<Self>) {
         if !cfg!(test) && !crate::harness::screenshot_mode() {
             jcode_base::config::Config::invalidate_cache();
@@ -451,8 +462,6 @@ impl Panel {
         if self.can_store_runtime() {
             update_runtime(cx.entity_id(), |runtime| {
                 runtime.config = config;
-                runtime.picking_role = None;
-                runtime.picking_main_model = false;
                 runtime.picker_provider = None;
                 runtime.picker_show_all_providers = false;
                 runtime
@@ -460,6 +469,29 @@ impl Panel {
                     .set_offset(gpui::point(px(0.), px(0.)));
                 runtime.notice = None;
                 runtime.main_notice = None;
+            });
+        }
+        cx.notify();
+    }
+
+    /// Settle a workspace model refresh on this panel: the header pill clears
+    /// its loading state and shows how many models the reload produced.
+    pub(crate) fn orchestration_models_refresh_settled(
+        &mut self,
+        ok: bool,
+        model_count: usize,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_store_runtime() {
+            let text = super::model_popover::models_refresh_feedback_text(
+                ok,
+                model_count,
+                message.as_deref(),
+            );
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.models_refreshing = false;
+                runtime.models_refresh_notice = Some(Notice { text, ok });
             });
         }
         cx.notify();
@@ -663,6 +695,8 @@ impl Panel {
         let picking_main_model = runtime.picking_main_model;
         let picker_provider = runtime.picker_provider.clone();
         let picker_show_all_providers = runtime.picker_show_all_providers;
+        let models_refreshing = runtime.models_refreshing;
+        let models_refresh_notice = runtime.models_refresh_notice.clone();
         let notice = runtime.notice.clone();
         let main_notice = runtime.main_notice.clone();
         let self_id = cx.entity_id();
@@ -712,19 +746,88 @@ impl Panel {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(header_button(
-                        "orchestration-open-graphvis",
-                        crate::tr("Swarm graph"),
-                        graph_action,
-                    ))
-                    .child(header_button(
-                        "orchestration-open-swarm-prompt",
-                        crate::tr("Routing prompt"),
-                        prompt_action,
-                    )),
+                    .flex_col()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(header_button(
+                                "orchestration-open-graphvis",
+                                crate::tr("Swarm graph"),
+                                graph_action,
+                            ))
+                            .child(header_button(
+                                "orchestration-open-swarm-prompt",
+                                crate::tr("Routing prompt"),
+                                prompt_action,
+                            ))
+                            .child({
+                                let mut button = div()
+                                    .id("orchestration-refresh-models")
+                                    .debug_selector(|| "orchestration-refresh-models".into())
+                                    .flex_none()
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded_full()
+                                    .bg(if models_refreshing {
+                                        theme.ACCENT_DIM
+                                    } else {
+                                        theme.PANEL_BG
+                                    })
+                                    .text_color(if models_refreshing {
+                                        theme.ACCENT
+                                    } else {
+                                        theme.TEXT_DIM
+                                    })
+                                    .text_size(crate::ui_scale::px(11.))
+                                    .cursor_pointer()
+                                    .hover(|el| {
+                                        el.bg(Theme::global().ACCENT_DIM)
+                                            .text_color(Theme::global().ACCENT)
+                                    })
+                                    .child(if models_refreshing {
+                                        crate::tr("Refreshing…")
+                                    } else {
+                                        crate::tr("Refresh models")
+                                    });
+                                if let Some(action) =
+                                    host.as_ref().map(|host| host.refresh_models.clone())
+                                {
+                                    let weak_panel = weak_panel.clone();
+                                    button = button.on_click(move |_event, _window, cx| {
+                                        let already = update_runtime(self_id, |runtime| {
+                                            if runtime.models_refreshing {
+                                                true
+                                            } else {
+                                                runtime.models_refreshing = true;
+                                                runtime.models_refresh_notice = None;
+                                                false
+                                            }
+                                        });
+                                        if !already {
+                                            action(cx);
+                                        }
+                                        let _ = weak_panel.update(cx, |_, cx| cx.notify());
+                                        cx.stop_propagation();
+                                    });
+                                }
+                                button
+                            }),
+                    )
+                    .when(models_refresh_notice.is_some(), |el| {
+                        let notice = models_refresh_notice.as_ref().expect("checked above");
+                        el.child(
+                            div()
+                                .debug_selector(|| "orchestration-refresh-notice".into())
+                                .text_size(crate::ui_scale::px(10.5))
+                                .text_color(if notice.ok { theme.OK } else { theme.ERROR })
+                                .child(notice.text.clone()),
+                        )
+                    }),
             );
 
         // Card 1: active conversation control.

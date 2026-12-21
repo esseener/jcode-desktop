@@ -604,6 +604,14 @@ mod tests {
                 f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
                 "{selector} should have non-zero size"
             );
+            // Both live indicators are circles painted from their bounds
+            // centre, so their boxes must stay square at any scale.
+            if matches!(selector, "panel-swarm-live-dot" | "panel-swarm-live-graph") {
+                assert!(
+                    (f32::from(bounds.size.width) - f32::from(bounds.size.height)).abs() < 0.5,
+                    "{selector} must be square (circular), got {bounds:?}"
+                );
+            }
         }
 
         // Orchestrating via a running swarm tool alone (no worker yet).

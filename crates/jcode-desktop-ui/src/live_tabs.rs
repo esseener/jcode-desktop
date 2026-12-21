@@ -33,6 +33,14 @@ const PLUS_HOVER_GROUP: &str = "tab-new-session-plus";
 const CLOSE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round"/></svg>"#;
 /// Diameter of the circular rename/close pills floating over a hovered tab.
 const TAB_ACTION_SIZE: f32 = 20.0;
+/// Fixed height of the running-swarm tab badge. A definite height plus
+/// `items_center` puts the dot and the label on the badge midline
+/// regardless of font line metrics (the old py-only height let the
+/// text's line box decide the badge height).
+const TAB_SWARM_BADGE_HEIGHT: f32 = 16.0;
+/// Diameter of the solid dot inside the swarm tab badge. Even, like the
+/// badge height, so both centres land on whole pixels.
+const TAB_SWARM_BADGE_DOT_SIZE: f32 = 6.0;
 /// Gradient strip ahead of the floating tab actions. The title must surrender
 /// this much width too when the actions' backing is translucent.
 const TAB_ACTION_FADE_WIDTH: f32 = 16.0;
@@ -1044,8 +1052,8 @@ impl Workspace {
                                 None => "live-session-empty-tab-swarm".into(),
                             })
                             .flex_none()
+                            .h(px(TAB_SWARM_BADGE_HEIGHT))
                             .px(px(5.0))
-                            .py(px(1.0))
                             .rounded_full()
                             .flex()
                             .items_center()
@@ -1054,12 +1062,15 @@ impl Workspace {
                             .border_1()
                             .border_color(gpui::rgb(0x38d9f5).opacity(0.65))
                             .text_size(crate::ui_scale::px(9.5))
+                            // One badge tall, so the label's line box is
+                            // centred in the badge instead of stretching it.
+                            .line_height(px(TAB_SWARM_BADGE_HEIGHT))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(gpui::rgb(0x38d9f5))
                             .child(
                                 div()
                                     .flex_none()
-                                    .size(px(5.))
+                                    .size(px(TAB_SWARM_BADGE_DOT_SIZE))
                                     .rounded_full()
                                     .bg(gpui::rgb(0x38d9f5)),
                             )
@@ -1526,6 +1537,21 @@ mod tests {
             assert_eq!(workspace.read_with(vcx, |w, _| w.slots.len()), 1);
         }
         assert_eq!(requests.get(), 3);
+    }
+
+    #[test]
+    fn swarm_tab_badge_dot_sits_on_the_badge_midline() {
+        // Even sizes keep both centres on whole pixels; flex `items_center`
+        // in the fixed-height badge then puts the dot centre exactly on
+        // the badge midline (the label line box is one badge tall too).
+        assert_eq!(TAB_SWARM_BADGE_HEIGHT % 2., 0.);
+        assert_eq!(TAB_SWARM_BADGE_DOT_SIZE % 2., 0.);
+        assert!(TAB_SWARM_BADGE_DOT_SIZE < TAB_SWARM_BADGE_HEIGHT);
+        let dot_top = (TAB_SWARM_BADGE_HEIGHT - TAB_SWARM_BADGE_DOT_SIZE) / 2.;
+        assert_eq!(
+            dot_top + TAB_SWARM_BADGE_DOT_SIZE / 2.,
+            TAB_SWARM_BADGE_HEIGHT / 2.
+        );
     }
 
     #[test]

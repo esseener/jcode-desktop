@@ -424,7 +424,7 @@ fn recovery_empty_model_picker_offers_native_connect_and_refresh(cx: &mut gpui::
         .expect("refresh button");
     vcx.simulate_click(refresh.center(), gpui::Modifiers::default());
     assert!(
-        matches!(commands.try_recv(), Ok(Command::RefreshRuntime { session_id }) if session_id == "empty-models")
+        matches!(commands.try_recv(), Ok(Command::RefreshModels { session_id }) if session_id == "empty-models")
     );
     let connect = vcx
         .debug_bounds("recovery-connect-account")
@@ -437,6 +437,43 @@ fn recovery_empty_model_picker_offers_native_connect_and_refresh(cx: &mut gpui::
         assert_eq!(panel.input.read(cx).content.as_ref(), "untouched draft");
     });
     assert!(commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn recovery_refresh_blocks_duplicates_and_reports_the_new_count(cx: &mut gpui::TestAppContext) {
+    let (bridge, commands) = crate::harness::spawn_recording();
+    let (panel, vcx) =
+        cx.add_window_view(|_, cx| Panel::new("refresh-state".into(), None, None, bridge, cx));
+    panel.update(vcx, |panel, cx| panel.open_model_picker(cx));
+    vcx.run_until_parked();
+    let refresh = vcx
+        .debug_bounds("recovery-refresh-models")
+        .expect("refresh button");
+    vcx.simulate_click(refresh.center(), gpui::Modifiers::default());
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::RefreshModels { session_id }) if session_id == "refresh-state")
+    );
+    panel.read_with(vcx, |panel, _| assert!(panel.models_refreshing));
+
+    // A second click while the reload runs must not queue another round trip.
+    vcx.run_until_parked();
+    let refresh = vcx
+        .debug_bounds("recovery-refresh-models")
+        .expect("refresh button");
+    vcx.simulate_click(refresh.center(), gpui::Modifiers::default());
+    assert!(commands.try_recv().is_err());
+
+    panel.update(vcx, |panel, cx| {
+        panel.models_refresh_settled(true, 27, None, cx)
+    });
+    panel.read_with(vcx, |panel, _| {
+        assert!(!panel.models_refreshing);
+        let notice = panel
+            .active_models_refresh_notice()
+            .expect("settled notice");
+        assert!(notice.ok);
+        assert!(notice.text.contains("27"), "{}", notice.text);
+    });
 }
 
 const REFRESH_TOKEN_ERROR: &str = "openai refresh token was previously rejected by the provider and cannot be refreshed. Run `jcode login --provider openai` to mint a fresh token.";

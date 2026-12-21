@@ -90,6 +90,22 @@ fn wave_offset(t: f32, phase: f32) -> f32 {
     (t * TAU + phase * TAU).sin() * (t * PI).sin() * 2.5
 }
 
+/// Top-left offset that centres a box of `size` on `center`, in the same
+/// coordinate space as `center`. Sibling layers positioned this way share
+/// the exact centre; a child positioned relative to a bordered parent
+/// instead starts at the padding box (border inset), which shifts it by
+/// the border width along both axes.
+fn swarm_centered_top_left(center: f32, size: f32) -> f32 {
+    center - size / 2.
+}
+
+/// Radius of a worker circle's inner (liquid) area: the full radius minus
+/// the ring border, at any graph `scale`. The fill canvas derives the same
+/// value from its own bounds, which already exclude the border.
+fn worker_inner_radius(circle_size: f32, border_width: f32) -> f32 {
+    ((circle_size - 2. * border_width) / 2.).max(0.)
+}
+
 /// Unknown context reads as a quiet dash, not an error mark.
 fn fill_label(fill: Option<f32>) -> String {
     fill.map_or_else(|| "—".into(), |v| format!("{v:.0}%"))
@@ -1692,13 +1708,17 @@ fn worker(
             .absolute()
             .left(px(-ring_half))
             .top(px(-ring_half))
-            .w(px(ring_box))
-            .h(px(ring_box)),
+            .size(px(ring_box)),
         );
     }
     let circle_size = 74. * scale;
     let circle_half = 37. * scale;
-    let liquid_radius = 34. * scale;
+    // Inner radius after the 2px ring border, derived from the actual
+    // circle size so the liquid fill meets the border evenly at every
+    // zoom (the old fixed 34 * scale overflowed at small scales and left
+    // a growing gap at large ones). The fill canvas below re-derives the
+    // same value from its bounds, which already exclude the border.
+    let liquid_radius = worker_inner_radius(circle_size, 2.);
     let pct_font = (16. * scale).clamp(10.5, 24.);
     node = node.child(
         div()
@@ -1732,6 +1752,14 @@ fn worker(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
+                        // The canvas fills the circle's padding box, so half
+                        // its smaller side is exactly the inner radius inside
+                        // the 2px border at any scale; `bounds.center()` is
+                        // the circle's centre, keeping fill, border and the
+                        // radar rings concentric.
+                        let liquid_radius = f32::from(bounds.size.width)
+                            .min(f32::from(bounds.size.height))
+                            / 2.;
                         if let Some(percent) = context
                             && percent > 0.
                         {
@@ -1787,13 +1815,18 @@ fn worker(
             .child(
                 div()
                     .text_size(px(pct_font))
+                    // A line box exactly one font tall, centred by the
+                    // circle's flex layout, so the glyphs sit on the
+                    // circle's centre instead of floating on the default
+                    // line-height's leading. (This GPUI fork has no
+                    // `leading_none`; `line_height` is the same lever.)
+                    .line_height(px(pct_font))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.TEXT)
                     .child(label),
             ),
     );
     let dot_size = (12. * scale).clamp(7.5, 16.);
-    let dot_half = dot_size / 2.;
     let halo_pad = (4. * scale).clamp(2.5, 5.);
     let halo_size = dot_size + 2. * halo_pad;
     for (k, todo) in n.session.todos.iter().enumerate() {
@@ -1822,31 +1855,39 @@ fn worker(
         let halo_alpha = pulse.map_or(0.3, |phase| {
             0.35 + 0.25 * (phase * TAU + k as f32 * 0.3).sin()
         });
+        // Dot and halo are siblings in the worker-centre coordinate space,
+        // both positioned from this one centre. As a child, the halo's
+        // absolute offset would start at the dot's padding box (inset by
+        // its 1px border), shifting the halo (1px, 1px) off-centre.
+        let (center_x, center_y) = (radius * angle.cos(), radius * angle.sin());
+        if pulse.is_some() && todo.status == "in_progress" {
+            // Decorative only: no id/tooltip (the dot beneath owns both;
+            // `.tooltip` needs a stateful element).
+            node = node.child(
+                div()
+                    .absolute()
+                    .opacity(alpha)
+                    .left(px(swarm_centered_top_left(center_x, halo_size)))
+                    .top(px(swarm_centered_top_left(center_y, halo_size)))
+                    .size(px(halo_size))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(gold().opacity(halo_alpha)),
+            );
+        }
         node = node.child(
             div()
                 .id(gpui::SharedString::from(format!("todo-{i}-{k}")))
                 .absolute()
                 .opacity(alpha)
-                .left(px(radius * angle.cos() - dot_half))
-                .top(px(radius * angle.sin() - dot_half))
+                .left(px(swarm_centered_top_left(center_x, dot_size)))
+                .top(px(swarm_centered_top_left(center_y, dot_size)))
                 .size(px(dot_size))
                 .rounded_full()
                 .border_1()
                 .border_color(t.PANEL_BG)
                 .bg(color)
                 .hover(|el| el.border_color(t.TEXT))
-                .when(pulse.is_some() && todo.status == "in_progress", |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left(px(-halo_pad))
-                            .top(px(-halo_pad))
-                            .size(px(halo_size))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(gold().opacity(halo_alpha)),
-                    )
-                })
                 .tooltip(move |_, cx| cx.new(|_| MeterTooltip(hint.clone())).into()),
         );
     }
@@ -1955,6 +1996,44 @@ mod tests {
         assert!(wave_offset(0., 1.23).abs() < 1e-5);
         assert!(wave_offset(1., 1.23).abs() < 1e-4);
         assert!((wave_offset(0.5, 0.25) + 2.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn todo_halo_and_worker_liquid_stay_concentric_at_every_scale() {
+        for scale in [0.48, 0.85, 1., 1.6] {
+            // Liquid radius: the fill canvas bounds are the circle's inner
+            // box (circle minus the 2px border on each side), so both
+            // derivations of the radius must agree at every zoom.
+            let circle = 74. * scale;
+            let inner = worker_inner_radius(circle, 2.);
+            let bounds_radius = (circle - 4.) / 2.;
+            assert!((inner - bounds_radius).abs() < 1e-4, "scale {scale}");
+            assert!((inner + 2. - circle / 2.).abs() < 1e-4, "scale {scale}");
+            // Todo dot and halo share the orbit centre exactly: no
+            // padding-box (border) shift between the sibling layers.
+            let dot = (12. * scale).clamp(7.5, 16.);
+            let halo_pad = (4. * scale).clamp(2.5, 5.);
+            let halo = dot + 2. * halo_pad;
+            for (cx, cy) in [(0., 0.), (49. * scale, -20. * scale), (-33., 41.)] {
+                let dot_center = (
+                    swarm_centered_top_left(cx, dot) + dot / 2.,
+                    swarm_centered_top_left(cy, dot) + dot / 2.,
+                );
+                let halo_center = (
+                    swarm_centered_top_left(cx, halo) + halo / 2.,
+                    swarm_centered_top_left(cy, halo) + halo / 2.,
+                );
+                assert!(
+                    (dot_center.0 - cx).abs() < 1e-3 && (dot_center.1 - cy).abs() < 1e-3,
+                    "dot off centre at scale {scale}"
+                );
+                assert!(
+                    (halo_center.0 - dot_center.0).abs() < 1e-3
+                        && (halo_center.1 - dot_center.1).abs() < 1e-3,
+                    "halo not concentric with dot at scale {scale}"
+                );
+            }
+        }
     }
 
     #[test]

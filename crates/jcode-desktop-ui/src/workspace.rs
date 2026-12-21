@@ -2788,6 +2788,53 @@ impl Workspace {
                 }
                 self.notify_orchestration_panels(cx);
             }
+            Update::ModelsRefreshed {
+                session_id,
+                ok,
+                model_count,
+                message,
+            } => {
+                // The refreshed RuntimeInfo already landed on the owning panel;
+                // settle its loading state and mirror the outcome on any open
+                // orchestration panel.
+                let targets: Vec<_> = self
+                    .slots
+                    .iter()
+                    .filter(|slot| !slot.closing)
+                    .filter_map(|slot| {
+                        let panel = slot.panel.read(cx);
+                        let is_orchestration =
+                            panel.session_id == crate::panel::orchestration::SESSION_ID;
+                        let is_target = panel.session_id == session_id;
+                        (is_target || is_orchestration).then(|| (slot.panel.clone(), is_orchestration))
+                    })
+                    .collect();
+                for (entity, is_orchestration) in targets {
+                    entity.update(cx, |panel, cx| {
+                        if is_orchestration {
+                            panel.orchestration_models_refresh_settled(
+                                ok,
+                                model_count,
+                                message.clone(),
+                                cx,
+                            );
+                        } else {
+                            panel.models_refresh_settled(
+                                ok,
+                                model_count,
+                                message.clone(),
+                                cx,
+                            );
+                        }
+                    });
+                }
+                if self
+                    .providers
+                    .on_models_refreshed(ok, model_count, message.as_deref())
+                {
+                    cx.notify();
+                }
+            }
             Update::CommandFailed { session_id, reason } => {
                 if session_id == Panel::STARTUP_SESSION_ID {
                     self.remotes.startup_failed = true;
@@ -4087,6 +4134,98 @@ impl Workspace {
         })
     }
 
+    /// Reload every live chat session's model catalog for real: drop the local
+    /// config cache, wake account feeds, tell each live session about a
+    /// credential change when one is named, and run `RefreshModels` so the
+    /// daemon reloads `config.toml` and re-pulls its `/models` catalogs.
+    /// Panels enter their loading state immediately; open orchestration
+    /// panels reload their saved settings right away too.
+    pub(super) fn refresh_all_models_live(
+        &mut self,
+        changed_provider: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if !cfg!(test) && !crate::harness::screenshot_mode() {
+            jcode_base::config::Config::invalidate_cache();
+            crate::accounts::request_refresh();
+        }
+        let targets: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| !slot.closing)
+            .filter_map(|slot| {
+                let panel = slot.panel.read(cx);
+                if panel.is_side_document()
+                    || panel.is_pending_session()
+                    || panel.session_id.contains("://")
+                {
+                    None
+                } else {
+                    Some((slot.panel.clone(), panel.session_id.clone()))
+                }
+            })
+            .collect();
+        let count = targets.len();
+        for (entity, session_id) in targets {
+            entity.update(cx, |panel, cx| {
+                panel.begin_models_refresh(cx);
+            });
+            if let Some(provider) = changed_provider {
+                self.bridge.send(Command::AuthChanged {
+                    session_id: session_id.clone(),
+                    provider: provider.to_string(),
+                });
+            }
+            self.bridge.send(Command::RefreshModels { session_id });
+        }
+        let orchestration: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| !slot.closing)
+            .filter(|slot| {
+                slot.panel.read(cx).session_id == crate::panel::orchestration::SESSION_ID
+            })
+            .map(|slot| slot.panel.clone())
+            .collect();
+        for panel in orchestration {
+            panel.update(cx, |panel, cx| panel.refresh_orchestration(cx));
+        }
+        count
+    }
+
+    /// `(provider, model, routes)` of the active chat session, falling back to
+    /// the most recent live chat when a side document (orchestration, graph,
+    /// accounts) owns focus.
+    pub(super) fn active_session_model_info(
+        &self,
+        cx: &App,
+    ) -> (Option<String>, Option<String>, Vec<jcode_sdk::ModelRouteInfo>) {
+        let Some(index) = self.active_or_recent_conversation_index(cx) else {
+            return (None, None, Vec::new());
+        };
+        let panel = self.slots[index].panel.read(cx);
+        (
+            panel.provider.clone(),
+            panel.model.clone(),
+            panel.model_routes_cache.clone(),
+        )
+    }
+
+    /// Switch the active (or most recent live) chat session to `model`.
+    /// Returns `false` when no live chat session exists.
+    pub(super) fn select_model_for_active_session(
+        &mut self,
+        model: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self.active_or_recent_conversation_index(cx) else {
+            return false;
+        };
+        let session_id = self.slots[index].panel.read(cx).session_id.clone();
+        self.bridge.send(Command::SetModel { session_id, model });
+        true
+    }
+
     /// Repaint any open orchestration center after the conversation panel's
     /// model, routes, or effort changed. Callers must not hold a panel lease.
     fn notify_orchestration_panels(&self, cx: &mut Context<Self>) {
@@ -4170,7 +4309,7 @@ impl Workspace {
                 });
             },
         );
-        let prompt_weak = weak;
+        let prompt_weak = weak.clone();
         let open_swarm_prompt = std::sync::Arc::new(
             move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = prompt_weak.update(cx, |workspace, cx| {
@@ -4178,12 +4317,19 @@ impl Workspace {
                 });
             },
         );
+        let refresh_weak = weak;
+        let refresh_models = std::sync::Arc::new(move |cx: &mut gpui::App| {
+            let _ = refresh_weak.update(cx, |workspace, cx| {
+                workspace.refresh_all_models_live(None, cx);
+            });
+        });
         OrchestrationHost {
             snapshot,
             select_main_model,
             toggle_swarm,
             open_graphvis,
             open_swarm_prompt,
+            refresh_models,
         }
     }
 

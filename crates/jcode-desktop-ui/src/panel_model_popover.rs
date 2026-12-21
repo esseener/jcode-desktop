@@ -24,6 +24,47 @@ pub(crate) struct ModelPopoverState {
     pub(crate) focus_pending: bool,
 }
 
+/// Outcome of a settled real model-list reload, shown beside the refresh pill
+/// until it expires.
+#[derive(Clone)]
+pub(crate) struct ModelsRefreshNotice {
+    pub(crate) text: String,
+    pub(crate) ok: bool,
+    pub(crate) at: Instant,
+}
+
+impl ModelsRefreshNotice {
+    /// The notice fades on its own: renderers treat anything older as absent,
+    /// so no timer needs to chase the panel down.
+    pub(crate) fn fresh(&self) -> bool {
+        self.at.elapsed() <= Duration::from_secs(5)
+    }
+}
+
+/// One-line result text for a settled `RefreshModels` round trip.
+pub(crate) fn models_refresh_feedback_text(
+    ok: bool,
+    model_count: usize,
+    message: Option<&str>,
+) -> String {
+    let zh = jcode_desktop_i18n::is_zh();
+    if ok {
+        return if zh {
+            format!("已刷新 · 共 {model_count} 个模型")
+        } else {
+            format!("Refreshed · {model_count} models")
+        };
+    }
+    if let Some(message) = message.map(str::trim).filter(|value| !value.is_empty()) {
+        return message.chars().take(120).collect();
+    }
+    if zh {
+        "刷新失败，请稍后重试".into()
+    } else {
+        "Refresh failed. Try again shortly.".into()
+    }
+}
+
 struct PopoverModelRow {
     spec: String,
     raw_model: String,
@@ -235,8 +276,8 @@ fn row_matches(row: &PopoverModelRow, tokens: &[String]) -> bool {
         return true;
     }
     let haystack = format!(
-        "{} {} {} {}",
-        row.title, row.raw_model, row.provider_label, row.api_method
+        "{} {} {} {} {} {}",
+        row.spec, row.title, row.raw_model, row.provider_key, row.provider_label, row.api_method
     )
     .to_ascii_lowercase();
     tokens.iter().all(|token| haystack.contains(token))
@@ -499,6 +540,54 @@ fn render_model_row(row: &PopoverModelRow, index: usize, cx: &mut Context<Panel>
 }
 
 impl Panel {
+    /// Enter the in-flight state for a real model-list reload. Returns `false`
+    /// when a reload is already running, so rapid clicks cannot queue a second
+    /// daemon round trip.
+    pub(crate) fn begin_models_refresh(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.models_refreshing {
+            return false;
+        }
+        self.models_refreshing = true;
+        self.models_refresh_notice = None;
+        cx.notify();
+        true
+    }
+
+    /// The refresh pills' shared action: one `Command::RefreshModels` per
+    /// settled round trip, with visible loading state until then.
+    pub(crate) fn request_models_refresh(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.begin_models_refresh(cx) {
+            return false;
+        }
+        self.bridge.send(Command::RefreshModels {
+            session_id: self.session_id.clone(),
+        });
+        true
+    }
+
+    /// Settle a refresh round trip. The refreshed `RuntimeInfo` has already
+    /// been applied by the time this runs, so pickers show the new catalog
+    /// under the outcome line.
+    pub(crate) fn models_refresh_settled(
+        &mut self,
+        ok: bool,
+        model_count: usize,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.models_refreshing = false;
+        self.models_refresh_notice = Some(ModelsRefreshNotice {
+            text: models_refresh_feedback_text(ok, model_count, message.as_deref()),
+            ok,
+            at: Instant::now(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn active_models_refresh_notice(&self) -> Option<&ModelsRefreshNotice> {
+        self.models_refresh_notice.as_ref().filter(|notice| notice.fresh())
+    }
+
     fn model_popover_rows(&self, cx: &App) -> Vec<PopoverModelRow> {
         let routes = self.input.read(cx).available_model_routes();
         let details = model_menu::from_routes(&routes);
@@ -686,6 +775,8 @@ impl Panel {
         };
         let zh = jcode_desktop_i18n::is_zh();
         let theme = Theme::global();
+        let refreshing = self.models_refreshing;
+        let refresh_notice = self.active_models_refresh_notice().cloned();
         let rows = self.model_popover_rows(cx);
         let total = rows.len();
         let providers = provider_order(&rows, self.provider.as_deref(), &configured_provider_ids());
@@ -809,14 +900,25 @@ impl Panel {
                             .items_center()
                             .gap_2()
                             .child(
-                                super::composer::composer_pill("model-popover-empty-refresh")
-                                    .child(if zh { "刷新模型列表" } else { "Refresh models" })
+                                {
+                                    let mut pill = super::composer::composer_pill(
+                                        "model-popover-empty-refresh",
+                                    );
+                                    if refreshing {
+                                        pill = pill.bg(theme.ACCENT_DIM).text_color(theme.ACCENT);
+                                    }
+                                    pill.child(if refreshing {
+                                        if zh { "刷新中…" } else { "Refreshing…" }
+                                    } else if zh {
+                                        "刷新模型列表"
+                                    } else {
+                                        "Refresh models"
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.bridge.send(Command::RefreshRuntime {
-                                            session_id: this.session_id.clone(),
-                                        });
-                                    })),
+                                        this.request_models_refresh(cx);
+                                    }))
+                                },
                             )
                             .child(
                                 super::composer::composer_pill("model-popover-empty-manage")
@@ -954,14 +1056,38 @@ impl Panel {
             .border_t_1()
             .border_color(theme.PANEL_BORDER)
             .child(
-                super::composer::composer_pill("model-popover-refresh")
-                    .child(if zh { "刷新" } else { "Refresh" })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.bridge.send(Command::RefreshRuntime {
-                            session_id: this.session_id.clone(),
-                        });
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        {
+                            let mut pill =
+                                super::composer::composer_pill("model-popover-refresh");
+                            if refreshing {
+                                pill = pill.bg(theme.ACCENT_DIM).text_color(theme.ACCENT);
+                            }
+                            pill.child(if refreshing {
+                                crate::tr("Refreshing…")
+                            } else {
+                                crate::tr("Refresh")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.request_models_refresh(cx);
+                            }))
+                        },
+                    )
+                    .when(refresh_notice.is_some(), |el| {
+                        let notice = refresh_notice.as_ref().expect("checked above");
+                        el.child(
+                            div()
+                                .debug_selector(|| "model-popover-refresh-notice".into())
+                                .text_size(crate::ui_scale::px(10.5))
+                                .text_color(if notice.ok { theme.ACCENT } else { theme.ERROR })
+                                .child(notice.text.clone()),
+                        )
+                    }),
             )
             .child(
                 super::composer::composer_pill("model-popover-manage-providers")
@@ -1117,5 +1243,50 @@ impl Panel {
             )
             .child(rows);
         Some(card.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn magpie_row() -> PopoverModelRow {
+        PopoverModelRow {
+            spec: "magpie:agy-cli/gemini-4-neon".into(),
+            raw_model: "agy-cli/gemini-4-neon".into(),
+            title: "Gemini 4 Neon".into(),
+            provider_key: "magpie".into(),
+            provider_label: "Magpie".into(),
+            auth_label: String::new(),
+            logo: "",
+            api_method: "openai-compatible:magpie".into(),
+            supports_swarm: false,
+            current: false,
+        }
+    }
+
+    #[test]
+    fn row_matches_searches_spec_provider_and_slash_model_ids() {
+        let row = magpie_row();
+        for token in ["magpie", "gemini-4-neon", "agy-cli/gemini-4-neon", "magpie:agy-cli"] {
+            assert!(row_matches(&row, &[token.to_string()]), "{token}");
+        }
+        assert!(row_matches(
+            &row,
+            &["magpie".to_string(), "gemini-4-neon".to_string()]
+        ));
+        assert!(!row_matches(
+            &row,
+            &["gemini-4-neon".to_string(), "atlas".to_string()]
+        ));
+    }
+
+    #[test]
+    fn refresh_feedback_text_reports_counts_and_errors() {
+        let ok = models_refresh_feedback_text(true, 27, None);
+        assert!(ok.contains("27"), "{ok}");
+        let err = models_refresh_feedback_text(false, 0, Some("daemon offline"));
+        assert_eq!(err, "daemon offline");
+        assert!(!models_refresh_feedback_text(false, 0, None).is_empty());
     }
 }
