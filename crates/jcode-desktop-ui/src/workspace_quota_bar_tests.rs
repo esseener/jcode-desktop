@@ -1,6 +1,7 @@
 //! Tests for the workspace quota pill and popover (`workspace_quota_bar.rs`).
 use super::quota_bar::{
-    format_pill_numeric_label, freshness_label_at, headline_account, hidden_quota_entry_label,
+    format_cached_snapshot_label_with, format_pill_numeric_label, freshness_label_at,
+    headline_account, hidden_quota_entry_label, localize_quota_notice_with,
     localized_window_name_with, pill_brand_and_limit, quota_account_hide_key,
     quota_pill_width_tier, quota_relay_report_hide_key, relay_brand_for_report, short_brand,
     short_window_tag, visible_quota_accounts,
@@ -879,4 +880,74 @@ fn hidden_magpie_upstream_leaves_popover_and_restores_from_hidden_section(
     assert!(vcx.debug_bounds("quota-magpie-upstream-1").is_some());
     assert!(vcx.debug_bounds("quota-restore-all").is_none());
     crate::config::restore_all_hidden_quota_entries().unwrap();
+}
+
+#[test]
+fn pill_scopes_antigravity_limits_to_active_model_pool_and_localizes_cache_hints() {
+    let agy_relay = account(
+        "magpie",
+        "Magpie",
+        "available",
+        Vec::new(),
+        vec![report(
+            "Antigravity (q***4@gmail.com) [Magpie] ✦",
+            vec![
+                limit("Gemini · 7 days", 50.1, None),
+                limit("Gemini · 5 hours", 8.5, None),
+                limit("Claude & GPT · 7 days", 88.4, None),
+                limit("Claude & GPT · 5 hours", 12.0, None),
+            ],
+            vec![
+                ("Magpie relay", "magpie"),
+                ("Magpie provider", "agy-cli"),
+            ],
+        )],
+    );
+    // Gemini session uses the Gemini pool (50.1%), never the busier Claude & GPT pool (88.4%).
+    let (brand, chosen) = pill_brand_and_limit(&agy_relay, Some("agy-cli/gemini-4-neon"), &[]);
+    assert_eq!(brand, "Antigravity");
+    assert_eq!(chosen, Some(("Gemini · 7 days".to_string(), 50.1)));
+
+    // Claude session switches to the Claude & GPT pool (88.4%).
+    let (brand, chosen) = pill_brand_and_limit(&agy_relay, Some("agy-cli/claude-sonnet-4-6"), &[]);
+    assert_eq!(brand, "Antigravity");
+    assert_eq!(chosen, Some(("Claude & GPT · 7 days".to_string(), 88.4)));
+
+    // Direct native Antigravity account also narrows by model pool.
+    let direct_agy = account(
+        "antigravity",
+        "Google (Antigravity)",
+        "available",
+        vec![
+            limit("Gemini · Weekly", 51.3, None),
+            limit("Claude & GPT · Weekly", 91.0, None),
+        ],
+        Vec::new(),
+    );
+    let (brand, chosen) = pill_brand_and_limit(&direct_agy, Some("gemini-3.1-pro"), &[]);
+    assert_eq!(brand, "Antigravity");
+    assert_eq!(chosen, Some(("Gemini · Weekly".to_string(), 51.3)));
+
+    assert_eq!(
+        format_cached_snapshot_label_with("8h 54m ago", true),
+        "快照时间：8h 54m 前"
+    );
+    assert_eq!(
+        format_cached_snapshot_label_with("just now", true),
+        "快照时间：刚刚"
+    );
+    assert_eq!(
+        format_cached_snapshot_label_with("12m ago", false),
+        "Cached snapshot: 12m ago"
+    );
+    assert!(
+        localize_quota_notice_with(
+            "Cached by Magpie (deferred read); click Refresh to update.",
+            true
+        )
+        .contains("刷新")
+    );
+    assert!(
+        localize_quota_notice_with("agy's sign-in is due to be renewed.", true).contains("续期")
+    );
 }

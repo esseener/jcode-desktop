@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static AUTH_REFRESH: (Mutex<u64>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
 static REFRESHING: AtomicBool = AtomicBool::new(false);
+static FORCE_REFRESH: AtomicBool = AtomicBool::new(false);
 static LAST_UPDATED_UNIX_MS: AtomicU64 = AtomicU64::new(0);
 
 fn now_unix_ms() -> u64 {
@@ -40,6 +41,13 @@ pub fn request_refresh() {
         *generation = generation.wrapping_add(1);
         AUTH_REFRESH.1.notify_all();
     }
+}
+
+/// Wake account feeds for an explicit user Refresh click, asking `jcode usage`
+/// to force-refresh deferred relay caches (such as Magpie `agy-cli`).
+pub fn request_force_refresh() {
+    FORCE_REFRESH.store(true, Ordering::SeqCst);
+    request_refresh();
 }
 
 /// One supported provider, as reported by the CLI's canonical auth report.
@@ -155,6 +163,8 @@ pub const MAGPIE_PROVIDER_KEY: &str = "Magpie provider";
 pub const MAGPIE_KIND_KEY: &str = "Magpie kind";
 /// `extra_info` key carrying a non-fatal warning alongside cached quota windows.
 pub const USAGE_NOTICE_KEY: &str = "Notice";
+/// `extra_info` key carrying the relative age of a cached relay snapshot (`asOf`).
+pub const USAGE_CACHED_SNAPSHOT_KEY: &str = "Cached snapshot";
 /// Synthetic `Account::auth_kind` for quota-only Magpie relay entries.
 pub const MAGPIE_RELAY_AUTH_KIND: &str = "Magpie";
 
@@ -199,6 +209,13 @@ impl UsageReport {
         self.extra_info.iter().find_map(|(key, value)| {
             let trimmed = value.trim();
             (key == USAGE_NOTICE_KEY && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    pub fn cached_snapshot(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == USAGE_CACHED_SNAPSHOT_KEY && !trimmed.is_empty()).then_some(trimmed)
         })
     }
 
@@ -365,6 +382,85 @@ pub struct UsageLimit {
     /// Percentage consumed, clamped by the UI when painted.
     pub usage_percent: f32,
     pub reset_in: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuotaModelPool {
+    Gemini,
+    ClaudeOrGpt,
+}
+
+fn quota_pool_for_model(model: &str) -> Option<QuotaModelPool> {
+    let stripped = model
+        .trim()
+        .rsplit_once('/')
+        .map(|(_, rest)| rest)
+        .unwrap_or(model.trim())
+        .to_ascii_lowercase();
+    if stripped.is_empty() {
+        return None;
+    }
+    if stripped.contains("gemini") {
+        Some(QuotaModelPool::Gemini)
+    } else if stripped.contains("claude")
+        || stripped.contains("sonnet")
+        || stripped.contains("opus")
+        || stripped.contains("haiku")
+        || stripped.contains("gpt")
+        || stripped.contains("chatgpt")
+        || stripped.contains("codex")
+        || stripped == "o1"
+        || stripped.starts_with("o1-")
+        || stripped == "o3"
+        || stripped.starts_with("o3-")
+        || stripped == "o4"
+        || stripped.starts_with("o4-")
+    {
+        Some(QuotaModelPool::ClaudeOrGpt)
+    } else {
+        None
+    }
+}
+
+fn quota_pool_for_limit_name(name: &str) -> Option<QuotaModelPool> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let has_gemini = lower.contains("gemini");
+    let has_claude_or_gpt = lower.contains("claude") || lower.contains("gpt");
+    match (has_gemini, has_claude_or_gpt) {
+        (true, false) => Some(QuotaModelPool::Gemini),
+        (false, true) => Some(QuotaModelPool::ClaudeOrGpt),
+        _ => None,
+    }
+}
+
+/// Filter `limits` to the active model's quota pool when a provider splits
+/// usage into disjoint model-family pools (such as Antigravity's `Gemini · ...`
+/// vs `Claude & GPT · ...`). Single-pool providers keep all limits untouched.
+pub fn limits_for_model<'a>(
+    limits: &'a [UsageLimit],
+    model: Option<&str>,
+) -> Vec<&'a UsageLimit> {
+    let Some(target_pool) = model.and_then(quota_pool_for_model) else {
+        return limits.iter().collect();
+    };
+    let has_target_pool = limits
+        .iter()
+        .any(|limit| quota_pool_for_limit_name(&limit.name) == Some(target_pool));
+    let has_other_pool = limits.iter().any(|limit| {
+        quota_pool_for_limit_name(&limit.name)
+            .is_some_and(|pool| pool != target_pool)
+    });
+    if has_target_pool && has_other_pool {
+        limits
+            .iter()
+            .filter(|limit| quota_pool_for_limit_name(&limit.name) == Some(target_pool))
+            .collect()
+    } else {
+        limits.iter().collect()
+    }
 }
 
 impl Account {
@@ -713,8 +809,9 @@ fn shared_poller() -> &'static Poller {
             .spawn(|| {
                 loop {
                     let generation = *AUTH_REFRESH.0.lock().unwrap();
+                    let force_refresh = FORCE_REFRESH.swap(false, Ordering::SeqCst);
                     REFRESHING.store(true, Ordering::SeqCst);
-                    let fetched = fetch();
+                    let fetched = fetch_with_options(force_refresh);
                     if let Some(accounts) = fetched {
                         LAST_UPDATED_UNIX_MS.store(now_unix_ms(), Ordering::SeqCst);
                         shared_poller().publish(accounts);
@@ -736,6 +833,10 @@ fn shared_poller() -> &'static Poller {
 }
 
 pub fn fetch() -> Option<Vec<Account>> {
+    fetch_with_options(false)
+}
+
+fn fetch_with_options(force_refresh: bool) -> Option<Vec<Account>> {
     let output = crate::platform::no_console_window(&mut std::process::Command::new(
         crate::platform::companion_executable("jcode"),
     ))
@@ -746,11 +847,14 @@ pub fn fetch() -> Option<Vec<Account>> {
         return None;
     }
     let mut accounts = parse(&String::from_utf8_lossy(&output.stdout))?;
-    if let Ok(output) = crate::platform::no_console_window(&mut std::process::Command::new(
+    let mut usage_cmd = std::process::Command::new(
         crate::platform::companion_executable("jcode"),
-    ))
-    .args(["usage", "--json"])
-    .output()
+    );
+    crate::platform::no_console_window(&mut usage_cmd).args(["usage", "--json"]);
+    if force_refresh {
+        usage_cmd.env("JCODE_USAGE_FORCE_REFRESH", "1");
+    }
+    if let Ok(output) = usage_cmd.output()
         && output.status.success()
     {
         merge_usage(&mut accounts, &String::from_utf8_lossy(&output.stdout));
@@ -2073,5 +2177,89 @@ mod tests {
             magpie.active_report().unwrap().balance_summary(),
             Some(("Balance", "$3.84"))
         );
+    }
+
+    #[test]
+    fn limits_for_model_isolates_disjoint_antigravity_pools_without_affecting_single_pool() {
+        let agy_limits = vec![
+            UsageLimit {
+                name: "Gemini · 7 days".into(),
+                usage_percent: 50.1,
+                reset_in: Some("2d 22h".into()),
+            },
+            UsageLimit {
+                name: "Gemini · 5 hours".into(),
+                usage_percent: 8.5,
+                reset_in: Some("3h 17m".into()),
+            },
+            UsageLimit {
+                name: "Claude & GPT · 7 days".into(),
+                usage_percent: 88.0,
+                reset_in: Some("1d 22h".into()),
+            },
+            UsageLimit {
+                name: "Claude & GPT · 5 hours".into(),
+                usage_percent: 12.0,
+                reset_in: None,
+            },
+        ];
+        let gemini_only = limits_for_model(&agy_limits, Some("agy-cli/gemini-4-neon"));
+        assert_eq!(gemini_only.len(), 2);
+        assert!(gemini_only.iter().all(|l| l.name.starts_with("Gemini")));
+
+        let claude_only = limits_for_model(&agy_limits, Some("agy-cli/claude-sonnet-4-6"));
+        assert_eq!(claude_only.len(), 2);
+        assert!(claude_only.iter().all(|l| l.name.starts_with("Claude & GPT")));
+
+        let gpt_only = limits_for_model(&agy_limits, Some("gpt-5.4"));
+        assert_eq!(gpt_only.len(), 2);
+        assert!(gpt_only.iter().all(|l| l.name.starts_with("Claude & GPT")));
+
+        // Unknown/absent model keeps all windows.
+        assert_eq!(limits_for_model(&agy_limits, None).len(), 4);
+        assert_eq!(limits_for_model(&agy_limits, Some("deepseek-r1")).len(), 4);
+
+        // Single-pool providers (like Claude OAuth with Opus sub-window) keep all limits.
+        let claude_limits = vec![
+            UsageLimit {
+                name: "5 hour".into(),
+                usage_percent: 82.0,
+                reset_in: Some("1h".into()),
+            },
+            UsageLimit {
+                name: "7 day".into(),
+                usage_percent: 45.0,
+                reset_in: Some("3d".into()),
+            },
+            UsageLimit {
+                name: "Claude Opus · 7 day".into(),
+                usage_percent: 30.0,
+                reset_in: Some("3d".into()),
+            },
+        ];
+        assert_eq!(
+            limits_for_model(&claude_limits, Some("claude-opus-4-6")).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn request_force_refresh_sets_flag_and_cached_snapshot_accessor_reads_extra_info() {
+        let was_refreshing = REFRESHING.load(Ordering::SeqCst);
+        let was_force = FORCE_REFRESH.load(Ordering::SeqCst);
+        FORCE_REFRESH.store(false, Ordering::SeqCst);
+        request_force_refresh();
+        assert!(FORCE_REFRESH.swap(was_force, Ordering::SeqCst));
+        assert!(is_refreshing());
+        REFRESHING.store(was_refreshing, Ordering::SeqCst);
+
+        let report = UsageReport {
+            provider_name: "Antigravity (q***4@gmail.com) [Magpie] ✦".into(),
+            account_label: None,
+            limits: Vec::new(),
+            extra_info: vec![(USAGE_CACHED_SNAPSHOT_KEY.into(), "12m ago".into())],
+            banked_reset: None,
+        };
+        assert_eq!(report.cached_snapshot(), Some("12m ago"));
     }
 }

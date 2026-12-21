@@ -320,10 +320,10 @@ pub(super) fn relay_brand_for_report(report: &accounts::UsageReport) -> String {
 }
 
 fn max_limit_by_usage<'a>(
-    limits: &'a [accounts::UsageLimit],
+    limits: &[&'a accounts::UsageLimit],
 ) -> Option<&'a accounts::UsageLimit> {
     let mut best: Option<&accounts::UsageLimit> = None;
-    for limit in limits {
+    for &limit in limits {
         if !limit.usage_percent.is_finite() {
             continue;
         }
@@ -336,7 +336,9 @@ fn max_limit_by_usage<'a>(
 }
 
 /// Brand plus the busiest limit (name and percent) a pill should speak for.
-/// Relay accounts resolve to their visible, model-matched upstream first.
+/// Relay accounts resolve to their visible, model-matched upstream first, and
+/// multi-pool providers (such as Antigravity's Gemini vs Claude & GPT buckets)
+/// narrow to the active model's pool when known.
 pub(super) fn pill_brand_and_limit(
     account: &accounts::Account,
     active_model: Option<&str>,
@@ -369,12 +371,16 @@ pub(super) fn pill_brand_and_limit(
             })
             .or_else(|| visible_reports.first().copied());
         let brand = report.map(relay_brand_for_report).unwrap_or_else(|| "Magpie".into());
-        let limit = report.and_then(|report| max_limit_by_usage(&report.limits)).map(|limit| {
-            (limit.name.clone(), limit.usage_percent.clamp(0.0, 100.0))
-        });
+        let limit = report
+            .and_then(|report| {
+                let scoped = accounts::limits_for_model(&report.limits, active_model);
+                max_limit_by_usage(&scoped)
+            })
+            .map(|limit| (limit.name.clone(), limit.usage_percent.clamp(0.0, 100.0)));
         return (brand, limit);
     }
-    let limit = max_limit_by_usage(effective_limits(account)).map(|limit| {
+    let scoped = accounts::limits_for_model(effective_limits(account), active_model);
+    let limit = max_limit_by_usage(&scoped).map(|limit| {
         (limit.name.clone(), limit.usage_percent.clamp(0.0, 100.0))
     });
     (short_brand(account), limit)
@@ -1214,6 +1220,51 @@ fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElemen
     })
 }
 
+pub(super) fn format_cached_snapshot_label_with(age: &str, zh: bool) -> String {
+    let trimmed = age.trim();
+    if !zh {
+        return format!("Cached snapshot: {trimmed}");
+    }
+    if trimmed.eq_ignore_ascii_case("just now") {
+        return "快照时间：刚刚".into();
+    }
+    let localized = trimmed.strip_suffix(" ago").unwrap_or(trimmed).trim();
+    if trimmed.ends_with(" ago") && !localized.is_empty() {
+        format!("快照时间：{localized} 前")
+    } else {
+        format!("快照时间：{trimmed}")
+    }
+}
+
+pub(super) fn localize_quota_notice_with(message: &str, zh: bool) -> String {
+    let trimmed = message.trim();
+    if !zh {
+        return trimmed.to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("Cached by Magpie (deferred read); click Refresh to update.") {
+        return "当前为 Magpie 延迟缓存快照，点击右上角「刷新」可立即同步最新额度。".into();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("sign-in is due to be renewed") {
+        return "该账号 agy 登录凭据待续期，当前展示的是历史缓存快照。".into();
+    }
+    trimmed.to_string()
+}
+
+fn cached_snapshot_line(age: &str, is_stale_warning: bool, theme: &Theme) -> gpui::AnyElement {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(crate::ui_scale::px(9.5))
+        .text_color(if is_stale_warning {
+            theme.WARN
+        } else {
+            theme.TEXT_FAINT
+        })
+        .child(format_cached_snapshot_label_with(age, is_zh()))
+        .into_any_element()
+}
+
 fn notice_box(message: &str, theme: &Theme) -> gpui::AnyElement {
     div()
         .px_2()
@@ -1223,7 +1274,7 @@ fn notice_box(message: &str, theme: &Theme) -> gpui::AnyElement {
         .text_size(crate::ui_scale::px(10.0))
         .line_height(crate::ui_scale::px(14.0))
         .text_color(theme.WARN)
-        .child(message.to_string())
+        .child(localize_quota_notice_with(message, is_zh()))
         .into_any_element()
 }
 
@@ -1458,14 +1509,9 @@ impl Workspace {
             .map(|account| pill_brand_and_limit(account, active_model.as_deref(), &hidden))
             .unwrap_or_else(|| ("Magpie".to_string(), None));
         let numeric = headline.and_then(|account| {
-            let percent = if account.is_relay_quota_only() {
-                headline_report
-                    .and_then(accounts::UsageReport::max_usage_percent)
-                    .or_else(|| account.max_usage_percent())
-            } else {
-                account.max_usage_percent()
-            };
-            percent
+            headline_limit
+                .as_ref()
+                .map(|(_, percent)| *percent)
                 .filter(|percent| percent.is_finite())
                 .map(|percent| (account, percent))
         });
@@ -1764,7 +1810,7 @@ impl Workspace {
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.quota_bar.manual_refresh_requested_at = Some(Instant::now());
-                            accounts::request_refresh();
+                            accounts::request_force_refresh();
                             cx.notify();
                         }),
                     )
@@ -2563,6 +2609,14 @@ impl Workspace {
                 }
                 if let Some(line) = report_balance_line(report) {
                     sub = sub.child(line);
+                    rendered_body = true;
+                }
+                if let Some(age) = report.cached_snapshot() {
+                    sub = sub.child(cached_snapshot_line(
+                        age,
+                        report.notice().is_some() || report.has_error(),
+                        &theme,
+                    ));
                     rendered_body = true;
                 }
                 if let Some(notice) = report.notice() {
