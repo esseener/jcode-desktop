@@ -147,6 +147,16 @@ pub const USAGE_ESTIMATE_NOTE: &str = "Recorded by Jcode. API-equivalent estimat
 
 /// `extra_info` key carrying the CLI's quota fetch error for a login.
 pub const USAGE_ERROR_KEY: &str = "Usage error";
+/// `extra_info` key emitted by `jcode usage --json` naming the Magpie relay profile.
+pub const MAGPIE_RELAY_KEY: &str = "Magpie relay";
+/// `extra_info` key naming the upstream provider slug inside a Magpie relay.
+pub const MAGPIE_PROVIDER_KEY: &str = "Magpie provider";
+/// `extra_info` key classifying a Magpie upstream entry (`subscription`, `plan`, `balance`).
+pub const MAGPIE_KIND_KEY: &str = "Magpie kind";
+/// `extra_info` key carrying a non-fatal warning alongside cached quota windows.
+pub const USAGE_NOTICE_KEY: &str = "Notice";
+/// Synthetic `Account::auth_kind` for quota-only Magpie relay entries.
+pub const MAGPIE_RELAY_AUTH_KIND: &str = "Magpie";
 
 impl UsageReport {
     pub fn title(&self) -> String {
@@ -154,6 +164,126 @@ impl UsageReport {
             Some(label) => format!("{} · {label}", self.provider_name),
             None => self.provider_name.clone(),
         }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.provider_name.trim_end().ends_with('✦')
+    }
+
+    pub fn is_magpie_relay(&self) -> bool {
+        self.magpie_relay_profile().is_some() || self.provider_name.contains("[Magpie]")
+    }
+
+    pub fn magpie_relay_profile(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == MAGPIE_RELAY_KEY && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    pub fn magpie_provider_slug(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == MAGPIE_PROVIDER_KEY && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    pub fn magpie_kind(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == MAGPIE_KIND_KEY && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == USAGE_NOTICE_KEY && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    pub fn last_used(&self) -> Option<&str> {
+        self.extra_info.iter().find_map(|(key, value)| {
+            let trimmed = value.trim();
+            (key == "Last used" && !trimmed.is_empty()).then_some(trimmed)
+        })
+    }
+
+    /// Clean title for UI cards without redundant `[Magpie]` / `✦` suffixes
+    /// when those are rendered as structured badges.
+    pub fn display_title(&self) -> String {
+        if !self.is_magpie_relay() {
+            return self.title();
+        }
+        let cleaned = self
+            .provider_name
+            .trim()
+            .trim_end_matches('✦')
+            .trim_end()
+            .strip_suffix("[Magpie]")
+            .unwrap_or(self.provider_name.trim().trim_end_matches('✦'))
+            .trim();
+        let base = if cleaned.is_empty() {
+            self.provider_name.as_str()
+        } else {
+            cleaned
+        };
+        match &self.account_label {
+            Some(label) => format!("{base} · {label}"),
+            None => base.to_string(),
+        }
+    }
+
+    /// Canonical `logo()` id for an upstream Magpie report when recognizable.
+    pub fn logo_provider_id(&self) -> Option<&'static str> {
+        let slug = self
+            .magpie_provider_slug()
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match slug.as_str() {
+            "agy-cli" | "agy" | "antigravity" => return Some("antigravity"),
+            "codex" | "chatgpt" | "openai" => return Some("openai"),
+            "claude" | "claude-code" | "anthropic" => return Some("claude"),
+            "gemini" | "gemini-cli" | "google" => return Some("gemini"),
+            "copilot" | "github-copilot" => return Some("copilot"),
+            "cursor" => return Some("cursor"),
+            "openrouter" => return Some("openrouter"),
+            "deepseek" => return Some("deepseek"),
+            "xai" | "grok" => return Some("xai"),
+            "minimax" => return Some("minimax"),
+            "kimi" | "moonshot" | "moonshotai" => return Some("kimi"),
+            "zhipu" | "zai" | "glm" => return Some("zai"),
+            "qwen" | "alibaba" => return Some("alibaba-coding-plan"),
+            "ollama" => return Some("ollama"),
+            "lmstudio" => return Some("lmstudio"),
+            "mistral" => return Some("mistral"),
+            "groq" => return Some("groq"),
+            "perplexity" => return Some("perplexity"),
+            _ => {}
+        }
+        let lower = self.display_title().to_ascii_lowercase();
+        if lower.starts_with("antigravity") {
+            Some("antigravity")
+        } else if lower.starts_with("chatgpt") || lower.starts_with("openai") {
+            Some("openai")
+        } else if lower.starts_with("claude") || lower.starts_with("anthropic") {
+            Some("claude")
+        } else if lower.starts_with("gemini") {
+            Some("gemini")
+        } else if lower.starts_with("copilot") || lower.starts_with("github copilot") {
+            Some("copilot")
+        } else {
+            None
+        }
+    }
+
+    pub fn max_usage_percent(&self) -> Option<f32> {
+        self.limits
+            .iter()
+            .map(|limit| limit.usage_percent)
+            .filter(|percent| percent.is_finite())
+            .map(|percent| percent.clamp(0.0, 100.0))
+            .reduce(f32::max)
     }
 
     /// One short dollar figure for a usage period, e.g. `$0.02` or `$0.00`.
@@ -238,6 +368,62 @@ pub struct UsageLimit {
 }
 
 impl Account {
+    /// Synthetic quota-only account discovered from a local/configured Magpie
+    /// relay. Shown in quota monitors and session usage summaries, never in
+    /// sign-in, onboarding, or account management screens.
+    pub fn is_relay_quota_only(&self) -> bool {
+        self.auth_kind == MAGPIE_RELAY_AUTH_KIND
+            || (!self.usage_reports.is_empty()
+                && self.usage_reports.iter().all(UsageReport::is_magpie_relay))
+    }
+
+    /// Best matching report for the active session model. For Magpie relays,
+    /// matches `<upstream_slug>/...` model prefixes before falling back to the
+    /// relay's `✦` active report.
+    pub fn report_for_model(&self, model: Option<&str>) -> Option<&UsageReport> {
+        if self.is_relay_quota_only()
+            && let Some((prefix, _)) = model.and_then(|m| m.trim().split_once('/'))
+        {
+            let prefix = prefix.trim().to_ascii_lowercase();
+            if !prefix.is_empty() {
+                let matches_prefix = |report: &&UsageReport| -> bool {
+                    let Some(slug) = report.magpie_provider_slug() else {
+                        return false;
+                    };
+                    let slug = slug.to_ascii_lowercase();
+                    slug == prefix
+                        || matches!(
+                            (prefix.as_str(), slug.as_str()),
+                            ("agy" | "antigravity", "agy-cli")
+                                | ("agy-cli", "agy" | "antigravity")
+                                | ("openai" | "chatgpt", "codex")
+                                | ("codex", "openai" | "chatgpt")
+                                | ("anthropic", "claude" | "claude-code")
+                                | ("claude" | "claude-code", "anthropic")
+                                | ("google", "gemini" | "gemini-cli")
+                        )
+                };
+                if let Some(active_match) = self
+                    .usage_reports
+                    .iter()
+                    .find(|report| report.is_active() && matches_prefix(report))
+                {
+                    return Some(active_match);
+                }
+                if let Some(rich_match) = self.usage_reports.iter().find(|report| {
+                    matches_prefix(report)
+                        && (!report.limits.is_empty() || report.balance_summary().is_some())
+                }) {
+                    return Some(rich_match);
+                }
+                if let Some(any_match) = self.usage_reports.iter().find(matches_prefix) {
+                    return Some(any_match);
+                }
+            }
+        }
+        self.active_report()
+    }
+
     /// The CLI marks its active OAuth login with ✦. Never blend unrelated logins.
     pub fn active_limits(&self) -> Option<&[UsageLimit]> {
         self.active_report()
@@ -356,6 +542,11 @@ impl Account {
 pub fn credential_id(provider: &str, auth: Option<&str>) -> String {
     let api_key = auth == Some("api key");
     let provider = provider.trim().to_ascii_lowercase();
+    let provider = provider
+        .strip_prefix("openai-compatible:")
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(provider);
     match provider.as_str() {
         "anthropic" | "claude" if api_key => "anthropic-api".to_owned(),
         "anthropic" | "claude" | "claude-cli" => "claude".to_owned(),
@@ -598,13 +789,26 @@ pub fn parse(json: &str) -> Option<Vec<Account>> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn merge_usage_for_tests(accounts: &mut [Account], json: &str) {
+pub fn merge_usage_for_tests(accounts: &mut Vec<Account>, json: &str) {
     merge_usage(accounts, json)
+}
+
+fn pretty_magpie_display_name(profile: &str) -> String {
+    let trimmed = profile.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("magpie") {
+        "Magpie".to_string()
+    } else if trimmed.to_ascii_lowercase().contains("magpie") {
+        trimmed.to_string()
+    } else {
+        format!("Magpie · {trimmed}")
+    }
 }
 
 /// Merge the usage command's provider reports into the canonical auth rows.
 /// The usage schema predates stable provider ids, so names are normalized here.
-fn merge_usage(accounts: &mut [Account], json: &str) {
+/// Upstream reports emitted by Magpie relays stay isolated under dedicated
+/// quota-only relay accounts so they never collide with direct OAuth logins.
+fn merge_usage(accounts: &mut Vec<Account>, json: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
         return;
     };
@@ -612,16 +816,11 @@ fn merge_usage(accounts: &mut [Account], json: &str) {
         return;
     };
 
+    let mut touched_relay_ids: Vec<String> = Vec::new();
     for provider in providers {
         let Some(provider_name) = provider
             .get("provider_name")
             .and_then(|value| value.as_str())
-        else {
-            continue;
-        };
-        let Some(account) = accounts
-            .iter_mut()
-            .find(|account| usage_provider_matches(account, provider_name))
         else {
             continue;
         };
@@ -650,13 +849,6 @@ fn merge_usage(accounts: &mut [Account], json: &str) {
         if let Some(error) = provider.get("error").and_then(|value| value.as_str()) {
             extra_info.push((USAGE_ERROR_KEY.into(), error.trim().to_owned()));
         }
-        account.usage_reports.push(UsageReport {
-            provider_name: provider_name.to_owned(),
-            account_label,
-            banked_reset: provider.get("banked_reset").and_then(BankedReset::parse),
-            limits: Vec::new(),
-            extra_info,
-        });
         let limits: Vec<_> = provider
             .get("limits")
             .and_then(|value| value.as_array())
@@ -673,8 +865,88 @@ fn merge_usage(accounts: &mut [Account], json: &str) {
                 })
             })
             .collect();
-        account.usage_reports.last_mut().unwrap().limits = limits.clone();
+        let report = UsageReport {
+            provider_name: provider_name.to_owned(),
+            account_label,
+            banked_reset: provider.get("banked_reset").and_then(BankedReset::parse),
+            limits: limits.clone(),
+            extra_info,
+        };
+
+        if report.is_magpie_relay() {
+            let profile = report
+                .magpie_relay_profile()
+                .unwrap_or("magpie")
+                .trim()
+                .to_string();
+            let normalized = if profile.is_empty() {
+                "magpie".to_string()
+            } else {
+                profile.to_ascii_lowercase()
+            };
+            let existing_non_relay_collision = accounts
+                .iter()
+                .any(|account| account.id == normalized && !account.is_relay_quota_only());
+            let relay_id = if existing_non_relay_collision {
+                format!("magpie:{normalized}")
+            } else {
+                normalized
+            };
+            if let Some(relay_account) = accounts
+                .iter_mut()
+                .find(|account| account.id == relay_id && account.is_relay_quota_only())
+            {
+                relay_account.usage_reports.push(report);
+            } else {
+                accounts.push(Account {
+                    id: relay_id.clone(),
+                    display_name: pretty_magpie_display_name(&profile),
+                    status: "available".into(),
+                    auth_kind: MAGPIE_RELAY_AUTH_KIND.into(),
+                    method: format!("Magpie relay ({profile})"),
+                    limits: Vec::new(),
+                    usage_reports: vec![report],
+                });
+            }
+            if !touched_relay_ids.contains(&relay_id) {
+                touched_relay_ids.push(relay_id);
+            }
+            continue;
+        }
+
+        let Some(account) = accounts.iter_mut().find(|account| {
+            !account.is_relay_quota_only() && usage_provider_matches(account, provider_name)
+        }) else {
+            continue;
+        };
+        account.usage_reports.push(report);
         account.limits.extend(limits);
+    }
+
+    if !touched_relay_ids.is_empty() {
+        for relay_id in &touched_relay_ids {
+            if let Some(account) = accounts
+                .iter_mut()
+                .find(|account| account.id == *relay_id && account.is_relay_quota_only())
+            {
+                // Keep top-level limits aligned to the active `✦` upstream
+                // report (never blend unrelated Magpie upstreams). If no
+                // report is marked `✦`, seed from the first upstream with
+                // numeric limits so the pill still has a truthful summary.
+                let synced = if let Some(active) = account.active_report() {
+                    active.limits.clone()
+                } else {
+                    account
+                        .usage_reports
+                        .iter()
+                        .find(|report| !report.limits.is_empty())
+                        .map(|report| report.limits.clone())
+                        .unwrap_or_default()
+                };
+                account.limits = synced;
+            }
+        }
+        accounts.sort_by_key(|account| !account.available());
     }
 }
 
@@ -776,6 +1048,7 @@ pub fn logo(provider_id: &str) -> Option<&'static [u8]> {
         "baseten" => icon!("baseten"),
         "lmstudio" => icon!("lmstudio"),
         "ollama" => icon!("ollama"),
+        id if id == "magpie" || id.starts_with("magpie:") => icon!("plug"),
         _ => None,
     }
 }
@@ -1634,7 +1907,171 @@ mod tests {
             );
         }
         assert!(logo("unknown-provider").is_none());
+        assert!(logo("magpie").is_some());
         assert_eq!(lettermark("jcode router"), "J");
         assert_eq!(lettermark(""), "?");
+    }
+
+    #[test]
+    fn merge_usage_isolates_magpie_relays_from_direct_oauth_and_matches_models() {
+        let mut accounts = parse(
+            r#"{"providers":[
+                {"id":"openai","display_name":"OpenAI","status":"available","auth_kind":"OAuth"},
+                {"id":"antigravity","display_name":"Antigravity","status":"available","auth_kind":"OAuth"},
+                {"id":"claude","display_name":"Claude","status":"not_configured","auth_kind":"OAuth"}
+            ]}"#,
+        )
+        .unwrap();
+        merge_usage(
+            &mut accounts,
+            r#"{"providers":[
+                {
+                    "provider_name": "Antigravity (q***4@gmail.com) [Magpie] ✦",
+                    "limits": [
+                        {"name": "Gemini · 7 days", "usage_percent": 47.8, "reset_in": "3d 1h"},
+                        {"name": "Claude & GPT · 7 days", "usage_percent": 50.6, "reset_in": "2d 1h"}
+                    ],
+                    "extra_info": [
+                        ["Magpie relay", "magpie"],
+                        ["Magpie provider", "agy-cli"],
+                        ["Magpie kind", "subscription"],
+                        ["Plan", "Google AI Ultra"],
+                        ["Last used", "just now"]
+                    ],
+                    "error": null
+                },
+                {
+                    "provider_name": "Antigravity (o***n@gmail.com) [Magpie]",
+                    "limits": [
+                        {"name": "Gemini · 7 days", "usage_percent": 99.5, "reset_in": "5d 23h"}
+                    ],
+                    "extra_info": [
+                        ["Magpie relay", "magpie"],
+                        ["Magpie provider", "agy-cli"],
+                        ["Magpie kind", "subscription"],
+                        ["Plan", "Antigravity Starter Quota"],
+                        ["Notice", "agy's sign-in is due to be renewed."]
+                    ],
+                    "error": null
+                },
+                {
+                    "provider_name": "OpenCode Go [Magpie]",
+                    "limits": [
+                        {"name": "5 hours", "usage_percent": 1.0, "reset_in": "3h 5m"}
+                    ],
+                    "extra_info": [
+                        ["Magpie relay", "magpie"],
+                        ["Magpie provider", "opencode-go"],
+                        ["Magpie kind", "plan"]
+                    ],
+                    "error": null
+                },
+                {
+                    "provider_name": "A6免费 (sk-R…hAwI) [Magpie]",
+                    "limits": [],
+                    "extra_info": [
+                        ["Magpie relay", "magpie"],
+                        ["Magpie provider", "a6"],
+                        ["Magpie kind", "balance"],
+                        ["Balance", "$3.84"]
+                    ],
+                    "error": null
+                },
+                {
+                    "provider_name": "Antigravity",
+                    "limits": [],
+                    "extra_info": [["Recorded turns (this machine)", "18"]],
+                    "error": null
+                },
+                {
+                    "provider_name": "OpenAI (ChatGPT)",
+                    "limits": [{"name": "Monthly window", "usage_percent": 7.0, "reset_in": "27d 16h"}],
+                    "extra_info": [["Plan", "free"]],
+                    "error": null
+                }
+            ]}"#,
+        );
+
+        // Direct OAuth Antigravity only gets its own direct report, never Magpie's.
+        let direct_agy = accounts.iter().find(|a| a.id == "antigravity").unwrap();
+        assert!(!direct_agy.is_relay_quota_only());
+        assert_eq!(direct_agy.usage_reports.len(), 1);
+        assert!(direct_agy.limits.is_empty());
+
+        // Magpie relay sits with available accounts (before not_configured Claude).
+        let magpie_pos = accounts.iter().position(|a| a.id == "magpie").unwrap();
+        let claude_pos = accounts.iter().position(|a| a.id == "claude").unwrap();
+        assert!(magpie_pos < claude_pos);
+
+        let magpie = &accounts[magpie_pos];
+        assert!(magpie.is_relay_quota_only());
+        assert_eq!(magpie.display_name, "Magpie");
+        assert_eq!(magpie.usage_reports.len(), 4);
+        // Active `✦` report drives top-level max percent (50.6%), never the inactive 99.5%.
+        assert_eq!(magpie.active_report().unwrap().display_title(), "Antigravity (q***4@gmail.com)");
+        assert!((magpie.max_usage_percent().unwrap() - 50.6).abs() < 0.01);
+        assert_eq!(magpie.active_report().unwrap().logo_provider_id(), Some("antigravity"));
+        assert_eq!(
+            magpie.usage_reports[1].notice(),
+            Some("agy's sign-in is due to be renewed.")
+        );
+        assert_eq!(
+            magpie.usage_reports[3].balance_summary(),
+            Some(("Balance", "$3.84"))
+        );
+
+        // Model prefix matching picks the exact upstream report.
+        assert_eq!(
+            magpie
+                .report_for_model(Some("opencode-go/glm-5"))
+                .unwrap()
+                .display_title(),
+            "OpenCode Go"
+        );
+        assert_eq!(
+            magpie
+                .report_for_model(Some("agy-cli/gemini-4-neon"))
+                .unwrap()
+                .display_title(),
+            "Antigravity (q***4@gmail.com)"
+        );
+        assert_eq!(
+            credential_id("openai-compatible:magpie", Some("openai-compatible:magpie")),
+            "magpie"
+        );
+    }
+
+    #[test]
+    fn magpie_balance_only_active_report_does_not_leak_other_upstreams_limits() {
+        let mut accounts = Vec::new();
+        merge_usage(
+            &mut accounts,
+            r#"{"providers":[
+                {
+                    "provider_name": "A6免费 [Magpie] ✦",
+                    "limits": [],
+                    "extra_info": [
+                        ["Magpie relay", "magpie"],
+                        ["Magpie provider", "a6"],
+                        ["Magpie kind", "balance"],
+                        ["Balance", "$3.84"]
+                    ]
+                },
+                {
+                    "provider_name": "Antigravity [Magpie]",
+                    "limits": [{"name": "Gemini · 7 days", "usage_percent": 99.0}],
+                    "extra_info": [
+                        ["Magpie relay", "magpie"],
+                        ["Magpie provider", "agy-cli"]
+                    ]
+                }
+            ]}"#,
+        );
+        let magpie = accounts.iter().find(|a| a.id == "magpie").unwrap();
+        assert_eq!(magpie.max_usage_percent(), None);
+        assert_eq!(
+            magpie.active_report().unwrap().balance_summary(),
+            Some(("Balance", "$3.84"))
+        );
     }
 }

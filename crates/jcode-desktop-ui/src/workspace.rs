@@ -8090,7 +8090,11 @@ impl Workspace {
     /// The dedicated tab fills the sidebar, with fixed-height account rows and
     /// independent scrolling when the credentials exceed the available height.
     fn render_accounts(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if self.accounts.is_empty() {
+        if self
+            .accounts
+            .iter()
+            .all(accounts::Account::is_relay_quota_only)
+        {
             return None;
         }
 
@@ -8161,6 +8165,7 @@ impl Workspace {
         for (index, account) in
             accounts::ordered(&self.accounts, active.as_deref(), &self.recent_accounts)
                 .into_iter()
+                .filter(|account| !account.is_relay_quota_only())
                 .enumerate()
         {
             let available = account.available();

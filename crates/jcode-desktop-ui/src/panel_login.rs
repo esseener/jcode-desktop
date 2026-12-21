@@ -246,7 +246,11 @@ impl Panel {
                     eprintln!("[accounts] could not sync order with default: {error}");
                 }
                 accounts::AccountsData {
-                    accounts: crate::accounts::fetch(),
+                    accounts: crate::accounts::fetch().map(|list| {
+                        list.into_iter()
+                            .filter(|account| !account.is_relay_quota_only())
+                            .collect()
+                    }),
                     logins: jcode_base::auth::account_pool::oauth_logins(),
                     pool: jcode_base::auth::account_pool::AccountPool::load(),
                     default_route,

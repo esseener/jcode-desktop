@@ -475,7 +475,9 @@ impl Workspace {
         let connected: Vec<&accounts::Account> = self
             .accounts
             .iter()
-            .filter(|account| account.available() && account.id != "jcode")
+            .filter(|account| {
+                account.available() && account.id != "jcode" && !account.is_relay_quota_only()
+            })
             .collect();
         let state = &self.account_sign_in;
         let mut ids: Vec<&str> = connected
@@ -1054,7 +1056,7 @@ impl Workspace {
         self.account_sign_in.in_jcode = self
             .accounts
             .iter()
-            .filter(|account| account.available())
+            .filter(|account| account.available() && !account.is_relay_quota_only())
             .map(|account| account.id.clone())
             .collect();
         self.sync_account_demo_identity(cx);
@@ -1556,7 +1558,9 @@ impl Workspace {
         let in_jcode: Vec<_> = self
             .accounts
             .iter()
-            .filter(|account| account.available() && account.id != "jcode")
+            .filter(|account| {
+                account.available() && account.id != "jcode" && !account.is_relay_quota_only()
+            })
             .collect();
         let importable = state.importable();
         let mut section = section("AI provider logins");

@@ -253,10 +253,11 @@ pub(super) fn build_rows(
     let mut rows = Vec::new();
     for provider in providers {
         let mut status = status_for(statuses, provider.id, loading);
-        let account = data
-            .accounts
-            .as_ref()
-            .and_then(|accounts| accounts.iter().find(|a| a.id == provider.id));
+        let account = data.accounts.as_ref().and_then(|accounts| {
+            accounts
+                .iter()
+                .find(|a| !a.is_relay_quota_only() && a.id == provider.id)
+        });
         // Auth status saw a credential the health report did not check.
         if status == ConnectionStatus::NotConnected
             && account.is_some_and(|a| a.status == "available")

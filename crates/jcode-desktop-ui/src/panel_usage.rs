@@ -361,7 +361,15 @@ fn active_account<'a>(
         return None;
     }
     let id = crate::accounts::credential_id(provider, auth);
-    accounts.iter().find(|account| account.id == id)
+    accounts
+        .iter()
+        .find(|account| account.id == id)
+        .or_else(|| {
+            let prefixed = format!("magpie:{id}");
+            accounts
+                .iter()
+                .find(|account| account.is_relay_quota_only() && account.id == prefixed)
+        })
 }
 
 #[cfg(test)]
@@ -572,14 +580,11 @@ impl Panel {
         Some(row)
     }
 
-    /// Quota for the active subscription credential, for the method pill's
-    /// hover card. `None` on per-token routes or when nothing is known.
+    /// Quota for the active subscription credential or discovered Magpie relay,
+    /// for the method pill's hover card. `None` on per-token routes or when
+    /// nothing is known.
     pub(super) fn limits_summary(&self, cx: &App) -> Option<LimitsSummary> {
         if self.model.is_none() && self.provider.is_none() {
-            return None;
-        }
-        // Per-token routes have no quota.
-        if metered_source_key(self.provider.as_deref(), self.auth_method.as_deref()).is_some() {
             return None;
         }
         // Local account snapshots cannot describe credentials on a remote host.
@@ -594,6 +599,25 @@ impl Panel {
         } else {
             None
         };
+        if let Some(account) = account.filter(|account| account.is_relay_quota_only()) {
+            if let Some(report) = account.report_for_model(self.model.as_deref()) {
+                if !report.limits.is_empty() {
+                    return Some(LimitsSummary::Limits(report.limits.clone()));
+                }
+                if let Some(reason) = report.usage_error() {
+                    return Some(LimitsSummary::Unavailable(reason.to_string()));
+                }
+            }
+            let limits = account.active_limits();
+            if let Some(limits) = limits.filter(|limits| !limits.is_empty()) {
+                return Some(LimitsSummary::Limits(limits.to_vec()));
+            }
+            return None;
+        }
+        // Per-token routes have no quota.
+        if metered_source_key(self.provider.as_deref(), self.auth_method.as_deref()).is_some() {
+            return None;
+        }
         let limits = account.and_then(Account::active_limits);
         if let Some(limits) = limits.filter(|limits| !limits.is_empty()) {
             return Some(LimitsSummary::Limits(limits.to_vec()));
@@ -865,6 +889,79 @@ mod tests {
         });
         assert!(
             matches!(summary, Some(LimitsSummary::Unavailable(_))),
+            "{summary:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn magpie_relay_limits_summary_follows_active_model_upstream(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut accounts = crate::accounts::parse(
+                r#"{"providers":[{"id":"openai","status":"available","auth_kind":"OAuth"}]}"#,
+            )
+            .unwrap();
+            crate::accounts::merge_usage_for_tests(
+                &mut accounts,
+                r#"{"providers":[
+                    {
+                        "provider_name": "Antigravity (q***4@gmail.com) [Magpie] ✦",
+                        "limits": [
+                            {"name": "Gemini · 7 days", "usage_percent": 47.8, "reset_in": "3d 1h"},
+                            {"name": "Claude & GPT · 7 days", "usage_percent": 50.6, "reset_in": "2d 1h"}
+                        ],
+                        "extra_info": [
+                            ["Magpie relay", "magpie"],
+                            ["Magpie provider", "agy-cli"],
+                            ["Magpie kind", "subscription"]
+                        ]
+                    },
+                    {
+                        "provider_name": "OpenCode Go [Magpie]",
+                        "limits": [
+                            {"name": "5 hours", "usage_percent": 1.0, "reset_in": "3h 5m"}
+                        ],
+                        "extra_info": [
+                            ["Magpie relay", "magpie"],
+                            ["Magpie provider", "opencode-go"],
+                            ["Magpie kind", "plan"]
+                        ]
+                    }
+                ]}"#,
+            );
+            cx.set_global(StatusAccounts(accounts));
+        });
+        let (workspace, vcx) = cx.add_window_view(|_, cx| {
+            let mut workspace =
+                crate::workspace::Workspace::for_test(crate::learning::Coach::new(), cx);
+            workspace.push_test_panel("magpie-session", cx);
+            workspace.test_panel(0).unwrap().update(cx, |panel, _| {
+                panel.provider = Some("magpie".into());
+                panel.auth_method = Some("openai-compatible:magpie".into());
+                panel.model = Some("opencode-go/glm-5".into());
+            });
+            workspace
+        });
+        vcx.run_until_parked();
+        let summary = workspace.update(vcx, |workspace, cx| {
+            workspace.test_panel(0).unwrap().read(cx).limits_summary(cx)
+        });
+        assert!(
+            matches!(summary, Some(LimitsSummary::Limits(ref limits)) if limits.len() == 1 && limits[0].name == "5 hours"),
+            "{summary:?}"
+        );
+
+        workspace.update(vcx, |workspace, cx| {
+            workspace.test_panel(0).unwrap().update(cx, |panel, cx| {
+                panel.model = Some("agy-cli/gemini-4-neon".into());
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+        let summary = workspace.update(vcx, |workspace, cx| {
+            workspace.test_panel(0).unwrap().read(cx).limits_summary(cx)
+        });
+        assert!(
+            matches!(summary, Some(LimitsSummary::Limits(ref limits)) if limits.len() == 2 && limits[0].name == "Gemini · 7 days"),
             "{summary:?}"
         );
     }

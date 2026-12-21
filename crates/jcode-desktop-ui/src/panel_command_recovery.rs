@@ -31,20 +31,36 @@ impl Panel {
                 {
                     text.push_str(&format!("### {}\n\n", account.display_name));
                     if account.usage_reports.is_empty() {
-                        append_limits(&mut text, &account.limits);
+                        append_limits(&mut text, &account.limits, false);
                     } else {
                         for report in &account.usage_reports {
-                            text.push_str(&format!(
-                                "**{}**\n\n",
+                            let heading = if report.is_magpie_relay() {
+                                report.display_title()
+                            } else {
                                 report
                                     .account_label
                                     .as_deref()
                                     .unwrap_or(&report.provider_name)
-                            ));
-                            append_limits(&mut text, &report.limits);
-                            for (name, value) in &report.extra_info {
+                                    .to_string()
+                            };
+                            text.push_str(&format!("**{heading}**\n\n"));
+                            let visible_extra: Vec<&(String, String)> = report
+                                .extra_info
+                                .iter()
+                                .filter(|(name, _)| {
+                                    !matches!(
+                                        name.as_str(),
+                                        crate::accounts::MAGPIE_RELAY_KEY
+                                            | crate::accounts::MAGPIE_PROVIDER_KEY
+                                            | crate::accounts::MAGPIE_KIND_KEY
+                                    )
+                                })
+                                .collect();
+                            append_limits(&mut text, &report.limits, !visible_extra.is_empty());
+                            for (name, value) in visible_extra {
                                 text.push_str(&format!("- {name}: {value}\n"));
                             }
+                            text.push('\n');
                         }
                     }
                 }
@@ -61,8 +77,12 @@ impl Panel {
     }
 }
 
-fn append_limits(text: &mut String, limits: &[crate::accounts::UsageLimit]) {
-    if limits.is_empty() {
+fn append_limits(
+    text: &mut String,
+    limits: &[crate::accounts::UsageLimit],
+    has_extra_details: bool,
+) {
+    if limits.is_empty() && !has_extra_details {
         text.push_str("No usage limits reported by this provider.\n\n");
     }
     for limit in limits {

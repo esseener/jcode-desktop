@@ -198,9 +198,26 @@ fn window_names_localize_for_chinese_and_preserve_english() {
     );
     assert_eq!(localized_window_name_with("Session", true), "会话窗口");
     assert_eq!(localized_window_name_with("Daily", true), "每日窗口");
+    assert_eq!(localized_window_name_with("7 days", true), "7 天窗口");
+    assert_eq!(
+        localized_window_name_with("Gemini · 7 days", true),
+        "Gemini · 7 天"
+    );
+    assert_eq!(
+        localized_window_name_with("Gemini · 5 hours", true),
+        "Gemini · 5 小时"
+    );
+    assert_eq!(
+        localized_window_name_with("Claude & GPT · 7 days", true),
+        "Claude & GPT · 7 天"
+    );
     assert_eq!(localized_window_name_with("Mystery", true), "Mystery");
     assert_eq!(localized_window_name_with("5 hour", false), "5 hour");
     assert_eq!(localized_window_name_with("Weekly", false), "Weekly");
+    assert_eq!(
+        localized_window_name_with("Gemini · 7 days", false),
+        "Gemini · 7 days"
+    );
 }
 
 #[test]
@@ -397,4 +414,111 @@ fn single_panel_quota_pill_shows_wide_and_hides_narrow(cx: &mut gpui::TestAppCon
     vcx.simulate_window_resize(handle, gpui::size(px(320.0), px(600.0)));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("quota-monitor-pill").is_none());
+}
+
+#[gpui::test]
+fn magpie_relay_surfaces_in_quota_popover_and_stays_isolated_from_accounts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut accounts = accounts::parse(
+        r#"{"providers":[
+            {"id":"openai","display_name":"OpenAI","status":"available","auth_kind":"OAuth"},
+            {"id":"antigravity","display_name":"Antigravity","status":"available","auth_kind":"OAuth"}
+        ]}"#,
+    )
+    .unwrap();
+    accounts::merge_usage_for_tests(
+        &mut accounts,
+        r#"{"providers":[
+            {
+                "provider_name": "Antigravity (q***4@gmail.com) [Magpie] ✦",
+                "limits": [
+                    {"name": "Gemini · 7 days", "usage_percent": 47.8, "reset_in": "3d 1h"},
+                    {"name": "Claude & GPT · 7 days", "usage_percent": 50.6, "reset_in": "2d 1h"}
+                ],
+                "extra_info": [
+                    ["Magpie relay", "magpie"],
+                    ["Magpie provider", "agy-cli"],
+                    ["Magpie kind", "subscription"],
+                    ["Plan", "Google AI Ultra"]
+                ]
+            },
+            {
+                "provider_name": "Antigravity (o***n@gmail.com) [Magpie]",
+                "limits": [
+                    {"name": "Gemini · 7 days", "usage_percent": 99.5, "reset_in": "5d 23h"}
+                ],
+                "extra_info": [
+                    ["Magpie relay", "magpie"],
+                    ["Magpie provider", "agy-cli"],
+                    ["Magpie kind", "subscription"],
+                    ["Notice", "agy's sign-in is due to be renewed."]
+                ]
+            },
+            {
+                "provider_name": "OpenCode Go [Magpie]",
+                "limits": [
+                    {"name": "5 hours", "usage_percent": 1.0, "reset_in": "3h 5m"}
+                ],
+                "extra_info": [
+                    ["Magpie relay", "magpie"],
+                    ["Magpie provider", "opencode-go"],
+                    ["Magpie kind", "plan"]
+                ]
+            },
+            {
+                "provider_name": "A6免费 (sk-R…hAwI) [Magpie]",
+                "limits": [],
+                "extra_info": [
+                    ["Magpie relay", "magpie"],
+                    ["Magpie provider", "a6"],
+                    ["Magpie kind", "balance"],
+                    ["Balance", "$3.84"]
+                ]
+            }
+        ]}"#,
+    );
+
+    let (workspace, vcx) = cx.add_window_view(|_, cx| {
+        let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
+        workspace.set_test_accounts(accounts.clone());
+        workspace.push_test_panel("MagpieSession", cx);
+        workspace.test_panel(0).unwrap().update(cx, |panel, _| {
+            panel.provider = Some("magpie".into());
+            panel.auth_method = Some("openai-compatible:magpie".into());
+            panel.model = Some("opencode-go/glm-5".into());
+        });
+        workspace
+    });
+    let handle = vcx.update(|window, _| window.window_handle());
+    vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
+    vcx.run_until_parked();
+
+    let pill = vcx.debug_bounds("quota-monitor-pill").unwrap();
+    vcx.simulate_click(pill.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("quota-monitor-popover").is_some());
+    assert!(vcx.debug_bounds("quota-filter-magpie").is_some());
+    assert!(vcx.debug_bounds("quota-account-magpie").is_some());
+    assert!(vcx.debug_bounds("quota-magpie-upstream-0").is_some());
+    assert!(vcx.debug_bounds("quota-magpie-upstream-3").is_some());
+
+    let chip = vcx.debug_bounds("quota-filter-magpie").unwrap();
+    vcx.simulate_click(chip.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("quota-account-magpie").is_some());
+    assert!(vcx.debug_bounds("quota-account-antigravity").is_none());
+
+    // Sidebar account management must never include the synthetic Magpie relay.
+    let close = vcx.debug_bounds("quota-popover-close").unwrap();
+    vcx.simulate_click(close.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    workspace.update(vcx, |w, cx| {
+        w.sidebar_view = SidebarView::Accounts;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("account-openai").is_some());
+    assert!(vcx.debug_bounds("account-antigravity").is_some());
+    assert!(vcx.debug_bounds("account-magpie").is_none());
 }

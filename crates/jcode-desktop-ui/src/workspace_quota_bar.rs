@@ -74,6 +74,9 @@ fn threshold_color(used: f32, theme: &Theme) -> gpui::Rgba {
 
 /// Short brand name for the pill, filter chips, and tooltip rows.
 pub(super) fn short_brand(account: &accounts::Account) -> String {
+    if account.id == "magpie" || account.id.starts_with("magpie:") {
+        return "Magpie".into();
+    }
     match account.id.as_str() {
         "claude" | "anthropic" | "anthropic-api" | "claude-api" => "Claude".into(),
         "openai" | "openai-api" | "chatgpt" => "OpenAI".into(),
@@ -109,11 +112,14 @@ fn effective_limits(account: &accounts::Account) -> &[accounts::UsageLimit] {
 fn has_quota_card(account: &accounts::Account) -> bool {
     !effective_limits(account).is_empty()
         || account.usage_error().is_some()
-        || account
-            .usage_reports
-            .iter()
-            .any(|report| report.balance_summary().is_some() || report.has_error())
+        || account.usage_reports.iter().any(|report| {
+            !report.limits.is_empty()
+                || report.balance_summary().is_some()
+                || report.has_error()
+                || report.notice().is_some()
+        })
         || account.offerable_resets().next().is_some()
+        || (account.is_relay_quota_only() && !account.usage_reports.is_empty())
 }
 
 fn account_plan_label(account: &accounts::Account) -> Option<String> {
@@ -140,7 +146,9 @@ pub(super) fn headline_account<'a>(
         if let Some(account) = accounts
             .iter()
             .find(|account| account.id == active && account.available())
-            && (account.max_usage_percent().is_some() || account.usage_error().is_some())
+            && (account.max_usage_percent().is_some()
+                || account.usage_error().is_some()
+                || (account.is_relay_quota_only() && has_quota_card(account)))
         {
             return Some(account);
         }
@@ -163,28 +171,65 @@ pub(super) fn headline_account<'a>(
         .find(|account| account.available() || account.status == "expired")
 }
 
+fn localize_zh_window_unit(segment: &str, with_window_suffix: bool) -> Option<String> {
+    let trimmed = segment.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let base = if lower.contains("5 hour") || lower.contains("5-hour") || lower.contains("five hour") {
+        Some("5 小时".to_string())
+    } else if lower.contains("7 day") || lower.contains("7-day") || lower.contains("seven day") {
+        Some("7 天".to_string())
+    } else if lower.contains("weekly") {
+        Some("每周".to_string())
+    } else if lower.contains("monthly") {
+        Some("月度".to_string())
+    } else if lower.contains("session") {
+        Some("会话".to_string())
+    } else if lower.contains("daily") {
+        Some("每日".to_string())
+    } else if let Some(rest) = lower
+        .strip_suffix(" hours")
+        .or_else(|| lower.strip_suffix(" hour"))
+    {
+        let digits = rest.trim();
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            Some(format!("{digits} 小时"))
+        } else {
+            Some("小时".to_string())
+        }
+    } else if let Some(rest) = lower
+        .strip_suffix(" days")
+        .or_else(|| lower.strip_suffix(" day"))
+    {
+        let digits = rest.trim();
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            Some(format!("{digits} 天"))
+        } else {
+            Some("按天".to_string())
+        }
+    } else if lower.contains("hour") {
+        Some("小时".to_string())
+    } else {
+        None
+    }?;
+    if with_window_suffix {
+        Some(format!("{base}窗口"))
+    } else {
+        Some(base)
+    }
+}
+
 /// Localize a quota window name for Chinese readers, falling back to the
 /// reported name for anything unrecognized.
 pub(super) fn localized_window_name_with(name: &str, zh: bool) -> String {
     if !zh {
         return name.to_string();
     }
-    let lower = name.trim().to_ascii_lowercase();
-    if lower.contains("5 hour") || lower.contains("5-hour") || lower.contains("five hour") {
-        "5 小时窗口".into()
-    } else if lower.contains("weekly") {
-        "每周窗口".into()
-    } else if lower.contains("monthly") {
-        "月度窗口".into()
-    } else if lower.contains("session") {
-        "会话窗口".into()
-    } else if lower.contains("daily") {
-        "每日窗口".into()
-    } else if lower.contains("hour") {
-        "小时窗口".into()
-    } else {
-        name.to_string()
+    if let Some((prefix, suffix)) = name.rsplit_once(" · ") {
+        let localized = localize_zh_window_unit(suffix, false)
+            .unwrap_or_else(|| suffix.trim().to_string());
+        return format!("{} · {localized}", prefix.trim());
     }
+    localize_zh_window_unit(name, true).unwrap_or_else(|| name.to_string())
 }
 
 pub(super) fn localized_window_name(name: &str) -> String {
@@ -371,9 +416,36 @@ fn account_logo(account: &accounts::Account, size: f32, color: gpui::Rgba) -> gp
     }
 }
 
+fn report_logo(report: &accounts::UsageReport, size: f32, color: gpui::Rgba) -> gpui::AnyElement {
+    if let Some(bytes) = report.logo_provider_id().and_then(accounts::logo) {
+        return gpui::svg()
+            .data(bytes)
+            .size(px(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element();
+    }
+    let title = report.display_title();
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .bg(color.opacity(0.12))
+        .text_size(crate::ui_scale::px(size * 0.62))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(accounts::lettermark(&title))
+        .into_any_element()
+}
+
 struct TooltipAccount {
     brand: String,
     limits: Vec<accounts::UsageLimit>,
+    balance: Option<String>,
+    extra_upstreams: usize,
     warning: Option<String>,
     connected: bool,
 }
@@ -384,13 +456,61 @@ pub(super) struct QuotaTooltip {
 }
 
 impl QuotaTooltip {
-    fn from_accounts(accounts: &[accounts::Account]) -> Self {
+    fn from_accounts_with_model(
+        accounts: &[accounts::Account],
+        active_model: Option<&str>,
+    ) -> Self {
         let mut rows: Vec<TooltipAccount> = Vec::new();
         for account in accounts {
             if account.available() {
+                if account.is_relay_quota_only() {
+                    let primary = account
+                        .report_for_model(active_model)
+                        .or_else(|| {
+                            account
+                                .usage_reports
+                                .iter()
+                                .find(|report| !report.limits.is_empty())
+                        })
+                        .or_else(|| {
+                            account
+                                .usage_reports
+                                .iter()
+                                .find(|report| report.balance_summary().is_some())
+                        })
+                        .or_else(|| account.usage_reports.first());
+                    let brand = primary
+                        .map(|report| {
+                            format!("{} · {}", short_brand(account), report.display_title())
+                        })
+                        .unwrap_or_else(|| short_brand(account));
+                    let limits = primary
+                        .map(|report| report.limits.clone())
+                        .unwrap_or_else(|| effective_limits(account).to_vec());
+                    let balance = primary
+                        .and_then(accounts::UsageReport::balance_summary)
+                        .map(|(_, value)| value.to_string());
+                    let warning = primary
+                        .and_then(accounts::UsageReport::usage_error)
+                        .map(|_| zh_text("Quota unavailable", "额度不可用").into());
+                    rows.push(TooltipAccount {
+                        brand,
+                        limits,
+                        balance,
+                        extra_upstreams: account.usage_reports.len().saturating_sub(1),
+                        warning,
+                        connected: true,
+                    });
+                    continue;
+                }
                 rows.push(TooltipAccount {
                     brand: short_brand(account),
                     limits: effective_limits(account).to_vec(),
+                    balance: account
+                        .active_report()
+                        .and_then(accounts::UsageReport::balance_summary)
+                        .map(|(_, value)| value.to_string()),
+                    extra_upstreams: 0,
                     warning: account
                         .usage_error()
                         .map(|_| zh_text("Quota unavailable", "额度不可用").into()),
@@ -400,6 +520,8 @@ impl QuotaTooltip {
                 rows.push(TooltipAccount {
                     brand: short_brand(account),
                     limits: Vec::new(),
+                    balance: None,
+                    extra_upstreams: 0,
                     warning: Some(
                         zh_text("Session expired, sign in again", "登录已过期，请重新登录").into(),
                     ),
@@ -420,7 +542,9 @@ impl Render for QuotaTooltip {
         let with_limits: Vec<&TooltipAccount> = self
             .accounts
             .iter()
-            .filter(|account| account.connected && !account.limits.is_empty())
+            .filter(|account| {
+                account.connected && (!account.limits.is_empty() || account.balance.is_some())
+            })
             .take(4)
             .collect();
         if with_limits.is_empty() {
@@ -508,6 +632,38 @@ impl Render for QuotaTooltip {
                                 ),
                         );
                     account_body = account_body.child(row);
+                }
+                if account.limits.is_empty()
+                    && let Some(balance) = &account.balance
+                {
+                    account_body = account_body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_color(theme.TEXT_DIM)
+                            .child(zh_text("Balance", "余额"))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(theme.FONT_MONO)
+                                    .text_color(theme.TEXT)
+                                    .child(balance.clone()),
+                            ),
+                    );
+                }
+                if account.extra_upstreams > 0 {
+                    account_body = account_body.child(
+                        div()
+                            .text_size(crate::ui_scale::px(9.5))
+                            .text_color(theme.TEXT_FAINT)
+                            .child(if zh {
+                                format!("另有 {} 个中继上游", account.extra_upstreams)
+                            } else {
+                                format!("+{} more relay upstreams", account.extra_upstreams)
+                            }),
+                    );
                 }
                 body.push(account_body.into_any_element());
             }
@@ -664,14 +820,36 @@ fn limit_row(limit: &accounts::UsageLimit, theme: &Theme) -> gpui::AnyElement {
 }
 
 fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElement> {
+    let theme = Theme::global();
     if let Some((key, value)) = report.balance_summary() {
+        let label = if is_zh() && key.eq_ignore_ascii_case("balance") {
+            "余额"
+        } else {
+            key
+        };
         return Some(
             div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
                 .min_w_0()
-                .truncate()
-                .text_size(crate::ui_scale::px(10.0))
-                .text_color(Theme::global().TEXT_DIM)
-                .child(format!("{key}: {value}"))
+                .text_size(crate::ui_scale::px(10.5))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.TEXT_DIM)
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(theme.FONT_MONO)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.TEXT)
+                        .child(value.to_string()),
+                )
                 .into_any_element(),
         );
     }
@@ -680,7 +858,7 @@ fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElemen
             .min_w_0()
             .truncate()
             .text_size(crate::ui_scale::px(10.0))
-            .text_color(Theme::global().TEXT_DIM)
+            .text_color(theme.TEXT_DIM)
             .child(if is_zh() {
                 format!("今日约 {amount}")
             } else {
@@ -688,6 +866,19 @@ fn report_balance_line(report: &accounts::UsageReport) -> Option<gpui::AnyElemen
             })
             .into_any_element()
     })
+}
+
+fn notice_box(message: &str, theme: &Theme) -> gpui::AnyElement {
+    div()
+        .px_2()
+        .py_1p5()
+        .rounded_lg()
+        .bg(theme.WARN.opacity(0.10))
+        .text_size(crate::ui_scale::px(10.0))
+        .line_height(crate::ui_scale::px(14.0))
+        .text_color(theme.WARN)
+        .child(message.to_string())
+        .into_any_element()
 }
 
 fn error_box(message: &str, theme: &Theme) -> gpui::AnyElement {
@@ -718,10 +909,30 @@ impl Workspace {
             .slots
             .get(self.active)
             .map(|slot| slot.panel.read(cx))?;
-        panel
+        let id = panel
             .provider
             .as_deref()
-            .map(|provider| accounts::credential_id(provider, panel.auth_method.as_deref()))
+            .map(|provider| accounts::credential_id(provider, panel.auth_method.as_deref()))?;
+        if self.accounts.iter().any(|account| account.id == id) {
+            Some(id)
+        } else {
+            let prefixed = format!("magpie:{id}");
+            if self
+                .accounts
+                .iter()
+                .any(|account| account.is_relay_quota_only() && account.id == prefixed)
+            {
+                Some(prefixed)
+            } else {
+                Some(id)
+            }
+        }
+    }
+
+    fn active_model(&self, cx: &App) -> Option<String> {
+        self.slots
+            .get(self.active)
+            .and_then(|slot| slot.panel.read(cx).model.clone())
     }
 
     pub(super) fn quota_bar_open(&self) -> bool {
@@ -835,6 +1046,7 @@ impl Workspace {
         let zh = is_zh();
         let full = width >= 90.0;
         let active_id = self.active_account_id(cx);
+        let active_model = self.active_model(cx);
         let headline = headline_account(&self.accounts, active_id.as_deref());
         let connected_count = self
             .accounts
@@ -852,11 +1064,29 @@ impl Workspace {
 
         let mut tint: Option<gpui::Rgba> = None;
         let mut indicator: Vec<gpui::AnyElement> = Vec::new();
+        let headline_report = headline
+            .and_then(|account| account.report_for_model(active_model.as_deref()));
         let numeric = headline.and_then(|account| {
-            account
-                .max_usage_percent()
+            let percent = if account.is_relay_quota_only() {
+                headline_report
+                    .and_then(accounts::UsageReport::max_usage_percent)
+                    .or_else(|| account.max_usage_percent())
+            } else {
+                account.max_usage_percent()
+            };
+            percent
                 .filter(|percent| percent.is_finite())
                 .map(|percent| (account, percent))
+        });
+        let relay_balance = headline.and_then(|account| {
+            account
+                .is_relay_quota_only()
+                .then(|| {
+                    headline_report
+                        .and_then(accounts::UsageReport::balance_summary)
+                        .map(|(_, value)| (account, value.to_string()))
+                })
+                .flatten()
         });
         if let Some((account, percent)) = numeric {
             if percent >= 90.0 {
@@ -869,6 +1099,25 @@ impl Workspace {
                 format!("{} {:.0}%", short_brand(account), percent)
             } else {
                 format!("{percent:.0}%")
+            };
+            indicator.push(
+                div()
+                    .debug_selector(|| "quota-monitor-pill-label".into())
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.FONT_MONO)
+                    .text_size(crate::ui_scale::px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.TEXT)
+                    .child(label)
+                    .into_any_element(),
+            );
+        } else if let Some((account, balance)) = relay_balance {
+            indicator.push(status_dot(theme.ACCENT));
+            let label = if full {
+                format!("{} {balance}", short_brand(account))
+            } else {
+                balance
             };
             indicator.push(
                 div()
@@ -984,8 +1233,13 @@ impl Workspace {
             .children(indicator);
         if !open {
             pill = pill.tooltip(move |_, cx| {
-                cx.new(|_| QuotaTooltip::from_accounts(&tooltip_accounts))
-                    .into()
+                cx.new(|_| {
+                    QuotaTooltip::from_accounts_with_model(
+                        &tooltip_accounts,
+                        active_model.as_deref(),
+                    )
+                })
+                .into()
             });
         }
         pill.into_any_element()
@@ -1018,6 +1272,7 @@ impl Workspace {
         };
 
         let active_id = self.active_account_id(cx);
+        let active_model = self.active_model(cx);
         let visible: Vec<&accounts::Account> = self
             .accounts
             .iter()
@@ -1178,7 +1433,12 @@ impl Workspace {
                 }),
             );
         for account in &quota_accounts {
-            list = list.child(self.render_quota_account_card(account, active_id.as_deref(), cx));
+            list = list.child(self.render_quota_account_card(
+                account,
+                active_id.as_deref(),
+                active_model.as_deref(),
+                cx,
+            ));
         }
         if !other_accounts.is_empty() {
             if !quota_accounts.is_empty() {
@@ -1553,19 +1813,41 @@ impl Workspace {
                 theme.ACCENT,
             ));
         }
-        if !account.auth_kind.trim().is_empty() {
+        if account.is_relay_quota_only() {
             header = header.child(mini_badge(
-                account.auth_kind.clone(),
+                zh_text("Relay", "本地中继").into(),
                 theme.INLINE_CODE_BG,
                 theme.TEXT_DIM,
             ));
-        }
-        if let Some(plan) = account_plan_label(account) {
-            header = header.child(mini_badge(
-                format!("Plan · {plan}"),
-                theme.INLINE_CODE_BG,
-                theme.TEXT_DIM,
-            ));
+            if !account.usage_reports.is_empty() {
+                let count = account.usage_reports.len();
+                header = header.child(mini_badge(
+                    if is_zh() {
+                        format!("{count} 个上游")
+                    } else if count == 1 {
+                        "1 upstream".into()
+                    } else {
+                        format!("{count} upstreams")
+                    },
+                    theme.INLINE_CODE_BG,
+                    theme.TEXT_DIM,
+                ));
+            }
+        } else {
+            if !account.auth_kind.trim().is_empty() {
+                header = header.child(mini_badge(
+                    account.auth_kind.clone(),
+                    theme.INLINE_CODE_BG,
+                    theme.TEXT_DIM,
+                ));
+            }
+            if let Some(plan) = account_plan_label(account) {
+                header = header.child(mini_badge(
+                    format!("Plan · {plan}"),
+                    theme.INLINE_CODE_BG,
+                    theme.TEXT_DIM,
+                ));
+            }
         }
         header.into_any_element()
     }
@@ -1574,6 +1856,7 @@ impl Workspace {
         &self,
         account: &accounts::Account,
         active_id: Option<&str>,
+        active_model: Option<&str>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = Theme::global();
@@ -1593,7 +1876,136 @@ impl Workspace {
             .gap(px(8.0))
             .child(self.account_header_row(account, active_id, &theme));
 
-        if account.usage_reports.len() > 1 {
+        if account.is_relay_quota_only() {
+            let relay_is_active_session = active_id == Some(account.id.as_str());
+            let matched_ptr = relay_is_active_session
+                .then(|| account.report_for_model(active_model))
+                .flatten()
+                .map(std::ptr::from_ref);
+            let mut ordered: Vec<&accounts::UsageReport> = account.usage_reports.iter().collect();
+            ordered.sort_by_key(|report| {
+                let is_matched = matched_ptr == Some(std::ptr::from_ref(*report));
+                let is_active = report.is_active();
+                let has_data =
+                    !report.limits.is_empty() || report.balance_summary().is_some();
+                (!is_matched, !is_active, !has_data)
+            });
+            for (index, report) in ordered.into_iter().enumerate() {
+                let is_matched = matched_ptr == Some(std::ptr::from_ref(report));
+                let is_active = report.is_active();
+                let mut sub = div()
+                    .debug_selector(move || format!("quota-magpie-upstream-{index}"))
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if is_matched || is_active {
+                        theme.ACCENT.opacity(0.32)
+                    } else {
+                        theme.PANEL_BORDER.opacity(0.45)
+                    })
+                    .bg(theme.TOOL_BG)
+                    .px_2p5()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0));
+
+                let mut sub_header = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(report_logo(
+                        report,
+                        14.0,
+                        if is_matched || is_active {
+                            theme.TEXT
+                        } else {
+                            theme.TEXT_DIM
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::ui_scale::px(11.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.TEXT)
+                            .child(report.display_title()),
+                    );
+                if is_matched {
+                    sub_header = sub_header.child(mini_badge(
+                        zh_text("In use", "当前模型").into(),
+                        theme.ACCENT_DIM,
+                        theme.ACCENT,
+                    ));
+                } else if is_active {
+                    sub_header = sub_header.child(mini_badge(
+                        zh_text("Active", "最近使用").into(),
+                        theme.ACCENT_DIM,
+                        theme.ACCENT,
+                    ));
+                }
+                if let Some(plan) = report.plan_label() {
+                    sub_header = sub_header.child(mini_badge(
+                        plan.to_string(),
+                        theme.INLINE_CODE_BG,
+                        theme.TEXT_DIM,
+                    ));
+                } else if report.magpie_kind() == Some("balance") {
+                    sub_header = sub_header.child(mini_badge(
+                        zh_text("Balance", "余额").into(),
+                        theme.INLINE_CODE_BG,
+                        theme.TEXT_DIM,
+                    ));
+                }
+                sub = sub.child(sub_header);
+
+                let mut rendered_body = false;
+                for limit in &report.limits {
+                    sub = sub.child(limit_row(limit, &theme));
+                    rendered_body = true;
+                }
+                if let Some(line) = report_balance_line(report) {
+                    sub = sub.child(line);
+                    rendered_body = true;
+                }
+                if let Some(notice) = report.notice() {
+                    sub = sub.child(notice_box(notice, &theme));
+                    rendered_body = true;
+                }
+                if report.has_error()
+                    && let Some(error) = report.usage_error()
+                {
+                    sub = sub.child(error_box(&error, &theme));
+                    rendered_body = true;
+                }
+                if !rendered_body {
+                    let fallback = report
+                        .last_used()
+                        .map(|last| {
+                            if is_zh() {
+                                format!("最近使用：{last}")
+                            } else {
+                                format!("Last used: {last}")
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            zh_text("Connected via Magpie", "已通过 Magpie 接入").to_string()
+                        });
+                    sub = sub.child(
+                        div()
+                            .text_size(crate::ui_scale::px(10.0))
+                            .text_color(theme.TEXT_FAINT)
+                            .child(fallback),
+                    );
+                }
+                card = card.child(sub);
+            }
+        } else if account.usage_reports.len() > 1 {
             // Never blend unrelated logins: each report keeps its limits,
             // balance, and error under its own subheader.
             for report in &account.usage_reports {
@@ -1612,6 +2024,9 @@ impl Workspace {
                 if let Some(line) = report_balance_line(report) {
                     card = card.child(line);
                 }
+                if let Some(notice) = report.notice() {
+                    card = card.child(notice_box(notice, &theme));
+                }
                 if report.has_error()
                     && let Some(error) = report.usage_error()
                 {
@@ -1622,13 +2037,17 @@ impl Workspace {
             for limit in effective_limits(account) {
                 card = card.child(limit_row(limit, &theme));
             }
-            if let Some(report) = account.usage_reports.first()
-                && let Some(line) = report_balance_line(report)
-            {
-                card = card.child(line);
+            if let Some(report) = account.usage_reports.first() {
+                if let Some(line) = report_balance_line(report) {
+                    card = card.child(line);
+                }
+                if let Some(notice) = report.notice() {
+                    card = card.child(notice_box(notice, &theme));
+                }
             }
         }
-        if account.usage_reports.len() <= 1
+        if !account.is_relay_quota_only()
+            && account.usage_reports.len() <= 1
             && let Some(error) = account.usage_error()
         {
             card = card.child(error_box(&error, &theme));
