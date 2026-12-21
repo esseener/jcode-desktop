@@ -385,6 +385,21 @@ fn is_process_group_item(item: &Item) -> bool {
     matches!(item, Item::Tool { name, .. } if name == PROCESS_GROUP_TOOL)
 }
 
+/// Whether assistant prose contains a common CJK ideograph. Chinese prose
+/// is substantive reply text and stays visible outside the process fold,
+/// while non-Chinese mid-turn narration folds with reasoning and tools.
+fn assistant_contains_chinese(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{3400}'..='\u{4dbf}'
+                | '\u{4e00}'..='\u{9fff}'
+                | '\u{f900}'..='\u{faff}'
+                | '\u{20000}'..='\u{2fa1f}'
+        )
+    })
+}
+
 /// Counts describing one process run, encoded into the header row.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ProcessGroupStats {
@@ -3973,7 +3988,7 @@ impl Panel {
                         active_label = Some(format!("{}...", crate::tr("Thinking")));
                     }
                 }
-                Item::Assistant(_) => {
+                Item::Assistant(text) if !assistant_contains_chinese(text) => {
                     notes += 1;
                 }
                 Item::Tool {
@@ -4094,55 +4109,99 @@ impl Panel {
             out.extend(turn_rows);
             return;
         };
-        let mut process_rows: Vec<TranscriptRenderRow> = Vec::new();
-        let mut visible_rows: Vec<TranscriptRenderRow> = Vec::new();
+        let first_collapsible = collapsible
+            .iter()
+            .position(|&c| c)
+            .unwrap_or(last_collapsible);
+        // Entries carry their original turn position so visible rows that
+        // precede the fold can stay above it after promotion is resolved.
+        let mut process_entries: Vec<(usize, TranscriptRenderRow)> = Vec::new();
+        let mut visible_entries: Vec<(usize, TranscriptRenderRow)> = Vec::new();
         for (idx, row) in turn_rows.into_iter().enumerate() {
+            let is_assistant =
+                matches!(self.row_item(&row), Item::Assistant(_));
+            let is_chinese_assistant = matches!(
+                self.row_item(&row),
+                Item::Assistant(text) if assistant_contains_chinese(text)
+            );
             if collapsible[idx] {
-                process_rows.push(row);
+                process_entries.push((idx, row));
                 continue;
             }
-            if matches!(self.row_item(&row), Item::Assistant(_)) && idx < last_collapsible {
-                process_rows.push(row);
+            // Reasoning and routine tools always fold above. Chinese
+            // assistant prose always stays visible; only non-Chinese
+            // mid-turn narration before later collapsible work folds.
+            // The final assistant reply sits after the last collapsible
+            // row, so it stays visible even when it is not Chinese.
+            if !is_chinese_assistant && is_assistant && idx < last_collapsible {
+                process_entries.push((idx, row));
             } else {
-                visible_rows.push(row);
+                visible_entries.push((idx, row));
             }
         }
-        // Also fold an intermediate assistant narration that sits before a
-        // surfaced tool card (such as an edit diff) when a final assistant
-        // response follows that tool card in the same turn.
+        // Also fold a non-Chinese intermediate assistant narration that
+        // sits before a surfaced tool card (such as an edit diff) when a
+        // final assistant response follows that tool card in the same
+        // turn. Chinese narration is never promoted into the fold.
         let mut promoted_to_process: Vec<usize> = Vec::new();
-        for (idx, row) in visible_rows.iter().enumerate() {
-            if !matches!(self.row_item(row), Item::Assistant(_)) {
+        for (idx, (_, row)) in visible_entries.iter().enumerate() {
+            if !matches!(
+                self.row_item(row),
+                Item::Assistant(text) if !assistant_contains_chinese(text)
+            ) {
                 continue;
             }
-            let tail = &visible_rows[idx + 1..];
+            let tail = &visible_entries[idx + 1..];
             let has_following_tool = tail
                 .iter()
-                .any(|later| matches!(self.row_item(later), Item::Tool { .. }));
+                .any(|(_, later)| matches!(self.row_item(later), Item::Tool { .. }));
             let has_following_assistant = tail
                 .iter()
-                .any(|later| matches!(self.row_item(later), Item::Assistant(_)));
+                .any(|(_, later)| matches!(self.row_item(later), Item::Assistant(_)));
             if has_following_tool && has_following_assistant {
                 promoted_to_process.push(idx);
             }
         }
         if !promoted_to_process.is_empty() {
-            let mut kept = Vec::with_capacity(visible_rows.len() - promoted_to_process.len());
+            let mut kept = Vec::with_capacity(visible_entries.len() - promoted_to_process.len());
             let mut promoted_iter = promoted_to_process.into_iter().peekable();
-            for (idx, row) in visible_rows.into_iter().enumerate() {
+            for (idx, entry) in visible_entries.into_iter().enumerate() {
                 if promoted_iter.peek() == Some(&idx) {
                     promoted_iter.next();
-                    process_rows.push(row);
+                    process_entries.push(entry);
                 } else {
-                    kept.push(row);
+                    kept.push(entry);
                 }
             }
-            visible_rows = kept;
-            process_rows.sort_by_key(|row| row.index);
+            visible_entries = kept;
+            process_entries.sort_by_key(|(_, row)| row.index);
         }
+        // Anchor the single fold at its earliest folded row. Visible rows
+        // before that point (for example a leading Chinese preamble) stay
+        // above the fold; every other visible row follows it in order.
+        // When the fold starts the turn this partition is empty and the
+        // layout is exactly [process, ...visible].
+        let fold_anchor = process_entries
+            .iter()
+            .map(|(pos, _)| *pos)
+            .min()
+            .map(|first_process| first_process.min(first_collapsible))
+            .unwrap_or(first_collapsible);
+        let mut leading_visible: Vec<TranscriptRenderRow> = Vec::new();
+        let mut trailing_visible: Vec<TranscriptRenderRow> = Vec::new();
+        for (pos, row) in visible_entries {
+            if pos < fold_anchor {
+                leading_visible.push(row);
+            } else {
+                trailing_visible.push(row);
+            }
+        }
+        let process_rows: Vec<TranscriptRenderRow> =
+            process_entries.into_iter().map(|(_, row)| row).collect();
 
         let (header, expanded) = self.process_group_header(&process_rows, *ordinal);
         *ordinal += 1;
+        out.extend(leading_visible);
         out.push(header);
         if expanded {
             for mut row in process_rows {
@@ -4150,12 +4209,13 @@ impl Panel {
                 out.push(row);
             }
         }
-        out.extend(visible_rows);
+        out.extend(trailing_visible);
     }
 
     /// Consolidate each conversation turn's intermediate reasoning, routine
-    /// tools, and mid-turn narrations into a single compact collapsible group,
-    /// while keeping interactive/rich/diff cards and the final reply visible.
+    /// tools, and non-Chinese mid-turn narrations into a single compact
+    /// collapsible group, while keeping Chinese assistant prose,
+    /// interactive/rich/diff cards and the final reply visible.
     fn collapse_process_rows(
         &self,
         rows: Vec<TranscriptRenderRow>,
