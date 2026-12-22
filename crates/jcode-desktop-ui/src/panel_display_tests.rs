@@ -447,9 +447,7 @@ fn assistant_contains_chinese_detects_common_cjk_ranges() {
 }
 
 #[gpui::test]
-fn collapse_process_keeps_chinese_assistant_visible_between_tools(
-    cx: &mut gpui::TestAppContext,
-) {
+fn collapse_process_folds_chinese_interim_assistant_between_tools(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let panel = cx.new(|cx| {
             let mut panel = Panel::new(
@@ -461,7 +459,7 @@ fn collapse_process_keeps_chinese_assistant_visible_between_tools(
             );
             *panel.items = vec![
                 Item::User("问题".into()),
-                Item::Reasoning("先想一想".into()),
+                Item::Reasoning("想一下".into()),
                 process_test_tool("bash", true, None),
                 Item::Assistant("checking the file".into()),
                 Item::Assistant("我正在查看这个文件".into()),
@@ -474,29 +472,18 @@ fn collapse_process_keeps_chinese_assistant_visible_between_tools(
         display.collapse_process = true;
         panel.read_with(cx, |panel, _| {
             let rows = panel.transcript_render_rows_with_display(&display);
-            assert_eq!(
-                row_kinds(panel, &rows),
-                ["user", "process", "assistant", "assistant"]
-            );
+            assert_eq!(row_kinds(panel, &rows), ["user", "process", "assistant"]);
             assert!(
-                matches!(panel.row_item(&rows[2]), Item::Assistant(text) if text == "我正在查看这个文件"),
-                "Chinese interim report stays visible outside the fold"
-            );
-            assert!(
-                matches!(panel.row_item(&rows[3]), Item::Assistant(text) if text == "查看完成，结论如下")
+                matches!(panel.row_item(&rows[2]), Item::Assistant(text) if text == "查看完成，结论如下"),
+                "only the final assistant reply stays visible"
             );
             assert!(!rows[2].in_process_group);
-            assert!(!rows[3].in_process_group);
             let (key, summary, stats, _, _) = process_header(&rows[1]);
             assert_eq!(key, process_group_key(1));
             assert_eq!(stats, "1:2:2:0");
             assert!(
-                summary.contains("1 update") || summary.contains("1 条过程说明"),
-                "only the folded English note counts, got {summary}"
-            );
-            assert!(
-                !summary.contains("2 updates") && !summary.contains("2 条过程说明"),
-                "visible Chinese prose is not counted as a folded note, got {summary}"
+                summary.contains("2 update") || summary.contains("2 条过程说明"),
+                "interim Chinese notes count as folded process updates, got {summary}"
             );
         });
         panel.update(cx, |panel, _| {
@@ -512,30 +499,20 @@ fn collapse_process_keeps_chinese_assistant_visible_between_tools(
                     "reasoning",
                     "tool:bash",
                     "assistant",
-                    "tool:read",
                     "assistant",
+                    "tool:read",
                     "assistant",
                 ]
             );
-            assert!(
-                matches!(panel.row_item(&rows[2]), Item::Reasoning(text) if text == "先想一想"),
-                "Chinese reasoning still folds"
-            );
-            assert!(
-                matches!(panel.row_item(&rows[4]), Item::Assistant(text) if text == "checking the file")
-            );
-            assert!(rows[2..6].iter().all(|row| row.in_process_group));
+            assert!(rows[2..7].iter().all(|row| row.in_process_group));
             assert!(!rows[1].in_process_group);
-            assert!(!rows[6].in_process_group);
             assert!(!rows[7].in_process_group);
         });
     });
 }
 
 #[gpui::test]
-fn collapse_process_keeps_leading_chinese_preamble_above_fold(
-    cx: &mut gpui::TestAppContext,
-) {
+fn collapse_process_folds_leading_chinese_preamble(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let panel = cx.new(|cx| {
             let mut panel = Panel::new(
@@ -547,10 +524,10 @@ fn collapse_process_keeps_leading_chinese_preamble_above_fold(
             );
             *panel.items = vec![
                 Item::User("问题".into()),
-                Item::Assistant("我先帮你查一下配置".into()),
+                Item::Assistant("我先把这个问题拆开".into()),
                 Item::Reasoning("thinking".into()),
                 process_test_tool("bash", true, None),
-                Item::Assistant("配置已经查好了".into()),
+                Item::Assistant("已经处理完成".into()),
             ];
             panel
         });
@@ -558,50 +535,32 @@ fn collapse_process_keeps_leading_chinese_preamble_above_fold(
         display.collapse_process = true;
         panel.read_with(cx, |panel, _| {
             let rows = panel.transcript_render_rows_with_display(&display);
-            assert_eq!(
-                row_kinds(panel, &rows),
-                ["user", "assistant", "process", "assistant"]
-            );
+            assert_eq!(row_kinds(panel, &rows), ["user", "process", "assistant"]);
             assert!(
-                matches!(panel.row_item(&rows[1]), Item::Assistant(text) if text == "我先帮你查一下配置")
+                matches!(panel.row_item(&rows[2]), Item::Assistant(text) if text == "已经处理完成")
             );
-            assert!(
-                matches!(panel.row_item(&rows[3]), Item::Assistant(text) if text == "配置已经查好了")
-            );
-            assert!(!rows[1].in_process_group);
-            assert!(!rows[3].in_process_group);
-            let (key, _, stats, _, _) = process_header(&rows[2]);
-            assert_eq!(key, process_group_key(2));
+            assert!(!rows[2].in_process_group);
+            let (key, _, stats, _, _) = process_header(&rows[1]);
+            assert_eq!(key, process_group_key(1));
             assert_eq!(stats, "1:1:1:0");
         });
         panel.update(cx, |panel, _| {
-            panel.process_expanded.insert(process_group_key(2));
+            panel.process_expanded.insert(process_group_key(1));
         });
         panel.read_with(cx, |panel, _| {
             let rows = panel.transcript_render_rows_with_display(&display);
             assert_eq!(
                 row_kinds(panel, &rows),
-                [
-                    "user",
-                    "assistant",
-                    "process",
-                    "reasoning",
-                    "tool:bash",
-                    "assistant",
-                ]
+                ["user", "process", "assistant", "reasoning", "tool:bash", "assistant"]
             );
-            assert!(!rows[1].in_process_group);
-            assert!(rows[3].in_process_group);
-            assert!(rows[4].in_process_group);
+            assert!(rows[2..5].iter().all(|row| row.in_process_group));
             assert!(!rows[5].in_process_group);
         });
     });
 }
 
 #[gpui::test]
-fn collapse_process_promotes_only_non_chinese_before_diff_card(
-    cx: &mut gpui::TestAppContext,
-) {
+fn collapse_process_folds_interim_narration_before_diff_card(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let edit_tool = || Item::Tool {
             call_id: "call-edit".into(),
@@ -626,43 +585,12 @@ fn collapse_process_promotes_only_non_chinese_before_diff_card(
                 process_test_tool("bash", true, None),
                 Item::Assistant("我来修改这个文件".into()),
                 edit_tool(),
-                Item::Assistant("修改完成了".into()),
+                Item::Assistant("修改完成".into()),
             ];
             panel
         });
         let mut display = crate::config::DisplayConfig::default();
         display.collapse_process = true;
-        panel.read_with(cx, |panel, _| {
-            let rows = panel.transcript_render_rows_with_display(&display);
-            assert_eq!(
-                row_kinds(panel, &rows),
-                ["user", "process", "assistant", "tool:edit", "assistant"]
-            );
-            assert!(
-                matches!(panel.row_item(&rows[2]), Item::Assistant(text) if text == "我来修改这个文件"),
-                "Chinese narration before a diff card is not promoted into the fold"
-            );
-            assert!(!rows[2].in_process_group);
-            let (key, summary, stats, _, _) = process_header(&rows[1]);
-            assert_eq!(key, process_group_key(1));
-            assert_eq!(stats, "1:1:1:0");
-            assert!(
-                !summary.contains("update") && !summary.contains("过程说明"),
-                "no folded note is reported for the visible Chinese prose, got {summary}"
-            );
-        });
-        panel.update(cx, |panel, _| {
-            *panel.items = vec![
-                Item::User("edit it".into()),
-                Item::Reasoning("thinking".into()),
-                process_test_tool("bash", true, None),
-                Item::Assistant("editing the file now".into()),
-                edit_tool(),
-                Item::Assistant("Edit applied.".into()),
-            ];
-            panel.process_expanded.clear();
-            panel.process_collapsed.clear();
-        });
         panel.read_with(cx, |panel, _| {
             let rows = panel.transcript_render_rows_with_display(&display);
             assert_eq!(
@@ -674,8 +602,9 @@ fn collapse_process_promotes_only_non_chinese_before_diff_card(
             assert_eq!(stats, "1:1:1:0");
             assert!(
                 summary.contains("1 update") || summary.contains("1 条过程说明"),
-                "the folded English note is reported, got {summary}"
+                "the folded note is reported, got {summary}"
             );
+            assert!(!rows[3].in_process_group);
         });
         panel.update(cx, |panel, _| {
             panel.process_expanded.insert(process_group_key(1));
@@ -694,10 +623,7 @@ fn collapse_process_promotes_only_non_chinese_before_diff_card(
                     "assistant",
                 ]
             );
-            assert!(
-                matches!(panel.row_item(&rows[4]), Item::Assistant(text) if text == "editing the file now")
-            );
-            assert!(rows[4].in_process_group);
+            assert!(rows[2..5].iter().all(|row| row.in_process_group));
             assert!(!rows[5].in_process_group);
             assert!(!rows[6].in_process_group);
         });

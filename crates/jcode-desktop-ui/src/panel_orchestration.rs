@@ -3728,6 +3728,56 @@ fn render_session(
                     )
                 }),
         );
+    let role = session_role_name(&session.title);
+    let model = session
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(compact_model_display_name);
+    let effort = session
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map(|effort| effort_label(Some(effort)));
+    if role.is_some() || model.is_some() || effort.is_some() {
+        let zh = jcode_desktop_i18n::is_zh();
+        let mut meta = div()
+            .debug_selector(move || format!("orchestration-session-meta-{index}"))
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap();
+        if let Some(role) = role {
+            let display = workflow_role_display_name(&role);
+            let text = if zh {
+                if display != role {
+                    format!("角色：{display} ({role})")
+                } else {
+                    format!("角色：{role}")
+                }
+            } else {
+                format!("Role: {role}")
+            };
+            meta = meta.child(session_meta_chip(text));
+        }
+        if let Some(model) = model {
+            meta = meta.child(session_meta_chip(format!(
+                "{}：{}",
+                if zh { "模型" } else { "Model" },
+                model
+            )));
+        }
+        if let Some(effort) = effort {
+            meta = meta.child(session_meta_chip(format!(
+                "{}：{}",
+                if zh { "强度" } else { "Effort" },
+                effort
+            )));
+        }
+        card = card.child(meta);
+    }
     if let Some(dir) = session.working_dir.as_deref() {
         card = card.child(
             div()
@@ -3750,6 +3800,45 @@ fn render_session(
         todos = todos.child(render_todo(todo));
     }
     card.child(todos)
+}
+
+/// Extract the workflow role name from a spawned role worker's session title.
+/// Role workers start with `[Role Contract] - Role: <name>` or the localized
+/// `[角色约定] - 角色：<name>` prefix; custom titles are left alone.
+fn session_role_name(title: &str) -> Option<String> {
+    let trimmed = title.trim_start();
+    if !(trimmed.starts_with("[Role Contract]") || trimmed.starts_with("[角色约定]")) {
+        return None;
+    }
+    for marker in ["Role:", "角色：", "角色:"] {
+        if let Some(index) = trimmed.find(marker) {
+            let rest = trimmed[index + marker.len()..].trim_start();
+            let role: String = rest
+                .chars()
+                .take_while(|ch| {
+                    !ch.is_whitespace()
+                        && !matches!(ch, '(' | '（' | ',' | '，' | '。' | '：' | ':')
+                })
+                .collect();
+            if !role.is_empty() {
+                return Some(role);
+            }
+        }
+    }
+    None
+}
+
+fn session_meta_chip(text: String) -> impl IntoElement {
+    let theme = Theme::global();
+    div()
+        .flex_none()
+        .px_2()
+        .py(px(1.))
+        .rounded_full()
+        .bg(theme.PANEL_BG)
+        .text_size(crate::ui_scale::px(10.))
+        .text_color(theme.TEXT_DIM)
+        .child(text)
 }
 
 fn status_pill(index: usize, running: bool) -> impl IntoElement {
@@ -3837,6 +3926,9 @@ fn fixture_sessions() -> Vec<LiveSession> {
                 todo("Render status pills and todos", "in_progress"),
                 todo("Wire shortcut and sidebar action", "pending"),
             ],
+            model: Some("agy-cli/gemini-4-neon".into()),
+            provider: Some("magpie".into()),
+            effort: Some("high".into()),
         },
         LiveSession {
             session_id: "session_owl_1788000000000_b".into(),
@@ -3847,6 +3939,9 @@ fn fixture_sessions() -> Vec<LiveSession> {
                 todo("Tighten row spacing", "completed"),
                 todo("Fix selection highlight", "completed"),
             ],
+            model: None,
+            provider: None,
+            effort: None,
         },
         LiveSession {
             session_id: "session_elk_1787000000000_c".into(),
@@ -3854,6 +3949,9 @@ fn fixture_sessions() -> Vec<LiveSession> {
             working_dir: Some("/home/user/jcode".into()),
             running: true,
             todos: Vec::new(),
+            model: Some("opencode-go/muse-ember-1.1".into()),
+            provider: Some("magpie".into()),
+            effort: Some("high".into()),
         },
     ]
 }

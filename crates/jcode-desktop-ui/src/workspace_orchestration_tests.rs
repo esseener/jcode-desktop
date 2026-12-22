@@ -18,6 +18,9 @@ fn live(id: &str, running: bool, todos: &[(&str, &str)]) -> LiveSession {
                 group: None,
             })
             .collect(),
+        model: None,
+        provider: None,
+        effort: None,
     }
 }
 

@@ -502,6 +502,9 @@ mod tests {
                     };
                     open
                 ],
+                model: None,
+                provider: None,
+                effort: None,
             },
             parent: Some("lead".into()),
             dependencies: vec![],

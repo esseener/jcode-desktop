@@ -1435,6 +1435,12 @@ struct PersistedSession {
     #[serde(default)]
     custom_title: Option<String>,
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    provider_key: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
     saved: bool,
     #[serde(default)]
     save_label: Option<String>,
@@ -1576,6 +1582,12 @@ pub struct LiveSession {
     /// A model turn is in flight right now.
     pub running: bool,
     pub todos: Vec<UnfinishedTodo>,
+    /// Model currently selected for this session, if persisted.
+    pub model: Option<String>,
+    /// Provider/account key for the selected model.
+    pub provider: Option<String>,
+    /// Reasoning effort currently selected for this session.
+    pub effort: Option<String>,
 }
 
 impl LiveSession {
@@ -1636,6 +1648,15 @@ pub fn live_sessions_from(
                 })
                 .or_else(|| persisted_todo_title(home, &session_id))
                 .unwrap_or_else(|| session_id.clone());
+            let model = record
+                .as_ref()
+                .and_then(|record| non_empty(record.model.clone()));
+            let provider = record
+                .as_ref()
+                .and_then(|record| non_empty(record.provider_key.clone()));
+            let effort = record
+                .as_ref()
+                .and_then(|record| non_empty(record.reasoning_effort.clone()));
             LiveSession {
                 title,
                 working_dir: record.and_then(|record| record.working_dir),
@@ -1649,6 +1670,9 @@ pub fn live_sessions_from(
                     })
                     .collect(),
                 session_id,
+                model,
+                provider,
+                effort,
             }
         })
         .collect::<Vec<_>>();
@@ -1750,6 +1774,9 @@ fn read_persisted_session(path: &Path, bytes: u64) -> Option<PersistedSession> {
         title: json_string_field(&head, "title", false),
         custom_title: json_string_field(&head, "custom_title", false)
             .or_else(|| json_string_field(&tail, "custom_title", true)),
+        model: json_string_field(&tail, "model", true),
+        provider_key: json_string_field(&tail, "provider_key", true),
+        reasoning_effort: json_string_field(&tail, "reasoning_effort", true),
         saved: json_value_field(&tail, "saved", true)
             .and_then(|value| value.as_bool())
             .unwrap_or(false),
