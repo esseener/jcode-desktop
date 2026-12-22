@@ -59,6 +59,17 @@ pub(crate) struct OrchestrationHost {
     pub refresh_models: Arc<dyn Fn(&mut App)>,
 }
 
+/// One user-configured workflow role ([agents.orchestration.roles.<name>]).
+/// Model and effort stay optional so a role can inherit swarm defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkflowRoleState {
+    name: String,
+    model: Option<String>,
+    effort: Option<String>,
+    access: String,
+    description: Option<String>,
+}
+
 /// Global orchestration settings persisted to config.toml.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SwarmConfigState {
@@ -71,6 +82,7 @@ struct SwarmConfigState {
     review_effort: Option<String>,
     judge_model: Option<String>,
     judge_effort: Option<String>,
+    workflow_roles: Vec<WorkflowRoleState>,
 }
 
 impl SwarmConfigState {
@@ -85,6 +97,7 @@ impl SwarmConfigState {
             review_effort: None,
             judge_model: None,
             judge_effort: None,
+            workflow_roles: Vec::new(),
         }
     }
 
@@ -104,6 +117,19 @@ impl SwarmConfigState {
             review_effort: cfg.autoreview.normalized_effort().map(str::to_string),
             judge_model: cfg.autojudge.model.clone(),
             judge_effort: cfg.autojudge.normalized_effort().map(str::to_string),
+            workflow_roles: cfg
+                .agents
+                .orchestration
+                .roles
+                .iter()
+                .map(|(name, role)| WorkflowRoleState {
+                    name: name.clone(),
+                    model: role.model.clone(),
+                    effort: role.effort.clone(),
+                    access: role.access.as_str().to_string(),
+                    description: role.description.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -122,6 +148,22 @@ impl SwarmConfigState {
         cfg.autoreview.effort = self.review_effort.clone();
         cfg.autojudge.model = self.judge_model.clone();
         cfg.autojudge.effort = self.judge_effort.clone();
+        cfg.agents.orchestration.roles = self
+            .workflow_roles
+            .iter()
+            .map(|role| {
+                (
+                    role.name.clone(),
+                    jcode_base::config::OrchestrationRoleConfig {
+                        model: role.model.clone(),
+                        effort: role.effort.clone(),
+                        access: jcode_base::config::OrchestrationRoleAccess::parse(&role.access)
+                            .unwrap_or_default(),
+                        description: role.description.clone(),
+                    },
+                )
+            })
+            .collect();
         cfg.save()
     }
 
@@ -139,6 +181,31 @@ impl SwarmConfigState {
             AgentRole::Swarm => self.swarm_model = model,
             AgentRole::Review => self.review_model = model,
             AgentRole::Judge => self.judge_model = model,
+        }
+    }
+
+    fn workflow_role(&self, name: &str) -> Option<&WorkflowRoleState> {
+        self.workflow_roles.iter().find(|role| role.name == name)
+    }
+
+    fn set_workflow_role_model(&mut self, name: &str, model: Option<String>) {
+        let model = model.filter(|value| !value.trim().is_empty());
+        if let Some(role) = self
+            .workflow_roles
+            .iter_mut()
+            .find(|role| role.name == name)
+        {
+            role.model = model;
+        }
+    }
+
+    fn set_workflow_role_effort(&mut self, name: &str, effort: Option<&'static str>) {
+        if let Some(role) = self
+            .workflow_roles
+            .iter_mut()
+            .find(|role| role.name == name)
+        {
+            role.effort = effort.map(str::to_string);
         }
     }
 }
@@ -195,6 +262,7 @@ struct Runtime {
     host: Option<OrchestrationHost>,
     config: SwarmConfigState,
     picking_role: Option<AgentRole>,
+    picking_workflow_role: Option<String>,
     picking_main_model: bool,
     picker_provider: Option<String>,
     picker_show_all_providers: bool,
@@ -212,6 +280,7 @@ impl Default for Runtime {
             host: None,
             config: SwarmConfigState::load(),
             picking_role: None,
+            picking_workflow_role: None,
             picking_main_model: false,
             picker_provider: None,
             picker_show_all_providers: false,
@@ -330,6 +399,7 @@ impl Panel {
                 host,
                 config: SwarmConfigState::load(),
                 picking_role: None,
+                picking_workflow_role: None,
                 picking_main_model: false,
                 picker_provider: None,
                 picker_show_all_providers: false,
@@ -576,6 +646,7 @@ impl Panel {
         if self.can_store_runtime() {
             update_runtime(cx.entity_id(), |runtime| {
                 runtime.picking_role = (runtime.picking_role != Some(role)).then_some(role);
+                runtime.picking_workflow_role = None;
                 runtime.picking_main_model = false;
                 runtime.picker_provider = None;
                 runtime.picker_show_all_providers = false;
@@ -592,6 +663,7 @@ impl Panel {
             update_runtime(cx.entity_id(), |runtime| {
                 runtime.picking_main_model = !runtime.picking_main_model;
                 runtime.picking_role = None;
+                runtime.picking_workflow_role = None;
                 runtime.picker_provider = None;
                 runtime.picker_show_all_providers = false;
                 runtime
@@ -630,6 +702,7 @@ impl Panel {
         if self.can_store_runtime() {
             update_runtime(cx.entity_id(), |runtime| {
                 runtime.picking_role = None;
+                runtime.picking_workflow_role = None;
                 runtime.picking_main_model = false;
                 runtime.picker_provider = None;
                 runtime.picker_show_all_providers = false;
@@ -644,7 +717,9 @@ impl Panel {
     fn close_orchestration_pickers_if_open(&mut self, cx: &mut Context<Self>) -> bool {
         let open = if self.orchestration.is_some() {
             let runtime = self.current_runtime(cx);
-            runtime.picking_role.is_some() || runtime.picking_main_model
+            runtime.picking_role.is_some()
+                || runtime.picking_workflow_role.is_some()
+                || runtime.picking_main_model
         } else {
             false
         };
@@ -676,6 +751,56 @@ impl Panel {
         cx.notify();
     }
 
+    fn toggle_workflow_role_picker(&mut self, role_name: String, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.picking_workflow_role = (runtime.picking_workflow_role.as_deref()
+                    != Some(role_name.as_str()))
+                    .then_some(role_name);
+                runtime.picking_role = None;
+                runtime.picking_main_model = false;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            });
+        }
+        cx.notify();
+    }
+
+    fn select_workflow_role_model(
+        &mut self,
+        role_name: String,
+        model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.config.set_workflow_role_model(&role_name, model);
+                runtime.picking_workflow_role = None;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+                runtime
+                    .picker_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
+                runtime.notice = Some(save_notice(&runtime.config));
+            });
+        }
+        cx.notify();
+    }
+
+    fn set_workflow_role_effort(
+        &mut self,
+        role_name: String,
+        effort: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_config_change(cx, move |config| {
+            config.set_workflow_role_effort(&role_name, effort);
+        });
+    }
+
     pub(super) fn render_orchestration(
         &mut self,
         window: &mut Window,
@@ -692,6 +817,7 @@ impl Panel {
         let running = state.sessions.iter().filter(|s| s.running).count();
         let config = &runtime.config;
         let picking_role = runtime.picking_role;
+        let picking_workflow_role = runtime.picking_workflow_role.clone();
         let picking_main_model = runtime.picking_main_model;
         let picker_provider = runtime.picker_provider.clone();
         let picker_show_all_providers = runtime.picker_show_all_providers;
@@ -1194,7 +1320,48 @@ impl Panel {
             .child(setting_row(
                 crate::tr("Max parallel subagents"),
                 concurrent_group,
-            ))
+            ));
+        config_card = config_card.child(
+            div()
+                .mt_1()
+                .text_size(crate::ui_scale::px(10.5))
+                .text_color(theme.TEXT_DIM)
+                .child(crate::tr(
+                    "Workflow roles (configured in [agents.orchestration.roles]; the manager sees these dynamically)",
+                )),
+        );
+        if config.workflow_roles.is_empty() {
+            config_card = config_card.child(
+                div()
+                    .text_size(crate::ui_scale::px(10.5))
+                    .text_color(theme.TEXT_FAINT)
+                    .child(crate::tr(
+                        "No workflow roles configured. Add [agents.orchestration.roles.<name>] entries (model, effort, access, description) in config.toml.",
+                    )),
+            );
+        } else {
+            for (index, role) in config.workflow_roles.iter().enumerate() {
+                config_card = config_card.child(render_workflow_role_setting_row(
+                    role,
+                    index,
+                    &context,
+                    picking_workflow_role.as_deref(),
+                    picking_role,
+                    picker_provider.as_deref(),
+                    picker_show_all_providers,
+                    &runtime.picker_scroll,
+                    cx,
+                ));
+            }
+        }
+        config_card = config_card
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(crate::ui_scale::px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .child(crate::tr("Fallback worker model and manual /review & /judge command models")),
+            )
             .child(render_model_setting_row(
                 AgentRole::Swarm,
                 AgentRole::Swarm.label(),
@@ -2236,6 +2403,360 @@ fn render_model_setting_row(
 }
 
 const COMPACT_PROVIDER_LIMIT: usize = 4;
+
+/// Editable row for one user-configured workflow role. The role name, access,
+/// description, model, and effort all come from config; no model is hardcoded.
+fn render_workflow_role_setting_row(
+    role: &WorkflowRoleState,
+    index: usize,
+    context: &OrchestrationContext,
+    picking_workflow_role: Option<&str>,
+    _picking_role: Option<AgentRole>,
+    picker_provider: Option<&str>,
+    picker_show_all_providers: bool,
+    picker_scroll: &ScrollHandle,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let role_name = role.name.clone();
+    let current = role.model.clone();
+    let selected_label = match current.as_deref() {
+        Some(model) => format!("{} ▾", model_display_name(model)),
+        None => crate::tr("Follow swarm default ▾").to_string(),
+    };
+    let open = picking_workflow_role == Some(role.name.as_str());
+    let name_for_click = role.name.clone();
+    let selector = div()
+        .id(format!("orchestration-workflow-role-model-{}", role.name))
+        .debug_selector({
+            let name = role.name.clone();
+            move || format!("orchestration-workflow-role-model-{name}")
+        })
+        .flex_none()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(if open {
+            theme.ACCENT_DIM
+        } else {
+            theme.PANEL_BG
+        })
+        .text_color(if open { theme.ACCENT } else { theme.TEXT })
+        .text_size(crate::ui_scale::px(11.))
+        .cursor_pointer()
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.toggle_workflow_role_picker(name_for_click.clone(), cx);
+        }))
+        .child(selected_label);
+
+    let mut label_column = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(crate::ui_scale::px(11.5))
+                        .text_color(theme.TEXT)
+                        .child(role.name.clone()),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(theme.PANEL_BG)
+                        .text_size(crate::ui_scale::px(9.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(format!("access={}", role.access)),
+                ),
+        );
+    if let Some(description) = role
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        label_column = label_column.child(
+            div()
+                .text_size(crate::ui_scale::px(10.))
+                .text_color(theme.TEXT_DIM)
+                .child(description.to_string()),
+        );
+    }
+
+    let mut row = div()
+        .debug_selector({
+            let name = role.name.clone();
+            move || format!("orchestration-workflow-role-{name}")
+        })
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .flex_wrap()
+                .child(label_column)
+                .child(selector),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(crate::ui_scale::px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(crate::tr("Thinking effort")),
+                )
+                .child(workflow_role_effort_pills(&role.name, role.effort.as_deref(), cx)),
+        );
+    if open {
+        row = row.child(render_workflow_role_model_options(
+            role.name.clone(),
+            index,
+            &current,
+            context,
+            picker_provider,
+            picker_show_all_providers,
+            picker_scroll,
+            cx,
+        ));
+    }
+    row
+}
+
+fn workflow_role_effort_pills(
+    role_name: &str,
+    selected: Option<&str>,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let mut group = div().flex().flex_wrap().items_center().gap(px(4.));
+    for (index, value) in OPTIONAL_EFFORT_VALUES.iter().enumerate() {
+        let value = *value;
+        let is_selected = match (selected, value) {
+            (None, None) => true,
+            (Some(current), Some(option)) => current == option,
+            _ => false,
+        };
+        let suffix = effort_debug_suffix(value);
+        let label = effort_label(value);
+        let role_for_debug = role_name.to_string();
+        let role_for_click = role_name.to_string();
+        let pill = div()
+            .id(format!("orchestration-workflow-role-effort-{role_name}-{index}"))
+            .debug_selector(move || {
+                format!("orchestration-workflow-role-effort-{role_for_debug}-{suffix}")
+            })
+            .flex_none()
+            .px_2()
+            .py(px(2.5))
+            .rounded_full()
+            .cursor_pointer()
+            .text_size(crate::ui_scale::px(11.))
+            .bg(if is_selected {
+                theme.ACCENT_DIM
+            } else {
+                theme.PANEL_BG
+            })
+            .text_color(if is_selected {
+                theme.ACCENT
+            } else {
+                theme.TEXT_DIM
+            })
+            .hover(|el| {
+                el.bg(Theme::global().ACCENT_DIM)
+                    .text_color(Theme::global().ACCENT)
+            })
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.set_workflow_role_effort(role_for_click.clone(), value, cx);
+            }))
+            .child(label);
+        group = group.child(pill);
+    }
+    group
+}
+
+fn workflow_role_model_option_pill(
+    role_name: String,
+    role_index: usize,
+    option_index: usize,
+    model: Option<String>,
+    option: Option<&PickerOption>,
+    default_label: String,
+    selected: bool,
+    show_markers: bool,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let mut label = match option {
+        Some(option) => {
+            let mut label = option.label.clone();
+            if show_markers {
+                if option.supports_swarm {
+                    label.push_str(if jcode_desktop_i18n::is_zh() {
+                        " · 可编排"
+                    } else {
+                        " · Swarm"
+                    });
+                } else if option.is_acp {
+                    label.push_str(" · ACP");
+                }
+            }
+            if let Some(provider) = &option.provider_suffix {
+                label.push_str(&format!(" ({provider})"));
+            }
+            label
+        }
+        None => default_label,
+    };
+    if option.is_none() {
+        label.push_str("");
+    }
+    let role_for_debug = role_name.clone();
+    let role_for_click = role_name.clone();
+    let mut pill = div()
+        .id(format!(
+            "orchestration-workflow-model-option-{role_name}-{option_index}"
+        ))
+        .debug_selector(move || {
+            format!("orchestration-workflow-model-option-{role_for_debug}-{option_index}")
+        })
+        .flex_none()
+        .px_2()
+        .py(px(2.5))
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(crate::ui_scale::px(11.))
+        .bg(if selected {
+            theme.ACCENT_DIM
+        } else {
+            theme.HEADER_BG
+        })
+        .text_color(if selected { theme.ACCENT } else { theme.TEXT_DIM })
+        .hover(|el| {
+            el.bg(Theme::global().ACCENT_DIM)
+                .text_color(Theme::global().ACCENT)
+        })
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.select_workflow_role_model(role_for_click.clone(), model.clone(), cx);
+            cx.stop_propagation();
+        }))
+        .child(label);
+    if selected {
+        pill = pill.border_1().border_color(theme.ACCENT);
+    }
+    let _ = role_index;
+    pill
+}
+
+fn render_workflow_role_model_options(
+    role_name: String,
+    role_index: usize,
+    current: &Option<String>,
+    context: &OrchestrationContext,
+    picker_provider: Option<&str>,
+    picker_show_all_providers: bool,
+    picker_scroll: &ScrollHandle,
+    cx: &mut Context<Panel>,
+) -> impl IntoElement {
+    let theme = Theme::global();
+    let routes = picker_routes(context);
+    let layout = build_picker_layout(&routes, context.provider.as_deref(), picker_provider);
+    let debug_name = role_name.clone();
+    let mut container = div()
+        .debug_selector(move || format!("orchestration-workflow-role-picker-{debug_name}"))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p_2()
+        .rounded_lg()
+        .bg(theme.PANEL_BG)
+        .border_1()
+        .border_color(theme.PANEL_BORDER)
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.close_orchestration_pickers(cx);
+        }));
+    container = container.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .child(workflow_role_model_option_pill(
+                role_name.clone(),
+                role_index,
+                0,
+                None,
+                None,
+                crate::tr("Follow swarm default (inherit)").to_string(),
+                current.is_none(),
+                false,
+                cx,
+            )),
+    );
+    if routes.is_empty() {
+        return container.child(
+            div()
+                .text_size(crate::ui_scale::px(10.5))
+                .text_color(theme.TEXT_FAINT)
+                .child(crate::tr(
+                    "Pick a model from an open conversation first, or use Accounts on the left to configure models.",
+                )),
+        );
+    }
+    if layout.show_tabs || layout.all_swarm {
+        container = container.child(render_picker_header(
+            &layout,
+            "workflow",
+            picker_show_all_providers,
+            cx,
+        ));
+    }
+    let show_markers = layout.show_markers;
+    let role_for_scroll = role_name.clone();
+    let current_for_scroll = current.clone();
+    let scroll = picker_scroll_body(
+        gpui::ElementId::from(format!("orchestration-workflow-role-picker-scroll-{role_name}")),
+        format!("orchestration-workflow-role-picker-scroll-{role_name}"),
+        &layout,
+        picker_scroll,
+        "orchestration-role-picker-scrollbar",
+        cx,
+        move |option, cx| {
+            let selected = option_matches_saved(current_for_scroll.as_deref(), option);
+            let option_index = option.route_index + 1;
+            workflow_role_model_option_pill(
+                role_for_scroll.clone(),
+                role_index,
+                option_index,
+                Some(option.spec.clone()),
+                Some(option),
+                String::new(),
+                selected,
+                show_markers,
+                cx,
+            )
+            .into_any_element()
+        },
+    );
+    container.child(scroll)
+}
 
 fn configured_provider_ids() -> Vec<String> {
     if cfg!(test) {

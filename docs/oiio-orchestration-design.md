@@ -94,9 +94,12 @@ OMO 的角色分层不是“很多平级助手”，而是**类型 + 权限边�
 [验证与验收]  QA 证据 + Reviewer findings → Conductor 验收（高风险才升级 Judge）
 ```
 
-### 4.1 角色定义与当前模型路由
+### 4.1 角色定义与可选模型路由（模型全部配置化）
 
-| 角色 | 建议模型 / effort | 权限 | 触发条件 | 成本定位 |
+> 模型不在代码、提示词或 UI 中写死。角色名、模型、effort、访问权限、描述都来自
+> `~/.jcode/config.toml` 的 `[agents.orchestration.roles.<name>]`；下表只是本机示例，可随时替换。
+
+| 角色（配置键，示例名） | 示例模型 / effort | 权限 | 触发条件 | 成本定位 |
 |---|---|---|---|---|
 | **Conductor 主管** | `agy-cli/gemini-4-neon` high（少用 xhigh；短上下文） | 只读 brief/report；可派发/停止/验收 | 每个编码任务 1 次主管回合 | 贵但 token 少（目标 <20–25% 总 token） |
 | **Scout 侦察** | `magpie:opencode-go/big-pickle` | 只读文件/grep/文档 | 中等以上任务先做；小任务可跳过 | 便宜、高频 |
@@ -181,6 +184,14 @@ RECEIVED
 3. **严格主管是软约束**：`~/.jcode/swarm-prompt.md` 只是 `swarm` 工具描述的一部分；内核未禁止主管直接调用 write/bash。需要工具权限层才能真正做到“只拆解/派发/验收”。
 4. **会话级模式**：`swarm` 是会话 effort 哨兵；新建会话默认可能是 `high` 而非 `swarm`，需要用户点击“开启集群编排”或修改默认值/自动开启策略。
 5. **没有显式成本账本**：目前看不到每个角色的 token/cost 占比；无法验证“贵模型 <25% token”的目标，需要记录 role/usage。
+
+## 5.1 已落地的配置化角色机制
+
+- 配置新增 `[agents.orchestration.roles.<name>]`：`model`、`effort`、`access`、`description` 全部可选/可配置，未配置角色时保持原有 swarm 行为。
+- `swarm` 工具描述与 schema 动态展示当前配置的角色（名称、access、model、effort、description）；模型提示词不含任何写死的模型名。
+- `communicate`/`swarm` 的 `spawn` 支持 `role="<name>"`：服务端按角色解析模型与 effort，并拒绝角色 + 显式 model/effort 混用；角色 worker 强制 inline/headless 以执行权限边界。
+- 角色 `access`：`read_only`（只读 research/review 工具）、`verify`（只读 + `bash` 运行验证命令）、`edit`（可写/可执行，但始终禁止嵌套 `swarm`/调度/selfdev 等）。
+- 桌面编排中心动态列出已配置角色，可改模型/effort/access 描述来自配置（模型选项来自当前可用路由），不再写死固定模型。
 
 ## 6. 落地路线
 
