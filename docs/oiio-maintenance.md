@@ -54,6 +54,7 @@ description = "只读评审与验证"
 - 高成本角色改为按条件升级：`oracle` 仅用于架构决策、连续 2 次修复失败或高风险仲裁；`judge` 仅用于 L3 冲突/高风险验收或用户明确要求严格验收；修复优先复用原 `builder` 会话以保留上下文/缓存，验收后立即 `stop`。
 - 默认配置收紧：`agents.swarm_root_effort = "high"`（原 xhigh）、`agents.swarm_max_concurrent_agents = 3`（原 8）、`reviewer.effort = "high"`（原 xhigh）；角色模型保持不变。`judge` 仍保留 `xhigh` 但只在高风险验收时使用。
 - 角色 `description` 写明触发条件、禁止事项和返回格式；由于内核当前只把 description 展示给主管、不自动注入 worker prompt，提示词要求主管在每个 worker brief 开头写入简短“角色契约”（角色名、权限边界、文件范围、报告格式）。
+- 分发一致性：桌面宿主 `src/host/oiio_defaults.rs` 在主进程启动时把内置提示词写入/升级 `~/.jcode/swarm-prompt.md`（只覆盖空文件或旧的 oiio 提示词，保留自定义提示词），并在 `~/.jcode/config.toml` 缺少 orchestration 配置时补齐默认角色与 `swarm_root_effort/swarm_max_concurrent_agents/swarm_model/swarm_effort/swarm_spawn_mode`（不覆盖已有配置）。因此便携版与安装版都无需额外文件即可带上同一套编排逻辑；但用户的模型账号、Magpie/API key、壁纸与聊天记录不随包分发。
 - 面向“对话式编程、用户不写代码”的场景，提示词增加强制需求拆解协议：先用大白话复述目标与完成定义，列全功能需求/约束/明确不做项，用 `scout` 查证代码事实而不是让用户选文件名/API/库；L1 单 brief，L2/L3 拆成 1-4 个可独立验证的原子工作包并做覆盖率检查（每条需求都映射到工作包或明确“不改”）；最终答复用非开发者的语言说明改了什么、覆盖哪些需求、实际验证了什么和剩余风险。
 - 实测基线（Magpie `usage.jsonl` 近 24h）：`jcode` 请求 2131 次 `gemini-4-neon xhigh`（约 1003 万输入、132 万输出、7843 万缓存读），而 `muse-ember-1.1 high` 仅 122 次、`deepseek-v4.1-flash` 25 次；说明主管模型占用绝对主导，后续应继续用数据验证调优效果。
 

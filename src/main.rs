@@ -8,6 +8,7 @@ mod host {
     #[cfg(any(target_os = "macos", target_os = "windows", test))]
     pub mod global_shortcut;
     pub mod instance;
+    pub mod oiio_defaults;
     pub mod reload;
     pub mod reload_config;
     pub mod resources;
@@ -723,6 +724,7 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+    host::oiio_defaults::ensure();
     // Single-panel windows share one host unless `--new-process` isolates them.
     let shared_single_panel = LaunchMode::shared_single_panel(env::args_os());
     let instance_name =
