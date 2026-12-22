@@ -108,10 +108,3 @@ pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.3
 
 - 编排中心是透明面板：`workspace.rs` 对 `panel.is_orchestration()` 跳过面板底色与边框，内容直接浮在壁纸磨砂窗口上，不再出现额外圆角背景残留。
 - 工作角色行和“高级”行改用贴近内容的实心三角形 `disclosure_triangle` 表示折叠/展开（展开朝上、折叠朝下），移除了远端“展开/收起”文字与“高级”整行底色。
-
-## 便携版热重载（开发测试）
-
-- 便携版 `OiiO.exe` 可带 `--hot-reload` 或环境变量 `JCODE_DESKTOP_UI` 启动，加载 `target/<triple>/release/jcode_desktop_ui.dll` 作为可替换 UI 插件；`Ctrl+R` / `Ctrl+Shift+R` 会调用 `cargo build -p jcode-desktop -p jcode-desktop-ui --lib --release` 后热切换，`F6` 回滚。
-- 便携测试目录里提供 `OiiO-hot-reload.cmd`：设置 `JCODE_DESKTOP_UI`、`CARGO_BUILD_TARGET=x86_64-pc-windows-msvc` 后启动 `OiiO.exe --hot-reload`（需先完全退出正在运行的 OiiO，避免单实例唤醒旧进程）。
-- 仅 UI 改动无需重新打包 host/zip：先执行 `cargo build --config "build.rustc-wrapper=''" --release --target x86_64-pc-windows-msvc -p jcode-desktop -p jcode-desktop-ui --lib` 生成插件，再启动热重载版或在应用内 Ctrl+R。
-- 所有可展开行的 hover 高亮统一为 `ACCENT_DIM` 背景 + 贴近内容的小三角（向下折叠/向上展开），覆盖工作角色、高级设置、已结束空闲会话。
