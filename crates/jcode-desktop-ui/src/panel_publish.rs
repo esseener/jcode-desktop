@@ -17,13 +17,16 @@ impl Panel {
     }
 
     /// The checkout this panel can publish, only in Desktop self-development.
-    ///
-    /// oiio: upstream self-development publishing commits, pushes, tags and
-    /// releases the checkout from one composer button. OiiO ships its own
-    /// Windows packaging flow, so this action stays disabled to prevent
-    /// accidental commits/releases from normal chat sessions.
     pub(crate) fn publish_checkout(&self) -> Option<std::path::PathBuf> {
-        None
+        if self.transcript_only
+            || self.preview_state.is_some()
+            || self.is_side_document()
+            || self.terminal.is_some()
+            || crate::harness::remote_host(&self.session_id).is_some()
+        {
+            return None;
+        }
+        publish::checkout_root(self.working_dir.as_deref()?)
     }
 
     /// Offline screenshot transcript for a tracker partway through a run.
@@ -73,9 +76,22 @@ impl Panel {
         self.publish_checkout()?;
         let theme = Theme::global();
         let armed = self.publish_armed();
-        let label = if armed { "Confirm publish" } else { "Publish" };
+        let zh = jcode_desktop_i18n::is_zh();
+        let label = if armed {
+            if zh { "确认发布" } else { "Confirm publish" }
+        } else if zh {
+            "发布"
+        } else {
+            "Publish"
+        };
         let tooltip = if armed {
-            "Click again to commit, push, release, and publish Jcode Desktop"
+            if zh {
+                "再次点击以提交、推送、发布 Jcode Desktop"
+            } else {
+                "Click again to commit, push, release, and publish Jcode Desktop"
+            }
+        } else if zh {
+            "提交、推送、发布 Jcode Desktop，并在新面板中跟踪进度"
         } else {
             "Commit, push, release, and publish Jcode Desktop, tracked in a new panel"
         };
