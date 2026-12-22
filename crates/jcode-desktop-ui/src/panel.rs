@@ -3665,7 +3665,11 @@ impl Panel {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.status != "idle" || self.activity_active()
+        // Only an actual in-flight turn counts as busy. Transport states such
+        // as "connected" (shown as Ready) and terminal error states are not
+        // running the model; treating every non-"idle" string as busy left the
+        // taskbar indicator animating forever after reconnects or failures.
+        self.activity_active()
     }
 
     /// Stop the active turn from the composer's primary button. Mirrors the

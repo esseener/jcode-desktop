@@ -176,6 +176,9 @@ fn lowercase_activity_status_borrows_normal_snapshots(cx: &mut gpui::TestAppCont
         panel.connection_phase.clear();
         for (status, active) in [
             ("idle", false),
+            ("connected", false),
+            ("completed", false),
+            ("cancelled", false),
             ("streaming", true),
             ("RUNNING_TOOLS", true),
             ("Error: disconnected", false),
@@ -191,6 +194,7 @@ fn lowercase_activity_status_borrows_normal_snapshots(cx: &mut gpui::TestAppCont
                 !status.bytes().any(|byte| byte.is_ascii_uppercase())
             );
             assert_eq!(panel.activity_active(), active, "{status}");
+            assert_eq!(panel.is_busy(), active, "{status}");
         }
         panel.status = "idle".into();
         panel.streaming_text = "new live response".into();
