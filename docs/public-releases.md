@@ -67,6 +67,13 @@ bytes. Sparkle verifies the Ed25519 signature against the application's embedded
 public key before installing an update. Developer ID and notarization remain
 required independently of public hosting.
 
+## Illustrating a stable release
+
+After public acceptance, use the [offline release comparison workflow](release-visuals.md)
+for visible changes. Start from the public, versioned Linux package and GitHub
+distribution digest, not a staged asset or source tag. Comparison files belong
+to the website review, never to the package allowlist or release manifest.
+
 ## Existing installations
 
 Apps built before the hosting migration have the private GitHub feed URL embedded
@@ -97,6 +104,19 @@ published tag. A hidden receipt in the source release body prevents duplicate
 posts. If a post succeeds but receipt persistence fails, reconcile the receipt
 manually before rerunning. Verification progress identifies the failing stage
 without logging webhook credentials or transport exception text.
+
+New stable messages include the reviewed `desktop` comparisons for the exact
+`vX.Y.Z` in `https://jcode.sh/release-visuals/discord.json`, alongside any
+existing attachments. Betas never use this index. If review is still pending
+or the site is unavailable, the normal verified announcement proceeds.
+
+After website review, `discord-gallery.yml` checks the live stable release every
+six hours. For an immediate check, dispatch **Refresh stable Desktop Discord
+comparisons** on `main` with `tag=desktop-vX.Y.Z`. This read-only GitHub workflow
+cannot post a new message. It requires a new `jcode-discord-gallery` receipt
+on the source release and the original message from the same webhook. Only a
+changed gallery triggers full public download verification and an embed-only
+edit. Text and files stay untouched. Do not backfill receipts on old releases.
 
 ## Local validation
 

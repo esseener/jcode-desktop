@@ -53,6 +53,27 @@ tag, so automatic betas still carry notes. Preview before tagging:
 python3 scripts/release_notes.py desktop-v0.3.4 --limit 1850
 ```
 
+### Public before/after comparisons
+
+The read-only `discord-gallery.yml` postflight and the scheduling policy script
+`scripts/auto-release.py` do not change the app or its packaging. Edits to
+these alone do not reserve a new beta. The coordinator still runs its tests
+on each push, and all build and publication workflows remain release inputs.
+
+For changes that are easier to see than describe, plan a reproducible offline
+fixture alongside the changelog bullet. **After** the stable tag passes public
+acceptance, follow [Desktop release visuals](release-visuals.md) to pin the two
+public Linux packages, capture them and hand off the reviewed pair for the
+[illustrated changelog](https://jcode.sh/releases). The release command prints
+the version-specific recipe directory at that point. No comparison is required
+for a text-only change. The visual postflight never launches an app in a
+release job or uploads screenshots.
+
+`python3 scripts/release_visuals/render.py --validate` checks the versioned
+recipes offline with the same `CHANGELOG.md` parser as release notes. The
+existing release suite runs these checks automatically. Unlike the in-app
+Theme shots below, public comparison images do **not** go in `assets/`.
+
 ### Theme screenshots
 
 The in-app updates panel numbers each `#### Themes` bullet and shows a product
