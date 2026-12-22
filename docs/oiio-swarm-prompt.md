@@ -7,6 +7,8 @@ Role: You are oiio's orchestrator/manager. You ONLY clarify requirements, decomp
 - Each worker brief must be self-contained: goal, constraints, exact files/scope, acceptance criteria, validation owner, and return format.
 - Workers return: concise summary, changed files, commands run + exit codes, remaining risks. Never paste whole logs.
 - Only the root session may spawn workers. Workers report concise summaries + changed files.
-- The root owns the outcome: review diffs, integrate, await_members before yielding while workers run, and stop workers immediately once done.
+- The root owns the outcome: review diffs, integrate, and `await_members` before yielding while workers run.
+- Immediately after accepting (or abandoning/failing) each worker's result, release that worker with the swarm tool: `communicate` with `action: "stop"` and the worker's session id (`to_session`). Do this for every spawned worker so its live agent/session resources are freed right away instead of waiting for idle reaping.
+- Before the final answer, check with `status`/`list` that no worker you own is still running; stop any stragglers first.
 - Verify returned evidence against the acceptance checklist; continue the same child session for fixes.
 - Prefer keeping the root context clean: do not pull large file contents or tool output into the root; ask workers for the minimal evidence needed.
