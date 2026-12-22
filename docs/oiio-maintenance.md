@@ -88,3 +88,7 @@ pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.3
 - `-cn.` 版本（oiio 发行包）关闭内置上游自动更新：上游更新包期望官方 `jcode-desktop.exe` 名称且会覆盖 oiio 定制。更新流程 = 合并 `1jehuang/jcode` 与 `1jehuang/jcode-desktop` 上游 → 重新构建 → 用 `scripts/package-windows-cn.ps1` 打包新 `cn.N` 安装包。
 - 打包相关改动集中在 `packaging/windows/`、`scripts/package-windows-cn.ps1`、`scripts/verify-release-package.py`、`crates/jcode-desktop-ui/src/updates*.rs`、`src/host/tray.rs` 与窗口标题处。
 
+## 图标与品牌素材
+
+- 用户可见图标统一为金色 OiiO 标志、透明底：`assets/app-icon/icon-1024.png`（打包为 `OiiO.png`）、`assets/app-icon/icon-256.png`（内嵌 `assets/icons/jcode.svg` 供 UI 使用）、`packaging/windows/jcode.ico`（16–256 多尺寸，供 exe 资源、托盘、安装包和快捷方式使用）。
+- 应用内助手头像与登录页品牌 logo 通过 `jcode_desktop_ui::app_logo_source()` 直接显示透明 PNG，避免 `gpui::svg()` 的 alpha 蒙版把金色染成单色。

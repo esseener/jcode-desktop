@@ -1242,10 +1242,9 @@ impl Workspace {
                     .gap_2()
                     .mb_2()
                     .child(
-                        gpui::svg()
-                            .data(accounts::logo("jcode").expect("vendored Jcode logo"))
+                        gpui::img(crate::app_logo_source())
                             .size(px(28.0))
-                            .text_color(theme.TEXT),
+                            .object_fit(gpui::ObjectFit::Contain),
                     )
                     .child(
                         div()

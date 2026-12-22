@@ -84,6 +84,21 @@ pub(crate) fn init_harness() {
 
 pub const APP_ID: &str = "oiio.desktop";
 
+/// Full-color OiiO brand mark decoded from the bundled transparent PNG.
+/// `gpui::svg()` renders through an alpha mask tinted by text color, which
+/// would erase the gold material; image sources keep the original colors.
+pub(crate) fn app_logo_source() -> gpui::ImageSource {
+    static LOGO: std::sync::OnceLock<std::sync::Arc<gpui::Image>> =
+        std::sync::OnceLock::new();
+    let image = LOGO.get_or_init(|| {
+        crate::image_cache::encoded(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../../assets/app-icon/icon-256.png").to_vec(),
+        )
+    });
+    crate::image_cache::source(image.clone())
+}
+
 /// `jcode-desktop --restart-all-worker`: the detached process behind
 /// `/restart-all`. Returns `None` for every other launch.
 pub fn run_restart_worker_if_requested() -> Option<i32> {

@@ -1203,11 +1203,10 @@ fn styled_line(
 const AVATAR_PREFIX: &str = "    ";
 
 fn assistant_avatar() -> impl IntoElement {
-    gpui::svg()
+    gpui::img(crate::app_logo_source())
         .debug_selector(|| "assistant-avatar".into())
-        .data(crate::accounts::logo("jcode").expect("vendored Jcode logo"))
         .size(px(20.0))
-        .text_color(Theme::global().TEXT)
+        .object_fit(gpui::ObjectFit::Contain)
 }
 
 fn styled_line_with_avatar(
