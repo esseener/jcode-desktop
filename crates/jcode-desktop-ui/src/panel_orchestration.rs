@@ -1369,8 +1369,9 @@ impl Panel {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px(px(4.))
-                .py(px(5.))
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded_lg()
                 .cursor_pointer()
                 .text_size(crate::ui_scale::px(11.))
                 .text_color(if advanced_models_open {
@@ -1378,10 +1379,7 @@ impl Panel {
                 } else {
                     theme.TEXT_DIM
                 })
-                .hover(|el| {
-                    el.bg(Theme::global().ACCENT_DIM)
-                        .text_color(Theme::global().ACCENT)
-                })
+                .hover(|el| el.bg(Theme::global().ACCENT_DIM))
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.toggle_advanced_models(cx);
                 }))
@@ -1645,27 +1643,31 @@ impl Panel {
                     .debug_selector(|| "orchestration-toggle-idle-sessions".into())
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap_2()
-                    .px(px(4.))
-                    .py(px(5.))
+                    .flex_wrap()
+                    .px(px(6.0))
+                    .py(px(4.0))
                     .rounded_lg()
                     .cursor_pointer()
                     .text_size(crate::ui_scale::px(10.5))
-                    .text_color(theme.TEXT_DIM)
-                    .hover(|el| {
-                        el.bg(Theme::global().ACCENT_DIM)
-                            .text_color(Theme::global().ACCENT)
+                    .text_color(if show_idle_sessions {
+                        theme.ACCENT
+                    } else {
+                        theme.TEXT_DIM
                     })
+                    .hover(|el| el.bg(Theme::global().ACCENT_DIM))
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.toggle_idle_sessions(cx);
                     }))
                     .child(idle_label)
-                    .child(if show_idle_sessions {
-                        crate::tr("Collapse")
-                    } else {
-                        crate::tr("Expand")
-                    }),
+                    .child(disclosure_triangle(
+                        show_idle_sessions,
+                        if show_idle_sessions {
+                            theme.ACCENT
+                        } else {
+                            theme.TEXT_DIM
+                        },
+                    )),
             );
         }
 
@@ -2712,7 +2714,11 @@ fn render_workflow_role_setting_row(
         .items_center()
         .gap_2()
         .flex_wrap()
+        .px(px(6.0))
+        .py(px(4.0))
+        .rounded_lg()
         .cursor_pointer()
+        .hover(|el| el.bg(Theme::global().ACCENT_DIM))
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.toggle_workflow_role_expanded(toggle_name.clone(), cx);
         }))
@@ -2762,8 +2768,7 @@ fn render_workflow_role_setting_row(
         .flex()
         .flex_col()
         .gap(px(6.))
-        .px(px(4.))
-        .py(px(2.))
+        .py(px(1.))
         .child(summary);
     if expanded {
         let description = role
@@ -2778,7 +2783,7 @@ fn render_workflow_role_setting_row(
             .flex()
             .flex_col()
             .gap_2()
-            .pl(px(2.))
+            .pl(px(6.0))
             .when_some(description, |el, description| {
                 el.child(
                     div()
