@@ -8,6 +8,7 @@
 - If Desktop reconnects a conversation after the server loses track of it, the visible transcript keeps its title instead of showing a session ID.
 - On macOS, reopening Desktop brings back a missing menu bar session counter even if the local server is still running. Your menu bar preference is respected.
 - A temporary failure to verify model access no longer switches you to a different model. If retries run out, use Resume to continue on the same model.
+- Account usage refresh no longer hangs indefinitely: it now times out and clears the loading state.
 
 #### Improvements
 
