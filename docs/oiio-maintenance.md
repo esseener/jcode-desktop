@@ -48,6 +48,13 @@ description = "只读评审与验证"
 - 主管派发时使用 `role="<name>"`，不要同时传 `model`/`effort`；角色 worker 始终 inline/headless，按 `access` 限制工具，并禁止再派生子代理。
 - 修改角色模型后，新会话（或刷新后新建的会话）即可生效；旧会话的工具描述缓存不会热更新。
 
+## Glass 外观（中性透明磨砂）
+
+- 主界面所有表面/文字/边框/代码高亮都是中性黑白灰，只靠透明度与亮度区分层次；提示词卡片彩虹 tint 关闭。
+- 仅保留功能性状态色：`ERROR` 红、`OK` 绿、`WARN` 琥珀。
+- 强调色（焦点边框、按钮 accent、selection、编排高亮等）从当前壁纸采样（取主要高饱和色并提升到安全亮度范围）；壁纸切换/轮换时自动刷新；非壁纸模式使用纯中性强调色。壁纸图片本身不改变颜色。
+- 实现位置：`jcode-desktop-ui-core/src/theme.rs`（`refresh_wallpaper_accent`）、`theme/palettes.rs`（`glass()` / `apply_glass_code_colors`）、`wallpaper.rs`（`derived_accent`）。
+
 ## 打包（便携版 + 安装包）
 
 ```powershell

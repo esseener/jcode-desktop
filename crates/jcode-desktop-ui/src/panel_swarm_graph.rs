@@ -974,7 +974,7 @@ impl Graph {
                     .flex_wrap()
                     .gap_2()
                     .child(crate::tr("Context used   ·   Todos:"))
-                    .child(div().text_color(gpui::rgb(0x40c899)).child(crate::tr("Done")))
+                    .child(div().text_color(Theme::global().OK).child(crate::tr("Done")))
                     .child(div().text_color(gold()).child(crate::tr("In progress")))
                     .child(crate::tr("Pending")),
             );
@@ -1604,10 +1604,10 @@ fn todo_status_label(status: &str) -> String {
 }
 
 fn cyan() -> Rgba {
-    gpui::rgb(0x36c7e6)
+    Theme::global().ACCENT
 }
 fn gold() -> Rgba {
-    gpui::rgb(0xe9a846)
+    Theme::global().ACCENT
 }
 fn worker(
     i: usize,
@@ -1626,7 +1626,7 @@ fn worker(
     motion.orbits.truncate(n.session.todos.len());
     let t = Theme::global();
     let accent = if n.parent.is_none() {
-        gpui::rgb(0x9983f5)
+        Theme::global().ACCENT
     } else if n.session.running {
         cyan()
     } else {
@@ -1847,7 +1847,7 @@ fn worker(
         }
         let [angle, radius, alpha] = motion.orbits[k].advance(target, now, moving);
         let color = match todo.status.as_str() {
-            "completed" => gpui::rgb(0x40c899),
+            "completed" => Theme::global().OK,
             "in_progress" => gold(),
             _ => t.TEXT_FAINT,
         };

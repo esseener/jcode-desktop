@@ -125,7 +125,7 @@ impl Panel {
         let swarm_active_workers = self.swarm_active_workers;
         let swarm_global_enabled = self.swarm_global_enabled;
         let swarm_zh = jcode_desktop_i18n::is_zh();
-        let swarm_cyan = gpui::rgb(0x38d9f5);
+        let swarm_cyan = Theme::global().ACCENT;
         if swarm_orchestrating
             && !cx.reduce_motion()
             && !crate::config::get().appearance.reduce_motion

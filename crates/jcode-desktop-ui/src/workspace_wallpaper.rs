@@ -69,6 +69,7 @@ impl Workspace {
 
     /// Repaint every translucent surface in the same frame as a wallpaper change.
     pub(super) fn notify_wallpaper_changed(&mut self, cx: &mut Context<Self>) {
+        crate::theme::refresh_wallpaper_accent();
         let panels: Vec<_> = self
             .slots
             .iter()

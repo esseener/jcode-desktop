@@ -473,46 +473,85 @@ pub(super) fn pure_black() -> Theme {
 /// the window for a blurred background. Surfaces stack (canvas, then pane,
 /// then controls), so each layer adds a little tint rather than repainting.
 /// Prompt cards stay solid because sticky prompts cover transcript text.
+/// Frosted glass: neutral, achromatic translucent smoke over the
+/// compositor-blurred wallpaper. Only transparency/brightness varies; status
+/// red/green (and warning amber) stay functional, while the focus/accent
+/// tokens can be replaced at runtime with a color sampled from the wallpaper.
 pub(super) fn glass() -> Theme {
     let mut theme = Palette {
-        bg: 0x0e1014,
-        panel: 0x14161b,
-        raised: 0x1c1f25,
-        border: 0x3a3f48,
-        text: 0xf2f4f7,
-        muted: 0xd2d7de,
-        accent: 0xe6eaf0,
-        secondary: 0xc9d6e3,
-        keyword: 0x8ec2ff,
-        string: 0x9ad8aa,
-        number: 0xf0c47e,
-        error: 0xff9d9d,
-        ok: 0x9ad8aa,
+        bg: 0x0b0b0b,
+        panel: 0x121212,
+        raised: 0x1c1c1c,
+        border: 0x3c3c3c,
+        text: 0xf5f5f5,
+        muted: 0xcfcfcf,
+        accent: 0xf2f2f2,
+        secondary: 0xd8d8d8,
+        keyword: 0xf2f2f2,
+        string: 0xd4d4d4,
+        number: 0xb0b0b0,
+        // Functional status colors only (red error / green success / amber warning).
+        error: 0xff8a8a,
+        ok: 0x7fd88f,
         warn: 0xf0c47e,
     }
     .theme();
-    theme.BG = rgba_c(0x0e101480);
+    theme.BG = rgba_c(0x0b0b0b80);
     theme.CANVAS_DOT = rgba_c(0xffffff10);
-    theme.PANEL_BG = rgba_c(0x14161b99);
-    theme.HEADER_BG = rgba_c(0x1c1f2566);
+    theme.PANEL_BG = rgba_c(0x12121299);
+    theme.HEADER_BG = rgba_c(0x16161666);
     theme.PANEL_BORDER = rgba_c(0xffffff1f);
     theme.PANEL_BORDER_FOCUS = rgba_c(0xffffff66);
     theme.TOOL_BORDER = rgba_c(0xffffff1a);
     theme.CODE_BORDER = rgba_c(0xffffff1a);
     theme.INPUT_BORDER = rgba_c(0xffffff29);
     theme.ACCENT_DIM = rgba_c(0xffffff1c);
-    theme.USER_BG = rgb_c(0x1e2127);
+    theme.USER_BG = rgb_c(0x1e1e1e);
     theme.PROMPT_TINT_STRENGTH = 0.0;
+    theme.TEXT = rgb_c(0xf5f5f5);
+    theme.TEXT_DIM = rgb_c(0xcfcfcf);
+    theme.TEXT_FAINT = rgb_c(0xb8b8b8);
+    theme.REASONING = rgb_c(0xcfcfcf);
     theme.TEXT_USER = rgb_c(0xffffff);
     theme.HEADING = rgb_c(0xffffff);
-    theme.INPUT_BG = rgba_c(0x0b0c0fa6);
+    theme.TOOL_TEXT = rgb_c(0xcfcfcf);
+    theme.INPUT_BG = rgba_c(0x0a0a0aa6);
     theme.TOOL_BG = rgba_c(0xffffff07);
-    theme.CODE_BG = rgba_c(0x0b0c0f66);
+    theme.CODE_BG = rgba_c(0x0a0a0a66);
     theme.CODE_HEADER_BG = rgba_c(0xffffff07);
     theme.INLINE_CODE_BG = rgba_c(0xffffff0e);
-    theme.MINIMAP_BG = rgba_c(0x14161bd9);
-    theme.LINK = rgb_c(0xe6eaf0);
-    theme.SELECTION = rgba_c(0xe6eaf026);
+    theme.MINIMAP_BG = rgba_c(0x121212d9);
+    theme.MINIMAP_TRACK = rgba_c(0xffffff06);
+    theme.MINIMAP_TRACK_ACTIVE = rgba_c(0xffffff0d);
+    theme.MINIMAP_PANEL = rgb_c(0x6a6a6a);
+    theme.LINK = rgb_c(0xf0f0f0);
+    theme.SELECTION = rgba_c(0xe6e6e626);
+    theme.ACCENT_MUTED = rgb_c(0xf2f2f2);
     theme.CURSOR = theme.HEADING;
+    theme.ERROR = rgb_c(0xff8a8a);
+    theme.OK = rgb_c(0x7fd88f);
+    theme.WARN = rgb_c(0xf0c47e);
+    theme.ERROR_BG = rgba_c(0xff8a8a1a);
     theme
+}
+
+/// Monochrome syntax palette for the Glass theme: only brightness differs,
+/// leaving functional red/green/amber status colors as the sole hues.
+pub(super) fn apply_glass_code_colors(theme: &mut Theme) {
+    let background = theme.CODE_BG;
+    let color = |hex: u32| readable_code_color(rgb_c(hex), background);
+    theme.CODE_TEXT = color(0xf2f2f2);
+    theme.CODE_KEYWORD = color(0xf5f5f5);
+    theme.CODE_STRING = color(0xd6d6d6);
+    theme.CODE_COMMENT = color(0x8e8e8e);
+    theme.CODE_NUMBER = color(0xbdbdbd);
+    theme.CODE_TYPE = color(0xe4e4e4);
+    theme.CODE_PUNCT = color(0xcfcfcf);
+    theme.CODE_FUNCTION = color(0xededed);
+    theme.CODE_VARIABLE = color(0xd2d2d2);
+    theme.CODE_CONTROL = color(0xefefef);
+    theme.CODE_CONSTANT = color(0xdedede);
+    theme.CODE_TAG = color(0xe0e0e0);
+    theme.CODE_ATTRIBUTE = color(0xc4c4c4);
+    theme.CODE_GUTTER = color(0x9a9a9a);
 }

@@ -307,6 +307,122 @@ pub fn active_wallpaper() -> Option<(PathBuf, f32)> {
         .clone()
 }
 
+fn accent_cache() -> &'static Mutex<Option<(PathBuf, Option<gpui::Rgba>)>> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, Option<gpui::Rgba>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = max - min;
+    let hue = if chroma <= f32::EPSILON {
+        0.0
+    } else if (max - r).abs() <= f32::EPSILON {
+        ((g - b) / chroma).rem_euclid(6.0) * 60.0
+    } else if (max - g).abs() <= f32::EPSILON {
+        ((b - r) / chroma + 2.0) * 60.0
+    } else {
+        ((r - g) / chroma + 4.0) * 60.0
+    };
+    let saturation = if max <= f32::EPSILON {
+        0.0
+    } else {
+        chroma / max
+    };
+    (hue, saturation, max)
+}
+
+fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> (f32, f32, f32) {
+    let h = (hue.rem_euclid(360.0)) / 60.0;
+    let chroma = value * saturation;
+    let x = chroma * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h.floor() as i32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = value - chroma;
+    (r + m, g + m, b + m)
+}
+
+/// Sample a single representative accent color from a wallpaper image. The
+/// result is biased toward saturated, mid-bright pixels and lifted into a
+/// usable pastel accent range for the dark translucent Glass theme.
+fn derive_accent_from_path(path: &Path) -> Option<gpui::Rgba> {
+    let image = image::open(path).ok()?;
+    let small = image.thumbnail(64, 64).to_rgba8();
+    const BINS: usize = 24;
+    let mut weights = [0f64; BINS];
+    let mut counts = [0u32; BINS];
+    let mut sums = [[0f64; 3]; BINS];
+    for pixel in small.pixels() {
+        let [r, g, b, _] = pixel.0;
+        let (rf, gf, bf) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let max = rf.max(gf).max(bf);
+        let min = rf.min(gf).min(bf);
+        let chroma = max - min;
+        if max < 0.12 || chroma < 0.08 {
+            continue;
+        }
+        let (hue, saturation, _) = rgb_to_hsv(rf, gf, bf);
+        let bin = ((hue / 360.0 * BINS as f32).floor() as usize).min(BINS - 1);
+        let weight = (saturation as f64) * (max as f64).powi(2);
+        weights[bin] += weight;
+        counts[bin] += 1;
+        sums[bin][0] += rf as f64 * weight;
+        sums[bin][1] += gf as f64 * weight;
+        sums[bin][2] += bf as f64 * weight;
+    }
+    let (best_bin, best_weight) = weights
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(index, weight)| (index, *weight))?;
+    let total_colored: u32 = counts.iter().sum();
+    if best_weight <= 0.0 || total_colored < 24 || counts[best_bin] < 4 {
+        return None;
+    }
+    let weight = weights[best_bin];
+    let r = (sums[best_bin][0] / weight) as f32;
+    let g = (sums[best_bin][1] / weight) as f32;
+    let b = (sums[best_bin][2] / weight) as f32;
+    let (hue, saturation, value) = rgb_to_hsv(r, g, b);
+    let saturation = (saturation * 1.18).clamp(0.42, 0.72);
+    let value = (value * 1.22).clamp(0.72, 0.92);
+    let (r, g, b) = hsv_to_rgb(hue, saturation, value);
+    Some(gpui::Rgba {
+        r,
+        g,
+        b,
+        a: 1.0,
+    })
+}
+
+/// Wallpaper-derived accent color for the Glass theme, cached per image path.
+/// Returns `None` in non-wallpaper modes or for grayscale images.
+pub fn derived_accent() -> Option<gpui::Rgba> {
+    let (path, _) = active_wallpaper()?;
+    {
+        let cache = accent_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((cached_path, color)) = cache.as_ref()
+            && cached_path == &path
+        {
+            return *color;
+        }
+    }
+    let color = derive_accent_from_path(&path);
+    *accent_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((path, color));
+    color
+}
+
 pub fn effective_dim(config: &WallpaperConfig) -> u8 {
     let dim = if config.uniform_dim {
         config.dim
@@ -1066,5 +1182,21 @@ mod tests {
         assert_eq!(state().selected.as_deref(), Some(first_s.as_str()));
 
         reset_test_state();
+    }
+
+    #[test]
+    fn derived_accent_samples_saturated_pixels_and_skips_grayscale() {
+        let dir = tempfile::tempdir().unwrap();
+        let colorful = dir.path().join("colorful.png");
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([230, 120, 40, 255]));
+        image.save(&colorful).unwrap();
+        let accent = derive_accent_from_path(&colorful).expect("colorful wall has an accent");
+        assert!(accent.r > accent.g && accent.g > accent.b, "expected warm accent: {accent:?}");
+        assert!((accent.a - 1.0).abs() < f32::EPSILON);
+
+        let gray = dir.path().join("gray.png");
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([128, 128, 128, 255]));
+        image.save(&gray).unwrap();
+        assert!(derive_accent_from_path(&gray).is_none());
     }
 }

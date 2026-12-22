@@ -4,7 +4,7 @@ mod palettes;
 
 use gpui::{Hsla, Rgba, rgb, rgba};
 use std::sync::{
-    Mutex, OnceLock,
+    Mutex, OnceLock, RwLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -759,19 +759,85 @@ fn raw_themes() -> [Theme; ThemePreset::ALL.len()] {
         palettes::pure_black(),
         palettes::glass(),
     ]
-    .map(|mut theme| {
-        palettes::apply_code_colors(&mut theme);
+    .into_iter()
+    .enumerate()
+    .collect::<Vec<_>>()
+    .into_iter()
+    .map(|(index, mut theme)| {
+        if ThemePreset::ALL.get(index) == Some(&ThemePreset::Glass) {
+            palettes::apply_glass_code_colors(&mut theme);
+        } else {
+            palettes::apply_code_colors(&mut theme);
+        }
         theme
+    })
+    .collect::<Vec<_>>()
+    .try_into()
+    .unwrap_or_else(|_| unreachable!("raw theme count matches presets"))
+}
+
+fn apply_glass_wallpaper_accent(theme: &mut Theme, accent: Rgba) {
+    let accent = Rgba {
+        r: accent.r,
+        g: accent.g,
+        b: accent.b,
+        a: 1.0,
+    };
+    theme.ACCENT = accent;
+    theme.ACCENT_DIM = Rgba {
+        a: 0x1c as f32 / 255.0,
+        ..accent
+    };
+    theme.USER_ACCENT = accent;
+    theme.AI_ACCENT = accent;
+    theme.ACCENT_MUTED = accent;
+    theme.PANEL_BORDER_FOCUS = accent;
+    theme.CURSOR = accent;
+    theme.SELECTION = Rgba {
+        a: 0x38 as f32 / 255.0,
+        ..accent
+    };
+    theme.MINIMAP_VIEWPORT = Rgba {
+        a: 0x66 as f32 / 255.0,
+        ..accent
+    };
+    theme.MINIMAP_PANEL_BUSY = accent;
+}
+
+fn build_themes(accent: Option<Rgba>) -> [Theme; ThemePreset::ALL.len()] {
+    let mut result = raw_themes().map(Theme::configured);
+    if let Some(accent) = accent {
+        apply_glass_wallpaper_accent(&mut result[ThemePreset::Glass.index()], accent);
+    }
+    result
+}
+
+fn theme_state() -> &'static RwLock<&'static [Theme; ThemePreset::ALL.len()]> {
+    static THEMES: OnceLock<RwLock<&'static [Theme; ThemePreset::ALL.len()]>> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        ACTIVE_THEME.store(ThemePreset::Glass.index(), Ordering::Relaxed);
+        let accent = crate::wallpaper::derived_accent();
+        let built: &'static [Theme; ThemePreset::ALL.len()] =
+            Box::leak(Box::new(build_themes(accent)));
+        RwLock::new(built)
     })
 }
 
 fn themes() -> &'static [Theme; ThemePreset::ALL.len()] {
-    static THEMES: OnceLock<[Theme; ThemePreset::ALL.len()]> = OnceLock::new();
-    THEMES.get_or_init(|| {
-        let result = raw_themes().map(Theme::configured);
-        ACTIVE_THEME.store(ThemePreset::Glass.index(), Ordering::Relaxed);
-        result
-    })
+    let state = theme_state();
+    let guard = state.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard
+}
+
+/// Rebuild the Glass accent tokens from the current wallpaper. The base
+/// surfaces, typography, and syntax tokens remain neutral; only focus/accent
+/// highlights take the wallpaper-sampled color.
+pub fn refresh_wallpaper_accent() {
+    let _ = theme_state();
+    let accent = crate::wallpaper::derived_accent();
+    let built: &'static [Theme; ThemePreset::ALL.len()] = Box::leak(Box::new(build_themes(accent)));
+    let state = theme_state();
+    *state.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = built;
 }
 
 #[cfg(target_os = "macos")]
@@ -1001,6 +1067,22 @@ mod tests {
     #[test]
     fn vscode_syntax_colors_match_every_raw_preset_and_remain_readable() {
         for (preset, theme) in ThemePreset::ALL.into_iter().zip(raw_themes()) {
+            if preset == ThemePreset::Glass {
+                // Glass is intentionally monochrome apart from functional status colors.
+                for color in syntax_colors(&theme) {
+                    assert!(
+                        (color.r - color.g).abs() <= 4.0 / 255.0 + f32::EPSILON
+                            && (color.g - color.b).abs() <= 4.0 / 255.0 + f32::EPSILON,
+                        "Glass syntax token must be achromatic: {color:?}"
+                    );
+                    assert!(
+                        contrast(color, theme.CODE_BG) >= 4.5,
+                        "Glass syntax contrast {}",
+                        contrast(color, theme.CODE_BG)
+                    );
+                }
+                continue;
+            }
             let light = luminance(theme.CODE_BG) > 0.179;
             let expected = if light {
                 [

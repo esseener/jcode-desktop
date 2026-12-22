@@ -1058,21 +1058,21 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .bg(gpui::rgb(0x38d9f5).opacity(0.16))
+                            .bg(Theme::global().ACCENT.opacity(0.16))
                             .border_1()
-                            .border_color(gpui::rgb(0x38d9f5).opacity(0.65))
+                            .border_color(Theme::global().ACCENT.opacity(0.65))
                             .text_size(crate::ui_scale::px(9.5))
                             // One badge tall, so the label's line box is
                             // centred in the badge instead of stretching it.
                             .line_height(px(TAB_SWARM_BADGE_HEIGHT))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(gpui::rgb(0x38d9f5))
+                            .text_color(Theme::global().ACCENT)
                             .child(
                                 div()
                                     .flex_none()
                                     .size(px(TAB_SWARM_BADGE_DOT_SIZE))
                                     .rounded_full()
-                                    .bg(gpui::rgb(0x38d9f5)),
+                                    .bg(Theme::global().ACCENT),
                             )
                             .child(badge),
                     )

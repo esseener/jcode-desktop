@@ -10793,9 +10793,9 @@ impl Render for Workspace {
         let performance = self.performance.as_ref().map(|profile| {
             let snapshot = profile.snapshot();
             let (label, color) = match snapshot.health {
-                PerformanceHealth::Good => ("GOOD", gpui::rgb(0x52d273)),
-                PerformanceHealth::Degraded => ("SLOW", gpui::rgb(0xf2c94c)),
-                PerformanceHealth::Bad => ("BAD", gpui::rgb(0xff6b6b)),
+                PerformanceHealth::Good => ("GOOD", Theme::global().OK),
+                PerformanceHealth::Degraded => ("SLOW", Theme::global().WARN),
+                PerformanceHealth::Bad => ("BAD", Theme::global().ERROR),
             };
             div()
                 .debug_selector(|| "selfdev-performance-profile".into())
@@ -10805,11 +10805,11 @@ impl Render for Workspace {
                 .rounded_md()
                 .px_3()
                 .py_2()
-                .bg(gpui::rgba(0x111318e8))
+                .bg(gpui::rgba(0x0a0a0ae8))
                 .border_1()
                 .border_color(color)
                 .text_size(crate::ui_scale::px(11.0))
-                .text_color(gpui::rgb(0xe5e7eb))
+                .text_color(gpui::rgb(0xffffff))
                 .child(format!(
                     "PERF {label}  presented {:.0} fps / p95 {:.1} ms  input→frame {:.1} ms  draw {:.1} ms  view {:.1} ms / worst {:.1} ms  wake {:.1} ms  coalesced {}  mid-draw {}",
                     if gpui_performance.present_p95_ms > 0.0 {
