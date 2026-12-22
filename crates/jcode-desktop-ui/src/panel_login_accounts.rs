@@ -256,7 +256,7 @@ pub(super) fn build_rows(
         let account = data.accounts.as_ref().and_then(|accounts| {
             accounts
                 .iter()
-                .find(|a| !a.is_relay_quota_only() && a.id == provider.id)
+                .find(|a| !a.is_quota_only() && a.id == provider.id)
         });
         // Auth status saw a credential the health report did not check.
         if status == ConnectionStatus::NotConnected

@@ -4,6 +4,7 @@
 //! Keep the full runtime catalog so users can see both connected accounts and
 //! supported providers they have not configured yet.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -167,6 +168,9 @@ pub const USAGE_NOTICE_KEY: &str = "Notice";
 pub const USAGE_CACHED_SNAPSHOT_KEY: &str = "Cached snapshot";
 /// Synthetic `Account::auth_kind` for quota-only Magpie relay entries.
 pub const MAGPIE_RELAY_AUTH_KIND: &str = "Magpie";
+/// Synthetic `Account::auth_kind` for quota data read from local apps (T3 Code,
+/// OpenCode, Antigravity) without an OiiO-managed login.
+pub const LOCAL_QUOTA_AUTH_KIND: &str = "Local quota";
 
 impl UsageReport {
     pub fn title(&self) -> String {
@@ -471,6 +475,18 @@ impl Account {
         self.auth_kind == MAGPIE_RELAY_AUTH_KIND
             || (!self.usage_reports.is_empty()
                 && self.usage_reports.iter().all(UsageReport::is_magpie_relay))
+    }
+
+    /// Quota-only account backed by another local app's login (T3 Code's
+    /// Antigravity/OpenCode probes). Hidden from sign-in only; rendered as a
+    /// normal quota card with its own limits.
+    pub fn is_local_quota_only(&self) -> bool {
+        self.auth_kind == LOCAL_QUOTA_AUTH_KIND
+    }
+
+    /// Whether this row is quota-only and not an OiiO-managed credential.
+    pub fn is_quota_only(&self) -> bool {
+        self.is_relay_quota_only() || self.is_local_quota_only()
     }
 
     /// Best matching report for the active session model. For Magpie relays,
@@ -859,6 +875,7 @@ fn fetch_with_options(force_refresh: bool) -> Option<Vec<Account>> {
     {
         merge_usage(&mut accounts, &String::from_utf8_lossy(&output.stdout));
     }
+    merge_local_usage(&mut accounts);
     Some(accounts)
 }
 
@@ -1054,6 +1071,368 @@ fn merge_usage(accounts: &mut Vec<Account>, json: &str) {
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3UsageLimits {
+    #[serde(default)]
+    checked_at: Option<String>,
+    #[serde(default)]
+    windows: Vec<T3UsageWindow>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3UsageWindow {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    used_percent: Option<f64>,
+    #[serde(default)]
+    resets_at: Option<String>,
+}
+
+fn read_t3_usage_limits(path: &Path) -> Option<T3UsageLimits> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let usage = value.get("usageLimits")?.clone();
+    let parsed: T3UsageLimits = serde_json::from_value(usage).ok()?;
+    (!parsed.windows.is_empty()).then_some(parsed)
+}
+
+/// Days since 1970-01-01 for a Gregorian civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parse the UTC RFC3339 timestamps used by T3 Code and OpenCode usage caches.
+fn parse_utc_timestamp_ms(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let s = s.strip_suffix('Z').or_else(|| s.strip_suffix("+00:00"))?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let minute: i64 = t.next()?.parse().ok()?;
+    let sec_text = t.next()?;
+    if t.next().is_some() || hour > 23 || minute > 59 {
+        return None;
+    }
+    let (second_text, frac_text) = match sec_text.split_once('.') {
+        Some((sec, frac)) => (sec, Some(frac)),
+        None => (sec_text, None),
+    };
+    let second: i64 = second_text.parse().ok()?;
+    if second > 59 {
+        return None;
+    }
+    let millis = if let Some(frac) = frac_text {
+        let digits: String = frac.chars().take(3).collect();
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            0
+        } else {
+            digits.parse::<u64>().ok()? * 10u64.pow(3 - digits.len() as u32)
+        }
+    } else {
+        0
+    };
+    let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    if secs < 0 {
+        return None;
+    }
+    Some(secs as u64 * 1000 + millis)
+}
+
+fn relative_reset_label(resets_at: Option<&str>, now_ms: u64) -> Option<String> {
+    let target = parse_utc_timestamp_ms(resets_at?)?;
+    if target <= now_ms {
+        return None;
+    }
+    let seconds = (target - now_ms) / 1000;
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    if days > 0 {
+        Some(if hours > 0 {
+            format!("{days}d {hours}h")
+        } else {
+            format!("{days}d")
+        })
+    } else if hours > 0 {
+        Some(if minutes > 0 {
+            format!("{hours}h {minutes}m")
+        } else {
+            format!("{hours}h")
+        })
+    } else {
+        Some(format!("{}m", minutes.max(1)))
+    }
+}
+
+fn relative_age_label(checked_at_ms: Option<u64>, now_ms: u64) -> Option<String> {
+    let then = checked_at_ms?;
+    let age_ms = now_ms.saturating_sub(then);
+    let minutes = age_ms / 60_000;
+    Some(if minutes < 1 {
+        "just now".to_string()
+    } else if minutes < 60 {
+        format!("{minutes}m ago")
+    } else {
+        format!("{}h ago", minutes / 60)
+    })
+}
+
+fn local_antigravity_limits(usage: &T3UsageLimits, now_ms: u64) -> Vec<UsageLimit> {
+    let mut rows: Vec<(u8, u8, String, UsageLimit)> = Vec::new();
+    for window in &usage.windows {
+        let Some(percent) = window.used_percent.filter(|value| value.is_finite()) else {
+            continue;
+        };
+        let id = window.id.trim().to_ascii_lowercase();
+        let label = window.label.trim().to_ascii_lowercase();
+        let kind = window.kind.trim().to_ascii_lowercase();
+        let (pool_rank, pool) = if id.starts_with("gemini") || label.contains("gemini") {
+            (0u8, Some("Gemini"))
+        } else if id.starts_with("3p")
+            || label.contains("claude")
+            || label.contains("gpt")
+        {
+            (1u8, Some("Claude & GPT"))
+        } else {
+            (2u8, None)
+        };
+        let (kind_rank, window_name) = if kind == "session"
+            || id.ends_with("-5h")
+            || label.contains("session")
+            || label.contains("five hour")
+        {
+            (0u8, "5h".to_string())
+        } else if kind == "weekly" || id.ends_with("-weekly") || label.contains("weekly") {
+            (1u8, "Weekly".to_string())
+        } else if kind == "monthly" || id.ends_with("-monthly") || label.contains("monthly") {
+            (2u8, "Monthly".to_string())
+        } else {
+            let fallback = window.label.trim();
+            let fallback = if fallback.is_empty() {
+                window.id.trim().to_string()
+            } else {
+                fallback.to_string()
+            };
+            (3u8, fallback)
+        };
+        if window_name.is_empty() {
+            continue;
+        }
+        let name = match pool {
+            Some(pool) => format!("{pool} \u{b7} {window_name}"),
+            None => window_name,
+        };
+        let limit = UsageLimit {
+            name: name.clone(),
+            usage_percent: percent.clamp(0.0, 100.0) as f32,
+            reset_in: relative_reset_label(window.resets_at.as_deref(), now_ms),
+        };
+        rows.push((pool_rank, kind_rank, name, limit));
+    }
+    rows.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    rows.into_iter().map(|(_, _, _, limit)| limit).collect()
+}
+
+fn local_opencode_go_limits(usage: &T3UsageLimits, now_ms: u64) -> Vec<UsageLimit> {
+    let mut rows: Vec<(u8, String, UsageLimit)> = Vec::new();
+    for window in &usage.windows {
+        let Some(percent) = window.used_percent.filter(|value| value.is_finite()) else {
+            continue;
+        };
+        let id = window.id.trim().to_ascii_lowercase();
+        let kind = window.kind.trim().to_ascii_lowercase();
+        let label = window.label.trim().to_ascii_lowercase();
+        let (rank, window_name) = if id == "go_rolling"
+            || id.ends_with("-rolling")
+            || kind == "session"
+            || label.contains("session")
+        {
+            (0u8, "5h".to_string())
+        } else if id == "go_weekly" || id.ends_with("-weekly") || kind == "weekly" || label.contains("weekly") {
+            (1u8, "Weekly".to_string())
+        } else if id == "go_monthly" || id.ends_with("-monthly") || kind == "monthly" || label.contains("monthly") {
+            (2u8, "Monthly".to_string())
+        } else {
+            let fallback = window.label.trim();
+            let fallback = if fallback.is_empty() {
+                window.id.trim().to_string()
+            } else {
+                fallback.to_string()
+            };
+            (3u8, fallback)
+        };
+        if window_name.is_empty() {
+            continue;
+        }
+        let name = format!("Go \u{b7} {window_name}");
+        let limit = UsageLimit {
+            name: name.clone(),
+            usage_percent: percent.clamp(0.0, 100.0) as f32,
+            reset_in: relative_reset_label(window.resets_at.as_deref(), now_ms),
+        };
+        rows.push((rank, name, limit));
+    }
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    rows.into_iter().map(|(_, _, limit)| limit).collect()
+}
+
+fn t3_cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("JCODE_DESKTOP_T3_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(PathBuf::from(home).join(".t3").join("caches"))
+}
+
+fn local_usage_report(
+    provider_name: &str,
+    limits: Vec<UsageLimit>,
+    checked_at: Option<&str>,
+    now_ms: u64,
+) -> UsageReport {
+    let mut extra_info = Vec::new();
+    if let Some(age) = relative_age_label(checked_at.and_then(parse_utc_timestamp_ms), now_ms) {
+        extra_info.push((USAGE_CACHED_SNAPSHOT_KEY.into(), age));
+    }
+    UsageReport {
+        provider_name: provider_name.to_string(),
+        account_label: None,
+        limits,
+        extra_info,
+        banked_reset: None,
+    }
+}
+
+/// Merge the precise local usage T3 Code already fetched for logged-in
+/// Antigravity and OpenCode Go accounts. The Magpie relay's older cached
+/// snapshots are replaced so the quota monitor shows one truthful row per
+/// provider. Missing or unreadable caches leave the CLI data untouched.
+fn merge_local_usage(accounts: &mut Vec<Account>) {
+    let Some(cache_dir) = t3_cache_dir() else {
+        return;
+    };
+    merge_local_usage_from(accounts, &cache_dir, now_unix_ms());
+}
+
+fn merge_local_usage_from(accounts: &mut Vec<Account>, cache_dir: &Path, now_ms: u64) {
+    let antigravity = read_t3_usage_limits(&cache_dir.join("antigravity.json"));
+    let opencode = read_t3_usage_limits(&cache_dir.join("opencode.json"));
+    let antigravity_limits = antigravity
+        .as_ref()
+        .map(|usage| local_antigravity_limits(usage, now_ms))
+        .filter(|limits| !limits.is_empty());
+    let opencode_limits = opencode
+        .as_ref()
+        .map(|usage| local_opencode_go_limits(usage, now_ms))
+        .filter(|limits| !limits.is_empty());
+    if antigravity_limits.is_none() && opencode_limits.is_none() {
+        return;
+    }
+
+    if let Some(limits) = antigravity_limits {
+        let report = local_usage_report(
+            "Antigravity",
+            limits.clone(),
+            antigravity.as_ref().and_then(|usage| usage.checked_at.as_deref()),
+            now_ms,
+        );
+        if let Some(account) = accounts.iter_mut().find(|account| account.id == "antigravity") {
+            account.status = "available".into();
+            account.usage_reports = vec![report];
+            account.limits = limits;
+        } else {
+            accounts.push(Account {
+                id: "antigravity".into(),
+                display_name: "Google (Antigravity)".into(),
+                status: "available".into(),
+                auth_kind: LOCAL_QUOTA_AUTH_KIND.into(),
+                method: "T3 Code local login".into(),
+                limits,
+                usage_reports: vec![report],
+            });
+        }
+        strip_relay_upstreams(accounts, &["agy-cli", "agy", "antigravity"]);
+    }
+    if let Some(limits) = opencode_limits {
+        let report = local_usage_report(
+            "OpenCode Go",
+            limits.clone(),
+            opencode.as_ref().and_then(|usage| usage.checked_at.as_deref()),
+            now_ms,
+        );
+        if let Some(account) = accounts.iter_mut().find(|account| account.id == "opencode-go") {
+            account.display_name = "OpenCode Go".into();
+            account.status = "available".into();
+            account.auth_kind = LOCAL_QUOTA_AUTH_KIND.into();
+            account.method = "T3 Code local login".into();
+            account.usage_reports = vec![report];
+            account.limits = limits;
+        } else {
+            accounts.push(Account {
+                id: "opencode-go".into(),
+                display_name: "OpenCode Go".into(),
+                status: "available".into(),
+                auth_kind: LOCAL_QUOTA_AUTH_KIND.into(),
+                method: "T3 Code local login".into(),
+                limits,
+                usage_reports: vec![report],
+            });
+        }
+        strip_relay_upstreams(accounts, &["opencode-go", "opencode"]);
+    }
+    accounts.sort_by_key(|account| !account.available());
+}
+
+fn strip_relay_upstreams(accounts: &mut Vec<Account>, slugs: &[&str]) {
+    accounts.retain_mut(|account| {
+        if !account.is_relay_quota_only() {
+            return true;
+        }
+        account.usage_reports.retain(|report| {
+            let Some(slug) = report.magpie_provider_slug() else {
+                return true;
+            };
+            let slug = slug.trim().to_ascii_lowercase();
+            !slugs.iter().any(|blocked| slug == *blocked)
+        });
+        if account.usage_reports.is_empty() {
+            return false;
+        }
+        let synced = if let Some(active) = account.active_report() {
+            active.limits.clone()
+        } else {
+            account
+                .usage_reports
+                .iter()
+                .find(|report| !report.limits.is_empty())
+                .map(|report| report.limits.clone())
+                .unwrap_or_default()
+        };
+        account.limits = synced;
+        true
+    });
+}
+
 fn usage_provider_matches(account: &Account, provider_name: &str) -> bool {
     let name = provider_name.to_ascii_lowercase();
     match account.id.as_str() {
@@ -1178,6 +1557,8 @@ pub fn pretty_provider_name(provider: &str) -> String {
         "copilot" | "github copilot" | "github-copilot" => "Copilot".into(),
         "gemini" | "google" | "code-assist" => "Gemini".into(),
         "antigravity" => "Antigravity".into(),
+        "opencode-go" => "OpenCode Go".into(),
+        "opencode" => "OpenCode Zen".into(),
         "cursor" => "Cursor".into(),
         "bedrock" | "aws bedrock" | "aws-bedrock" => "Bedrock".into(),
         "xai" | "grok" => "xAI".into(),
@@ -2261,5 +2642,77 @@ mod tests {
             banked_reset: None,
         };
         assert_eq!(report.cached_snapshot(), Some("12m ago"));
+    }
+
+    #[test]
+    fn local_t3_usage_replaces_magpie_entries_and_marks_accounts_quota_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        std::fs::write(
+            cache.join("antigravity.json"),
+            r#"{"usageLimits":{"checkedAt":"2026-12-22T09:49:56.000Z","windows":[
+                {"id":"gemini-5h","kind":"session","label":"Session","usedPercent":26.04,"resetsAt":"2026-12-22T10:09:18.000Z"},
+                {"id":"gemini-weekly","kind":"weekly","label":"Weekly","usedPercent":60.57,"resetsAt":"2026-12-24T15:01:22.000Z"},
+                {"id":"3p-5h","kind":"session","label":"Claude and GPT session","usedPercent":0},
+                {"id":"3p-weekly","kind":"weekly","label":"Claude and GPT weekly","usedPercent":50.62,"resetsAt":"2026-12-23T15:14:37.000Z"}
+            ]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cache.join("opencode.json"),
+            r#"{"usageLimits":{"checkedAt":"2026-12-22T09:45:04.000Z","windows":[
+                {"id":"go_rolling","kind":"session","label":"Go session","usedPercent":10,"resetsAt":"2026-12-22T10:32:11.000Z"},
+                {"id":"go_weekly","kind":"weekly","label":"Go weekly","usedPercent":25,"resetsAt":"2026-12-28T00:00:00.000Z"},
+                {"id":"go_monthly","kind":"monthly","label":"Go monthly","usedPercent":17,"resetsAt":"2027-01-19T13:34:18.000Z"}
+            ]}}"#,
+        )
+        .unwrap();
+        let mut accounts = parse(
+            r#"{"providers":[
+                {"id":"antigravity","display_name":"Google (Antigravity)","status":"available","auth_kind":"OAuth","method":"OAuth"},
+                {"id":"opencode-go","display_name":"OpenCode Go","status":"not_configured","auth_kind":"API key","method":"not configured"}
+            ]}"#,
+        )
+        .unwrap();
+        accounts.push(Account {
+            id: "magpie".into(),
+            display_name: "Magpie".into(),
+            status: "available".into(),
+            auth_kind: MAGPIE_RELAY_AUTH_KIND.into(),
+            method: "Magpie relay".into(),
+            limits: Vec::new(),
+            usage_reports: vec![
+                UsageReport {
+                    provider_name: "Antigravity (q***4@gmail.com) [Magpie]".into(),
+                    account_label: None,
+                    limits: vec![UsageLimit { name: "Gemini · 7 days".into(), usage_percent: 99.0, reset_in: None }],
+                    extra_info: vec![(MAGPIE_PROVIDER_KEY.into(), "agy-cli".into())],
+                    banked_reset: None,
+                },
+                UsageReport {
+                    provider_name: "OpenCode Go [Magpie]".into(),
+                    account_label: None,
+                    limits: vec![UsageLimit { name: "7 days".into(), usage_percent: 99.0, reset_in: None }],
+                    extra_info: vec![(MAGPIE_PROVIDER_KEY.into(), "opencode-go".into())],
+                    banked_reset: None,
+                },
+            ],
+        });
+        let now = parse_utc_timestamp_ms("2026-12-22T09:55:04.000Z").unwrap();
+        merge_local_usage_from(&mut accounts, cache, now);
+        assert!(!accounts.iter().any(|account| account.id == "magpie"));
+        let antigravity = accounts.iter().find(|account| account.id == "antigravity").unwrap();
+        let names: Vec<_> = antigravity.limits.iter().map(|limit| limit.name.as_str()).collect();
+        assert_eq!(names, ["Gemini · 5h", "Gemini · Weekly", "Claude & GPT · 5h", "Claude & GPT · Weekly"]);
+        assert_eq!(antigravity.limits[0].reset_in.as_deref(), Some("14m"));
+        assert_eq!(antigravity.limits[3].reset_in.as_deref(), Some("1d 5h"));
+        assert_eq!(antigravity.usage_reports.len(), 1);
+        let opencode = accounts.iter().find(|account| account.id == "opencode-go").unwrap();
+        assert!(opencode.available());
+        assert!(opencode.is_local_quota_only());
+        assert!(opencode.is_quota_only());
+        assert_eq!(opencode.limits.len(), 3);
+        assert_eq!(opencode.limits[1].name, "Go · Weekly");
+        assert_eq!(opencode.usage_reports[0].cached_snapshot(), Some("10m ago"));
     }
 }

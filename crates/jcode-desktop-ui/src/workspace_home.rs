@@ -8,6 +8,17 @@ use super::*;
 /// 首页最多展示的最近项目数量。
 const POSTER_PROJECT_LIMIT: usize = 6;
 
+/// Monochrome line folder used by the poster home pills and open-folder button.
+const HOME_FOLDER_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4.1c.45 0 .88.18 1.2.5l1.1 1.1h7.2a1.7 1.7 0 0 1 1.7 1.7v8.5a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.2Z" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 9.3h17" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round"/></svg>"#;
+
+fn home_folder_icon(color: gpui::Rgba, size: f32) -> impl IntoElement {
+    gpui::svg()
+        .data(HOME_FOLDER_ICON)
+        .size(crate::ui_scale::px(size))
+        .flex_none()
+        .text_color(color)
+}
+
 struct PosterProject {
     key: String,
     label: String,
@@ -184,7 +195,7 @@ impl Workspace {
                                 .pl(px(12.0))
                                 .pr(px(6.0))
                                 .py(px(6.0))
-                                .child(div().text_size(crate::ui_scale::px(11.0)).opacity(0.8).child("📁"))
+                                .child(home_folder_icon(theme.TEXT_DIM, 13.0))
                                 .child(
                                     div()
                                         .text_size(crate::ui_scale::px(13.0))
@@ -246,7 +257,7 @@ impl Workspace {
         }
 
         let open_folder_label = if zh {
-            "📁 打开项目文件夹"
+            "打开项目文件夹"
         } else {
             "Open project folder"
         };
@@ -276,6 +287,7 @@ impl Workspace {
                         .cursor_pointer()
                         .px(px(16.0))
                         .py(px(8.0))
+                        .gap(px(7.0))
                         .text_size(crate::ui_scale::px(13.0))
                         .text_color(theme.TEXT)
                         .on_mouse_down(
@@ -286,6 +298,7 @@ impl Workspace {
                                 this.open_folder_for_source(None, None, window, cx);
                             }),
                         )
+                        .child(home_folder_icon(theme.TEXT, 14.0))
                         .child(open_folder_label),
                 )
                 .child(

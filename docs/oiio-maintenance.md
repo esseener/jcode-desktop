@@ -92,3 +92,15 @@ pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.3
 
 - 用户可见图标统一为金色 OiiO 标志、透明底：`assets/app-icon/icon-1024.png`（打包为 `OiiO.png`）、`assets/app-icon/icon-256.png`（内嵌 `assets/icons/jcode.svg` 供 UI 使用）、`packaging/windows/jcode.ico`（16–256 多尺寸，供 exe 资源、托盘、安装包和快捷方式使用）。
 - 应用内助手头像与登录页品牌 logo 通过 `jcode_desktop_ui::app_logo_source()` 直接显示透明 PNG，避免 `gpui::svg()` 的 alpha 蒙版把金色染成单色。
+
+## 额度查看器与本地账号读取
+
+- `OpenCode Go` 与 `Antigravity` 的精确额度直接读取 T3 Code 的本地缓存：`~/.t3/caches/opencode.json` 与 `~/.t3/caches/antigravity.json` 中的 `usageLimits.windows`（由 T3 的本地探针刷新：OpenCode 读取本地 OpenCode 工作区用量；Antigravity 用隔离 HOME 复制 `antigravity-oauth-token` 后运行 `agy usage --json`）。
+- `jcode-desktop-harness/src/accounts.rs` 在 `jcode usage --json` 之后调用 `merge_local_usage`：用 T3 本地数据覆盖 Antigravity 账号并新建只读的 `OpenCode Go` 本地账号，同时移除 Magpie 中对应的旧缓存上游（`agy-cli` / `opencode-go`），避免重复和 81% 这类陈旧数值。
+- 本地账号 `auth_kind = Local quota`，通过 `is_local_quota_only()` / `is_quota_only()` 从登录/账号管理入口隐藏，只出现在额度查看器与用量摘要中；若无 T3 缓存则保留原 CLI/Magpie 数据。
+- 额度弹窗和悬停卡改用 `glass_popover_background`（Glass 面板色 + 0.82 透明度）与 `TOOL_BG` 轻卡片，不再使用不透明纸面或嵌套深色底，与整体哑光玻璃一致。
+
+## 首页项目图标
+
+- `workspace_home.rs` 的项目胶囊和“打开项目文件夹”按钮使用单色线框 `HOME_FOLDER_ICON`（随文字色着色），去掉了黄色 `📁` emoji，首页只保留中性玻璃风格。
+

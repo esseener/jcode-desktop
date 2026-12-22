@@ -8208,7 +8208,7 @@ impl Workspace {
         for (index, account) in
             accounts::ordered(&self.accounts, active.as_deref(), &self.recent_accounts)
                 .into_iter()
-                .filter(|account| !account.is_relay_quota_only())
+                .filter(|account| !account.is_quota_only())
                 .enumerate()
         {
             let available = account.available();

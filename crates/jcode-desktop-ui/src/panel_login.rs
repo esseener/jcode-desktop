@@ -248,7 +248,7 @@ impl Panel {
                 accounts::AccountsData {
                     accounts: crate::accounts::fetch().map(|list| {
                         list.into_iter()
-                            .filter(|account| !account.is_relay_quota_only())
+                            .filter(|account| !account.is_quota_only())
                             .collect()
                     }),
                     logins: jcode_base::auth::account_pool::oauth_logins(),

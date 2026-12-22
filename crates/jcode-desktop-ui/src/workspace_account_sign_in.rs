@@ -476,7 +476,7 @@ impl Workspace {
             .accounts
             .iter()
             .filter(|account| {
-                account.available() && account.id != "jcode" && !account.is_relay_quota_only()
+                account.available() && account.id != "jcode" && !account.is_quota_only()
             })
             .collect();
         let state = &self.account_sign_in;
@@ -1056,7 +1056,7 @@ impl Workspace {
         self.account_sign_in.in_jcode = self
             .accounts
             .iter()
-            .filter(|account| account.available() && !account.is_relay_quota_only())
+            .filter(|account| account.available() && !account.is_quota_only())
             .map(|account| account.id.clone())
             .collect();
         self.sync_account_demo_identity(cx);
@@ -1558,7 +1558,7 @@ impl Workspace {
             .accounts
             .iter()
             .filter(|account| {
-                account.available() && account.id != "jcode" && !account.is_relay_quota_only()
+                account.available() && account.id != "jcode" && !account.is_quota_only()
             })
             .collect();
         let importable = state.importable();

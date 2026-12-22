@@ -26,6 +26,16 @@ pub(super) fn zh_text(en: &'static str, zh: &'static str) -> &'static str {
     if is_zh() { zh } else { en }
 }
 
+/// Frosted floating surface for the quota popover and hover card. Glass panels
+/// keep the wallpaper blur visible instead of snapping to opaque paper.
+fn glass_popover_background(theme: &Theme) -> gpui::Rgba {
+    let mut surface = theme.PANEL_BG;
+    if surface.a < 1.0 {
+        surface.a = surface.a.max(0.82);
+    }
+    surface
+}
+
 /// State for the quota pill and popover, owned by `Workspace`.
 pub(super) struct State {
     pub(super) open: bool,
@@ -86,6 +96,8 @@ pub(super) fn short_brand(account: &accounts::Account) -> String {
         "copilot" | "github-copilot" => "Copilot".into(),
         "gemini" | "gemini-api" | "google" | "code-assist" => "Gemini".into(),
         "antigravity" => "Antigravity".into(),
+        "opencode-go" => "OpenCode Go".into(),
+        "opencode" => "OpenCode Zen".into(),
         _ => {
             let pretty = accounts::pretty_provider_name(&account.display_name);
             let first = pretty.split_whitespace().next().unwrap_or_default();
@@ -410,7 +422,11 @@ pub(super) fn format_pill_numeric_label(
             format!("{brand} {window} {used:.0}% used")
         }
     } else if width >= 90.0 {
-        let compact_brand = if brand == "Antigravity" { "AGY" } else { brand };
+        let compact_brand = match brand {
+            "Antigravity" => "AGY",
+            "OpenCode Go" => "OC Go",
+            other => other,
+        };
         if zh {
             format!("{compact_brand} 用{used:.0}%")
         } else {
@@ -1050,7 +1066,7 @@ impl Render for QuotaTooltip {
             .min_w(px(220.))
             .max_w(px(320.))
             .rounded_xl()
-            .bg(theme.popover_background())
+            .bg(glass_popover_background(theme))
             .border_1()
             .border_color(theme.PANEL_BORDER_FOCUS)
             .shadow_lg()
@@ -1306,6 +1322,34 @@ impl Workspace {
             .slots
             .get(self.active)
             .map(|slot| slot.panel.read(cx))?;
+        // Routed models such as `magpie:opencode-go/...` and
+        // `magpie:agy-cli/...` are served through Magpie, but their quota now
+        // lives on the dedicated local accounts read from T3 Code. Prefer
+        // those rows so the top-bar pill names the provider actually in use.
+        let route = format!(
+            "{} {}",
+            panel.provider.as_deref().unwrap_or_default(),
+            panel.model.as_deref().unwrap_or_default()
+        )
+        .to_ascii_lowercase();
+        if route.contains("opencode-go") {
+            if let Some(account) = self
+                .accounts
+                .iter()
+                .find(|account| account.id == "opencode-go" && account.available())
+            {
+                return Some(account.id.clone());
+            }
+        }
+        if route.contains("agy-cli") || route.contains("antigravity") {
+            if let Some(account) = self
+                .accounts
+                .iter()
+                .find(|account| account.id == "antigravity" && account.available())
+            {
+                return Some(account.id.clone());
+            }
+        }
         let id = panel
             .provider
             .as_deref()
@@ -2081,7 +2125,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .rounded_xl()
-            .bg(theme.popover_background())
+            .bg(glass_popover_background(theme))
             .border_1()
             .border_color(theme.PANEL_BORDER_FOCUS)
             .shadow_lg()
@@ -2204,7 +2248,7 @@ impl Workspace {
                     .rounded_full()
                     .border_1()
                     .border_color(theme.PANEL_BORDER.opacity(0.65))
-                    .bg(theme.HEADER_BG)
+                    .bg(theme.TOOL_BG)
                     .child(
                         div()
                             .flex_1()
@@ -2451,6 +2495,12 @@ impl Workspace {
                     theme.TEXT_DIM,
                 ));
             }
+        } else if account.is_local_quota_only() {
+            header = header.child(mini_badge(
+                zh_text("Local login", "本地登录").into(),
+                theme.INLINE_CODE_BG,
+                theme.TEXT_DIM,
+            ));
         } else {
             if !account.auth_kind.trim().is_empty() {
                 header = header.child(mini_badge(
@@ -2493,8 +2543,8 @@ impl Workspace {
             .min_w_0()
             .rounded_xl()
             .border_1()
-            .border_color(theme.PANEL_BORDER.opacity(0.65))
-            .bg(theme.HEADER_BG)
+            .border_color(theme.PANEL_BORDER.opacity(0.55))
+            .bg(theme.TOOL_BG)
             .p_3()
             .flex()
             .flex_col()
@@ -2753,8 +2803,8 @@ impl Workspace {
             .min_w_0()
             .rounded_xl()
             .border_1()
-            .border_color(theme.PANEL_BORDER.opacity(0.65))
-            .bg(theme.HEADER_BG)
+            .border_color(theme.PANEL_BORDER.opacity(0.55))
+            .bg(theme.TOOL_BG)
             .p_3()
             .flex()
             .flex_col()
