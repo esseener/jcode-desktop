@@ -5732,6 +5732,9 @@ impl Workspace {
             if !focused && !strip_panel_visible(left, width, camera_x, viewport_w) {
                 continue;
             }
+            // The orchestration dashboard is a transparent workspace over the
+            // blurred wallpaper: no pane tint or rounded border underneath.
+            let transparent_surface = slot.panel.read(cx).is_orchestration();
             let surface = div()
                 .id(("panel", index))
                 .absolute()
@@ -5745,12 +5748,15 @@ impl Workspace {
                 .h(px(panel_h - top))
                 .flex_none()
                 // Paint focus on each pane, rather than inheriting the shared sheet.
-                .bg(Theme::global().panel_background(focused))
+                .when(!transparent_surface, |el| {
+                    el.bg(Theme::global().panel_background(focused))
+                })
                 .when(folders, |el| el.rounded(px(CORNER_RADIUS)))
                 .when(!folders, |el| {
-                    el.rounded(px(CORNER_RADIUS))
-                        .border_1()
-                        .border_color(Theme::global().PANEL_BORDER)
+                    el.rounded(px(CORNER_RADIUS)).when(!transparent_surface, |el| {
+                        el.border_1()
+                            .border_color(Theme::global().PANEL_BORDER)
+                    })
                 })
                 .when(folders, |el| {
                     el.child(folder_surface::measure(

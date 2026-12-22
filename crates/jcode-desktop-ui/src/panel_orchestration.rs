@@ -61,6 +61,22 @@ pub(crate) struct OrchestrationHost {
 
 /// One user-configured workflow role ([agents.orchestration.roles.<name>]).
 /// Model and effort stay optional so a role can inherit swarm defaults.
+const DISCLOSURE_DOWN_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 9.5h10L12 15.5z" fill="black"/></svg>"#;
+const DISCLOSURE_UP_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 14.5h10L12 8.5z" fill="black"/></svg>"#;
+
+fn disclosure_triangle(expanded: bool, color: gpui::Rgba) -> impl IntoElement {
+    gpui::svg()
+        .data(if expanded {
+            DISCLOSURE_UP_ICON
+        } else {
+            DISCLOSURE_DOWN_ICON
+        })
+        .size(crate::ui_scale::px(9.5))
+        .flex_none()
+        .ml(px(2.0))
+        .text_color(color)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkflowRoleState {
     name: String,
@@ -1352,15 +1368,16 @@ impl Panel {
                 .mt_1()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap_2()
-                .px(px(8.))
-                .py(px(6.))
-                .rounded_lg()
-                .bg(theme.PANEL_BG)
+                .px(px(4.))
+                .py(px(5.))
                 .cursor_pointer()
                 .text_size(crate::ui_scale::px(11.))
-                .text_color(theme.TEXT_DIM)
+                .text_color(if advanced_models_open {
+                    theme.ACCENT
+                } else {
+                    theme.TEXT_DIM
+                })
                 .hover(|el| {
                     el.bg(Theme::global().ACCENT_DIM)
                         .text_color(Theme::global().ACCENT)
@@ -1369,11 +1386,14 @@ impl Panel {
                     this.toggle_advanced_models(cx);
                 }))
                 .child(crate::tr("Advanced: fallback models and manual commands"))
-                .child(if advanced_models_open {
-                    crate::tr("Collapse")
-                } else {
-                    crate::tr("Expand")
-                }),
+                .child(disclosure_triangle(
+                    advanced_models_open,
+                    if advanced_models_open {
+                        theme.ACCENT
+                    } else {
+                        theme.TEXT_DIM
+                    },
+                )),
         );
         if advanced_models_open {
             roles_card = roles_card
@@ -2690,68 +2710,49 @@ fn render_workflow_role_setting_row(
         })
         .flex()
         .items_center()
-        .justify_between()
         .gap_2()
+        .flex_wrap()
         .cursor_pointer()
         .on_click(cx.listener(move |this, _event, _window, cx| {
             this.toggle_workflow_role_expanded(toggle_name.clone(), cx);
         }))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .flex_wrap()
-                .min_w_0()
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::ui_scale::px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.TEXT)
-                        .child(role_title),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .py(px(1.))
-                        .rounded_full()
-                        .bg(theme.HEADER_BG)
-                        .text_size(crate::ui_scale::px(9.5))
-                        .text_color(theme.TEXT_DIM)
-                        .child(access_label),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::ui_scale::px(10.5))
-                        .text_color(theme.TEXT_DIM)
-                        .child(model_summary),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::ui_scale::px(10.5))
-                        .text_color(theme.TEXT_DIM)
-                        .child(format!("· {effort_summary}")),
-                ),
+                .flex_none()
+                .text_size(crate::ui_scale::px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.TEXT)
+                .child(role_title),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px_2()
+                .py(px(1.))
+                .rounded_full()
+                .bg(theme.HEADER_BG)
+                .text_size(crate::ui_scale::px(9.5))
+                .text_color(theme.TEXT_DIM)
+                .child(access_label),
         )
         .child(
             div()
                 .flex_none()
                 .text_size(crate::ui_scale::px(10.5))
-                .text_color(if expanded {
-                    theme.ACCENT
-                } else {
-                    theme.TEXT_DIM
-                })
-                .child(if expanded {
-                    crate::tr("Collapse")
-                } else {
-                    crate::tr("Expand")
-                }),
-        );
+                .text_color(theme.TEXT_DIM)
+                .child(model_summary),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(crate::ui_scale::px(10.5))
+                .text_color(theme.TEXT_DIM)
+                .child(format!("· {effort_summary}")),
+        )
+        .child(disclosure_triangle(
+            expanded,
+            if expanded { theme.ACCENT } else { theme.TEXT_DIM },
+        ));
 
     let mut row = div()
         .debug_selector({

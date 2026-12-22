@@ -104,3 +104,7 @@ pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.3
 
 - `workspace_home.rs` 的项目胶囊和“打开项目文件夹”按钮使用单色线框 `HOME_FOLDER_ICON`（随文字色着色），去掉了黄色 `📁` emoji，首页只保留中性玻璃风格。
 
+## 编排中心透明面与展开指示
+
+- 编排中心是透明面板：`workspace.rs` 对 `panel.is_orchestration()` 跳过面板底色与边框，内容直接浮在壁纸磨砂窗口上，不再出现额外圆角背景残留。
+- 工作角色行和“高级”行改用贴近内容的实心三角形 `disclosure_triangle` 表示折叠/展开（展开朝上、折叠朝下），移除了远端“展开/收起”文字与“高级”整行底色。

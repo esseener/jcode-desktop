@@ -947,6 +947,10 @@ mod publish_panel;
 impl Panel {
     pub(crate) const CHANGELOG_SESSION_ID: &str = "desktop://changelog";
 
+    pub(crate) fn is_orchestration(&self) -> bool {
+        self.orchestration.is_some()
+    }
+
     pub(crate) fn is_changelog(&self) -> bool {
         self.session_id == Self::CHANGELOG_SESSION_ID
     }
