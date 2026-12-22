@@ -8,38 +8,32 @@ use std::path::{Path, PathBuf};
 const BUILTIN_SWARM_PROMPT: &str = include_str!("../../docs/oiio-swarm-prompt.md");
 
 const DEFAULT_ROLE_BLOCK: &str = r#"[agents.orchestration.roles.builder]
-model = "magpie:opencode-go/muse-ember-1.1"
 effort = "high"
 access = "edit"
 description = "唯一实现角色：仅修改分配给你的互斥文件范围，先读现有约定再改，运行最小相关测试；返回改动文件、命令+退出码、风险；不要派发其他 worker。"
 
 [agents.orchestration.roles.judge]
-model = "magpie:agy-cli/gemini-4-neon"
 effort = "xhigh"
 access = "read_only"
 description = "最终验收角色：仅在 L3 高风险、reviewer 与 builder 结论冲突或用户要求严格验收时使用；对照原始需求与证据给出通过/不通过与未验证项。"
 
 [agents.orchestration.roles.oracle]
-model = "magpie:agy-cli/gemini-4-carbon"
 effort = "high"
 access = "read_only"
 description = "升级仲裁角色：仅用于架构决策、连续 2 次修复失败、跨系统/安全/性能高风险判断；只读分析，给出结论、权衡与风险，不写文件。"
 
 [agents.orchestration.roles.reviewer]
-model = "magpie:opencode-go/deepseek-v4.1-flash"
 effort = "high"
 access = "verify"
 description = "验证审查角色：仅用于多文件/核心逻辑改动的集成审查；只读不改文件，检查 diff 并运行验证命令，按严重度返回具体 findings + 命令退出码。"
 
 [agents.orchestration.roles.scout]
-model = "magpie:opencode-go/big-pickle"
 effort = "low"
 access = "read_only"
 description = "只读侦察角色：仅在代码区域/文档不熟悉时使用；精确定位并返回不超过 10 条关键证据（路径:行号+结论），不写方案、不改文件。"
 "#;
 
 const DEFAULT_AGENT_KEYS: &[(&str, &str)] = &[
-    ("swarm_model", "magpie:opencode-go/muse-ember-1.1"),
     ("swarm_effort", "high"),
     ("swarm_root_effort", "high"),
     ("swarm_max_concurrent_agents", "3"),
