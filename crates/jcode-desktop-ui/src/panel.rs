@@ -5693,6 +5693,7 @@ fn append_reasoning(items: &mut Vec<Item>, text: String) {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _render_scope = crate::render_stats::scope("Panel");
+        crate::taskbar::set_panel_busy(window, cx.entity_id(), self.is_busy());
         self.sync_text_scale_generation();
         if std::mem::take(&mut self.focus_pending) {
             self.focus_input(window, cx);

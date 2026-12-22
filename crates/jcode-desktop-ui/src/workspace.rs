@@ -10535,6 +10535,17 @@ impl Render for Workspace {
             self.slots.iter().filter(|slot| !slot.closing).count() == 1,
         );
         Theme::sync_window_background(window, &mut self.window_background);
+        let open_panels: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| !slot.closing)
+            .map(|slot| slot.panel.entity_id())
+            .collect();
+        crate::taskbar::sync_workspace(
+            window,
+            !self.daemon_running.is_empty(),
+            &open_panels,
+        );
         if self.show_sidebar || self.sidebar_hover_open {
             self.refresh_sidebar_panel_metadata(cx);
         }

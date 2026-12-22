@@ -73,3 +73,9 @@ pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.3
 - 严格编排：`%USERPROFILE%\.jcode\swarm-prompt.md`（安装后首次需写入/保留该文件；仓库中的模板见 `docs/oiio-swarm-prompt.md`）。
 - 单会话阅读列宽 860px，多会话保持原生 1120px/自适应。
 - 只使用 Glass 调色板（低高亮、透明表面）。
+
+## 编排中心布局与任务栏运行指示
+
+- 编排中心按卡片分层：当前会话 → 工作角色 → 全局设置 → 运行中的会话。工作角色默认单行摘要（中文职责名、权限、模型、思考强度），点击展开说明、模型选择与思考强度；回退模型与手动 `/review`、`/judge` 命令收在“高级”折叠区。
+- 常见角色名在中文界面映射为侦察 / 执行 / 审查 / 验收 / 顾问，自定义角色名原样显示；description 来自用户配置。
+- 运行态：任意面板 `is_busy()` 或 daemon 存在运行中会话时，通过 `ITaskbarList3::SetProgressState(TBPF_INDETERMINATE)` 在 Windows 任务栏按钮下方显示运行进度动效，全部结束后清除。实现：`crates/jcode-desktop-ui/src/taskbar.rs`、`crates/jcode-desktop-sys/src/taskbar.rs`。

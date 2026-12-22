@@ -4273,6 +4273,7 @@ dependencies = [
  "jcode-sys",
  "libc",
  "tempfile",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4317,6 +4318,7 @@ dependencies = [
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",
+ "raw-window-handle",
  "reqwest 0.12.28",
  "rust-embed",
  "semver",

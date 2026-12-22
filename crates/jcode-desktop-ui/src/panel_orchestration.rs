@@ -263,6 +263,8 @@ struct Runtime {
     config: SwarmConfigState,
     picking_role: Option<AgentRole>,
     picking_workflow_role: Option<String>,
+    expanded_workflow_role: Option<String>,
+    advanced_models_open: bool,
     picking_main_model: bool,
     picker_provider: Option<String>,
     picker_show_all_providers: bool,
@@ -281,6 +283,8 @@ impl Default for Runtime {
             config: SwarmConfigState::load(),
             picking_role: None,
             picking_workflow_role: None,
+            expanded_workflow_role: None,
+            advanced_models_open: false,
             picking_main_model: false,
             picker_provider: None,
             picker_show_all_providers: false,
@@ -400,6 +404,8 @@ impl Panel {
                 config: SwarmConfigState::load(),
                 picking_role: None,
                 picking_workflow_role: None,
+                expanded_workflow_role: None,
+                advanced_models_open: false,
                 picking_main_model: false,
                 picker_provider: None,
                 picker_show_all_providers: false,
@@ -769,6 +775,31 @@ impl Panel {
         cx.notify();
     }
 
+    fn toggle_workflow_role_expanded(&mut self, role_name: String, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                let same = runtime.expanded_workflow_role.as_deref() == Some(role_name.as_str());
+                runtime.expanded_workflow_role = (!same).then_some(role_name);
+                runtime.picking_workflow_role = None;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_advanced_models(&mut self, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.advanced_models_open = !runtime.advanced_models_open;
+                runtime.picking_role = None;
+                runtime.picker_provider = None;
+                runtime.picker_show_all_providers = false;
+            });
+        }
+        cx.notify();
+    }
+
     fn select_workflow_role_model(
         &mut self,
         role_name: String,
@@ -818,6 +849,8 @@ impl Panel {
         let config = &runtime.config;
         let picking_role = runtime.picking_role;
         let picking_workflow_role = runtime.picking_workflow_role.clone();
+        let expanded_workflow_role = runtime.expanded_workflow_role.clone();
+        let advanced_models_open = runtime.advanced_models_open;
         let picking_main_model = runtime.picking_main_model;
         let picker_provider = runtime.picker_provider.clone();
         let picker_show_all_providers = runtime.picker_show_all_providers;
@@ -1230,7 +1263,179 @@ impl Panel {
             );
         }
 
-        // Card 2: global orchestration settings persisted to config.toml.
+        // Card 2: one compact summary line per workflow role. Details open in
+        // place so role names, models, effort, and permissions stay scannable.
+        let mut roles_card = div()
+            .debug_selector(|| "orchestration-roles-card".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .bg(theme.HEADER_BG)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(crate::ui_scale::px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT)
+                            .child(crate::tr("Workflow roles")),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::ui_scale::px(10.5))
+                            .text_color(theme.TEXT_DIM)
+                            .child(crate::tr(
+                                "The main model plans and accepts work; each role below handles one part.",
+                            )),
+                    ),
+            );
+        if config.workflow_roles.is_empty() {
+            roles_card = roles_card.child(
+                div()
+                    .text_size(crate::ui_scale::px(10.5))
+                    .text_color(theme.TEXT_FAINT)
+                    .child(crate::tr(
+                        "No workflow roles configured yet. Add [agents.orchestration.roles.<name>] in config.toml.",
+                    )),
+            );
+        } else {
+            roles_card = roles_card.child(
+                div()
+                    .text_size(crate::ui_scale::px(10.))
+                    .text_color(theme.TEXT_FAINT)
+                    .child(crate::tr(
+                        "Click a role to view its description, model, thinking effort, and permissions",
+                    )),
+            );
+            for (index, role) in config.workflow_roles.iter().enumerate() {
+                let expanded = expanded_workflow_role.as_deref() == Some(role.name.as_str());
+                roles_card = roles_card.child(render_workflow_role_setting_row(
+                    role,
+                    index,
+                    &context,
+                    expanded,
+                    picking_workflow_role.as_deref(),
+                    picking_role,
+                    picker_provider.as_deref(),
+                    picker_show_all_providers,
+                    &runtime.picker_scroll,
+                    cx,
+                ));
+            }
+        }
+        roles_card = roles_card.child(
+            div()
+                .id("orchestration-advanced-models-toggle")
+                .debug_selector(|| "orchestration-advanced-models-toggle".into())
+                .mt_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(8.))
+                .py(px(6.))
+                .rounded_lg()
+                .bg(theme.PANEL_BG)
+                .cursor_pointer()
+                .text_size(crate::ui_scale::px(11.))
+                .text_color(theme.TEXT_DIM)
+                .hover(|el| {
+                    el.bg(Theme::global().ACCENT_DIM)
+                        .text_color(Theme::global().ACCENT)
+                })
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.toggle_advanced_models(cx);
+                }))
+                .child(crate::tr("Advanced: fallback models and manual commands"))
+                .child(if advanced_models_open {
+                    crate::tr("Collapse")
+                } else {
+                    crate::tr("Expand")
+                }),
+        );
+        if advanced_models_open {
+            roles_card = roles_card
+                .child(
+                    div()
+                        .text_size(crate::ui_scale::px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(crate::tr(
+                            "Fallback worker model and manual /review & /judge command models",
+                        )),
+                )
+                .child(render_model_setting_row(
+                    AgentRole::Swarm,
+                    AgentRole::Swarm.label(),
+                    config,
+                    &context,
+                    picking_role,
+                    picker_provider.as_deref(),
+                    picker_show_all_providers,
+                    &runtime.picker_scroll,
+                    cx,
+                ))
+                .child(setting_row(
+                    crate::tr("Subagent thinking effort"),
+                    effort_pill_group(
+                        EffortTarget::Swarm,
+                        Some(config.swarm_effort.as_str()),
+                        cx,
+                    ),
+                ))
+                .child(render_model_setting_row(
+                    AgentRole::Review,
+                    AgentRole::Review.label(),
+                    config,
+                    &context,
+                    picking_role,
+                    picker_provider.as_deref(),
+                    picker_show_all_providers,
+                    &runtime.picker_scroll,
+                    cx,
+                ))
+                .child(setting_row(
+                    crate::tr("Review thinking effort"),
+                    effort_pill_group(
+                        EffortTarget::Review,
+                        config.review_effort.as_deref(),
+                        cx,
+                    ),
+                ))
+                .child(render_model_setting_row(
+                    AgentRole::Judge,
+                    AgentRole::Judge.label(),
+                    config,
+                    &context,
+                    picking_role,
+                    picker_provider.as_deref(),
+                    picker_show_all_providers,
+                    &runtime.picker_scroll,
+                    cx,
+                ))
+                .child(setting_row(
+                    crate::tr("Acceptance thinking effort"),
+                    effort_pill_group(
+                        EffortTarget::Judge,
+                        config.judge_effort.as_deref(),
+                        cx,
+                    ),
+                ));
+        }
+        if let Some(notice) = &notice {
+            roles_card = roles_card.child(
+                div()
+                    .text_size(crate::ui_scale::px(10.5))
+                    .text_color(if notice.ok { theme.OK } else { theme.ERROR })
+                    .child(notice.text.clone()),
+            );
+        }
+
+        // Card 3: global feature switch and concurrency.
         let enabled = config.swarm_enabled;
         let enabled_toggle = div()
             .id("orchestration-swarm-enabled")
@@ -1284,7 +1489,7 @@ impl Panel {
             concurrent_group = concurrent_group.child(pill);
         }
 
-        let mut config_card = div()
+        let config_card = div()
             .debug_selector(|| "orchestration-config-card".into())
             .flex()
             .flex_col()
@@ -1309,7 +1514,7 @@ impl Panel {
                             .text_size(crate::ui_scale::px(10.5))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr(
-                                "Models, thinking depth, and concurrency used when the main agent dispatches subagents",
+                                "Turn swarm orchestration on or off and cap parallel subagents.",
                             )),
                     ),
             )
@@ -1321,112 +1526,6 @@ impl Panel {
                 crate::tr("Max parallel subagents"),
                 concurrent_group,
             ));
-        config_card = config_card.child(
-            div()
-                .mt_1()
-                .text_size(crate::ui_scale::px(10.5))
-                .text_color(theme.TEXT_DIM)
-                .child(crate::tr(
-                    "Workflow roles (configured in [agents.orchestration.roles]; the manager sees these dynamically)",
-                )),
-        );
-        if config.workflow_roles.is_empty() {
-            config_card = config_card.child(
-                div()
-                    .text_size(crate::ui_scale::px(10.5))
-                    .text_color(theme.TEXT_FAINT)
-                    .child(crate::tr(
-                        "No workflow roles configured. Add [agents.orchestration.roles.<name>] entries (model, effort, access, description) in config.toml.",
-                    )),
-            );
-        } else {
-            for (index, role) in config.workflow_roles.iter().enumerate() {
-                config_card = config_card.child(render_workflow_role_setting_row(
-                    role,
-                    index,
-                    &context,
-                    picking_workflow_role.as_deref(),
-                    picking_role,
-                    picker_provider.as_deref(),
-                    picker_show_all_providers,
-                    &runtime.picker_scroll,
-                    cx,
-                ));
-            }
-        }
-        config_card = config_card
-            .child(
-                div()
-                    .mt_1()
-                    .text_size(crate::ui_scale::px(10.5))
-                    .text_color(theme.TEXT_DIM)
-                    .child(crate::tr("Fallback worker model and manual /review & /judge command models")),
-            )
-            .child(render_model_setting_row(
-                AgentRole::Swarm,
-                AgentRole::Swarm.label(),
-                config,
-                &context,
-                picking_role,
-                picker_provider.as_deref(),
-                picker_show_all_providers,
-                &runtime.picker_scroll,
-                cx,
-            ))
-            .child(setting_row(
-                crate::tr("Subagent thinking effort"),
-                effort_pill_group(
-                    EffortTarget::Swarm,
-                    Some(config.swarm_effort.as_str()),
-                    cx,
-                ),
-            ))
-            .child(render_model_setting_row(
-                AgentRole::Review,
-                AgentRole::Review.label(),
-                config,
-                &context,
-                picking_role,
-                picker_provider.as_deref(),
-                picker_show_all_providers,
-                &runtime.picker_scroll,
-                cx,
-            ))
-            .child(setting_row(
-                crate::tr("Review thinking effort"),
-                effort_pill_group(
-                    EffortTarget::Review,
-                    config.review_effort.as_deref(),
-                    cx,
-                ),
-            ))
-            .child(render_model_setting_row(
-                AgentRole::Judge,
-                AgentRole::Judge.label(),
-                config,
-                &context,
-                picking_role,
-                picker_provider.as_deref(),
-                picker_show_all_providers,
-                &runtime.picker_scroll,
-                cx,
-            ))
-            .child(setting_row(
-                crate::tr("Acceptance thinking effort"),
-                effort_pill_group(
-                    EffortTarget::Judge,
-                    config.judge_effort.as_deref(),
-                    cx,
-                ),
-            ));
-        if let Some(notice) = &notice {
-            config_card = config_card.child(
-                div()
-                    .text_size(crate::ui_scale::px(10.5))
-                    .text_color(if notice.ok { theme.OK } else { theme.ERROR })
-                    .child(notice.text.clone()),
-            );
-        }
 
         // Block 3: live session monitor.
         let mut monitor = div()
@@ -1487,6 +1586,7 @@ impl Panel {
             .gap_3()
             .child(header)
             .child(current_card)
+            .child(roles_card)
             .child(config_card)
             .child(monitor);
 
@@ -2212,14 +2312,14 @@ impl EffortTarget {
     }
 }
 
-fn effort_label(value: Option<&'static str>) -> &'static str {
+fn effort_label<'a>(value: Option<&'a str>) -> &'a str {
     match value {
         None => crate::tr("Auto"),
         Some("low") => crate::tr("Low"),
         Some("medium") => crate::tr("Medium"),
         Some("high") => crate::tr("High"),
         Some("xhigh") => crate::tr("XHigh"),
-        Some(other) => crate::tr(other),
+        Some(other) => other,
     }
 }
 
@@ -2404,12 +2504,56 @@ fn render_model_setting_row(
 
 const COMPACT_PROVIDER_LIMIT: usize = 4;
 
-/// Editable row for one user-configured workflow role. The role name, access,
-/// description, model, and effort all come from config; no model is hardcoded.
+/// Friendly label for the built-in role names. Custom names configured by
+/// the user are shown verbatim; model, effort, access, and description always
+/// come from config.
+fn workflow_role_display_name(name: &str) -> String {
+    if jcode_desktop_i18n::is_zh() {
+        let label = match name.trim().to_ascii_lowercase().as_str() {
+            "scout" | "researcher" => Some("侦察"),
+            "builder" | "worker" | "executor" => Some("执行"),
+            "reviewer" => Some("审查"),
+            "judge" => Some("验收"),
+            "oracle" => Some("顾问"),
+            "planner" => Some("规划"),
+            _ => None,
+        };
+        if let Some(label) = label {
+            return label.to_string();
+        }
+    }
+    name.to_string()
+}
+
+fn workflow_role_access_label(access: &str) -> String {
+    match access.trim().to_ascii_lowercase().as_str() {
+        "edit" => crate::tr("Can edit files").to_string(),
+        "verify" => crate::tr("Read + run verification").to_string(),
+        "read_only" | "readonly" | "read-only" => crate::tr("Read-only").to_string(),
+        _ => access.to_string(),
+    }
+}
+
+/// Compact model id for summary rows: keep the model name and any route
+/// suffix, drop the provider grouping segment (`opencode-go/foo` -> `foo`).
+fn compact_model_display_name(model: &str) -> String {
+    let full = model_display_name(model);
+    if let Some((body, rest)) = full.split_once(" (") {
+        let short = body.rsplit('/').next().unwrap_or(body);
+        format!("{short} ({rest}")
+    } else {
+        full.rsplit('/').next().unwrap_or(full.as_str()).to_string()
+    }
+}
+
+/// Collapsible row for one user-configured workflow role. Collapsed it shows
+/// who the role is in one line; expanding reveals the description, model,
+/// effort, and permission boundary.
 fn render_workflow_role_setting_row(
     role: &WorkflowRoleState,
     index: usize,
     context: &OrchestrationContext,
+    expanded: bool,
     picking_workflow_role: Option<&str>,
     _picking_role: Option<AgentRole>,
     picker_provider: Option<&str>,
@@ -2418,14 +2562,21 @@ fn render_workflow_role_setting_row(
     cx: &mut Context<Panel>,
 ) -> impl IntoElement {
     let theme = Theme::global();
-    let role_name = role.name.clone();
+    let role_title = workflow_role_display_name(&role.name);
+    let access_label = workflow_role_access_label(&role.access);
     let current = role.model.clone();
+    let model_summary = match current.as_deref() {
+        Some(model) => compact_model_display_name(model),
+        None => crate::tr("Follow swarm default").to_string(),
+    };
+    let effort_summary = effort_label(role.effort.as_deref());
+    let open = expanded && picking_workflow_role == Some(role.name.as_str());
     let selected_label = match current.as_deref() {
-        Some(model) => format!("{} ▾", model_display_name(model)),
+        Some(model) => format!("{} ▾", compact_model_display_name(model)),
         None => crate::tr("Follow swarm default ▾").to_string(),
     };
-    let open = picking_workflow_role == Some(role.name.as_str());
     let name_for_click = role.name.clone();
+    let toggle_name = role.name.clone();
     let selector = div()
         .id(format!("orchestration-workflow-role-model-{}", role.name))
         .debug_selector({
@@ -2453,45 +2604,76 @@ fn render_workflow_role_setting_row(
         }))
         .child(selected_label);
 
-    let mut label_column = div()
+    let summary = div()
+        .id(format!("orchestration-workflow-role-toggle-{}", role.name))
+        .debug_selector({
+            let name = role.name.clone();
+            move || format!("orchestration-workflow-role-toggle-{name}")
+        })
         .flex()
-        .flex_col()
-        .gap(px(2.))
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.toggle_workflow_role_expanded(toggle_name.clone(), cx);
+        }))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap_2()
+                .flex_wrap()
+                .min_w_0()
                 .child(
                     div()
+                        .flex_none()
                         .text_size(crate::ui_scale::px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.TEXT)
-                        .child(role.name.clone()),
+                        .child(role_title),
                 )
                 .child(
                     div()
+                        .flex_none()
                         .px_2()
                         .py(px(1.))
                         .rounded_full()
-                        .bg(theme.PANEL_BG)
+                        .bg(theme.HEADER_BG)
                         .text_size(crate::ui_scale::px(9.5))
                         .text_color(theme.TEXT_DIM)
-                        .child(format!("access={}", role.access)),
+                        .child(access_label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(crate::ui_scale::px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(model_summary),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(crate::ui_scale::px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(format!("· {effort_summary}")),
                 ),
-        );
-    if let Some(description) = role
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        label_column = label_column.child(
+        )
+        .child(
             div()
-                .text_size(crate::ui_scale::px(10.))
-                .text_color(theme.TEXT_DIM)
-                .child(description.to_string()),
+                .flex_none()
+                .text_size(crate::ui_scale::px(10.5))
+                .text_color(if expanded {
+                    theme.ACCENT
+                } else {
+                    theme.TEXT_DIM
+                })
+                .child(if expanded {
+                    crate::tr("Collapse")
+                } else {
+                    crate::tr("Expand")
+                }),
         );
-    }
 
     let mut row = div()
         .debug_selector({
@@ -2501,17 +2683,60 @@ fn render_workflow_role_setting_row(
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .flex_wrap()
-                .child(label_column)
-                .child(selector),
-        )
-        .child(
+        .p_2()
+        .rounded_lg()
+        .bg(theme.PANEL_BG)
+        .child(summary);
+    if expanded {
+        let description = role
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let role_name_for_option = role.name.clone();
+        let role_name_for_debug = role.name.clone();
+        let mut details = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pl(px(2.))
+            .when_some(description, |el, description| {
+                el.child(
+                    div()
+                        .text_size(crate::ui_scale::px(10.5))
+                        .text_color(theme.TEXT_DIM)
+                        .child(description),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(crate::ui_scale::px(10.5))
+                            .text_color(theme.TEXT_DIM)
+                            .child(crate::tr("Model")),
+                    )
+                    .child(selector),
+            );
+        if open {
+            details = details.child(render_workflow_role_model_options(
+                role.name.clone(),
+                index,
+                &current,
+                context,
+                picker_provider,
+                picker_show_all_providers,
+                picker_scroll,
+                cx,
+            ));
+        }
+        row = row.child(details.child(
             div()
                 .flex()
                 .items_center()
@@ -2519,22 +2744,25 @@ fn render_workflow_role_setting_row(
                 .flex_wrap()
                 .child(
                     div()
+                        .flex_none()
                         .text_size(crate::ui_scale::px(10.5))
                         .text_color(theme.TEXT_DIM)
                         .child(crate::tr("Thinking effort")),
                 )
-                .child(workflow_role_effort_pills(&role.name, role.effort.as_deref(), cx)),
-        );
-    if open {
-        row = row.child(render_workflow_role_model_options(
-            role.name.clone(),
-            index,
-            &current,
-            context,
-            picker_provider,
-            picker_show_all_providers,
-            picker_scroll,
-            cx,
+                .child(workflow_role_effort_pills(
+                    &role_name_for_option,
+                    role.effort.as_deref(),
+                    cx,
+                )),
+        ).child(
+            div()
+                .text_size(crate::ui_scale::px(9.5))
+                .text_color(theme.TEXT_FAINT)
+                .child(format!(
+                    "{}: {}",
+                    crate::tr("Config name"),
+                    role_name_for_debug
+                )),
         ));
     }
     row

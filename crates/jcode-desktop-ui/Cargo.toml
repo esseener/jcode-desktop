@@ -43,6 +43,7 @@ tempfile = "3"
 # when an older host rebuilds only this package, preserving shared GPUI TypeIds.
 libc = { version = "0.2", features = ["extra_traits"] }
 arboard = "3"
+raw-window-handle = "0.6"
 async-channel = "2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }

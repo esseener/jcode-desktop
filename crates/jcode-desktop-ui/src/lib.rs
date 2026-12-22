@@ -38,6 +38,7 @@ mod restart_spawn;
 mod resume_content_search;
 mod sound_events;
 mod sounds;
+mod taskbar;
 mod terminal;
 #[cfg(test)]
 mod test_input;

@@ -7,6 +7,22 @@
 
 pub use jcode_sys::*;
 
+#[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
+pub use taskbar::set_taskbar_progress;
+
+/// Taskbar button state for the top-level window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskbarProgress {
+    None,
+    Indeterminate,
+}
+
+/// No-op taskbar progress on platforms without the Windows taskbar.
+#[cfg(not(windows))]
+pub fn set_taskbar_progress(_hwnd: isize, _progress: TaskbarProgress) {}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
