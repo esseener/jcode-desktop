@@ -168,8 +168,8 @@ jobs:
         with:
           name: jcode-cn-windows-${{ steps.version.outputs.version }}
           path: |
-            dist/windows-cn/Jcode-${{ steps.version.outputs.version }}-windows-x86_64.zip
-            dist/windows-cn/Jcode-${{ steps.version.outputs.version }}-windows-x86_64-cn-setup.exe
+            dist/windows-cn/oiio-${{ steps.version.outputs.version }}-windows-x86_64.zip
+            dist/windows-cn/oiio-${{ steps.version.outputs.version }}-windows-x86_64-cn-setup.exe
             dist/windows-cn/SHA256SUMS-windows
             dist/windows-cn/latest.json
           if-no-files-found: error
@@ -184,12 +184,12 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $tag = "desktop-v$env:VERSION"
           $assets = @(
-            "dist/windows-cn/Jcode-$env:VERSION-windows-x86_64.zip",
-            "dist/windows-cn/Jcode-$env:VERSION-windows-x86_64-cn-setup.exe",
+            "dist/windows-cn/oiio-$env:VERSION-windows-x86_64.zip",
+            "dist/windows-cn/oiio-$env:VERSION-windows-x86_64-cn-setup.exe",
             "dist/windows-cn/SHA256SUMS-windows",
             "dist/windows-cn/latest.json"
           )
-          $title = "Jcode 桌面端（中文版）$env:VERSION"
+          $title = "OiiO 桌面端（中文版）$env:VERSION"
           gh release view $tag --json tagName *> $null
           if ($LASTEXITCODE -ne 0) {
             if ("${{ github.ref }}" -like 'refs/tags/*') {
@@ -216,7 +216,7 @@ jobs:
           $notes = '内置自动更新器（jcode-desktop-updater）读取的最新版本元数据：desktop-latest/latest.json。'
           gh release view $tag --json tagName *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $meta --title 'Jcode 桌面端（中文版）最新版本元数据' --notes $notes --latest=false
+            gh release create $tag $meta --title 'OiiO 最新版本元数据' --notes $notes --latest=false
             if ($LASTEXITCODE -ne 0) { throw '创建 desktop-latest Release 失败' }
           } else {
             gh release upload $tag $meta --clobber

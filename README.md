@@ -1,56 +1,46 @@
-# Jcode Desktop
+# OiiO
 
-A native desktop client for [Jcode](https://github.com/1jehuang/jcode), with AI coding sessions, terminals, and remote machines in one workspace.
+**OiiO** 是基于 [Jcode](https://github.com/1jehuang/jcode) 内核与 Jcode Desktop 打造的中文桌面 AI 编程工作台，面向对话式编程与多角色协作场景。
 
-**[Download](https://jcode.sh/desktop)**
+> **公告**：本仓库 `cn-main` 分支及后续 Releases 已切换为 OiiO 桌面端发布渠道，默认分支同步调整为 `cn-main`。原 Jcode Desktop 历史提交与上游致谢继续保留；后续桌面端按 OiiO 产品节奏维护，内核继续跟随 `esseener/jcode` / 上游 Jcode 更新并按需合并汉化。
 
-- [Compare Desktop releases](https://jcode.sh/releases#visual-desktop) using the same examples in published Linux builds.
-- [User and developer guide](docs/desktop-guide.md)
-- [Product vision](PRODUCT.md)
+## 主要特性
 
-## Single-panel windows
+- **无色磨砂玻璃界面**：中性黑白灰 + 透明度分层，壁纸保持原色，强调色自动从当前壁纸采样
+- **编排中心**：可视化配置角色、模型、思考强度与工具权限；主管拆解需求、角色代理执行、按风险审查/验收
+- **成本优化**：L0-L3 分级路由，简单任务不派发多余代理，昂贵角色只在升级/高风险时触发
+- **额度查看器**：读取 T3 Code 本地缓存展示 Antigravity 与 OpenCode Go 精确额度
+- **中文体验**：完整中文界面与中文状态提示，面向非开发者优化需求拆解与验收报告
+- **Windows 双形态**：便携版 zip 与安装版 setup，安装版包含微信桥接
+- **自动初始化**：首次启动自动写入成本感知编排提示词与默认工作流角色（不包含任何本地模型绑定）
+- **OiiO 品牌资产**：透明底金色 OiiO 图标、自定义窗口/托盘/安装器身份
 
-Run `jcode-desktop --single-panel` for one chat panel in its own native window,
-without the workspace sidebar, tabs, or navigation. Each invocation opens a new
-independent window, even with other Jcode windows already open.
-Run `jcode-desktop --resume` to start that window at the session browser instead,
-with searchable history and a conversation preview.
-See [single-panel mode](docs/single-panel.md) for controls and details.
+## 下载
 
-## Voice input
+最新版本见 **[Releases](https://github.com/esseener/jcode-desktop/releases/latest)**：
 
-Hover over the microphone icon beside the composer to see the platform shortcut.
-Hold the voice key to transcribe live, then release it to let Jev route the
-utterance. Releasing while the microphone is still connecting cancels that attempt.
+- `oiio-<version>-windows-x86_64.zip`：便携版（解压后运行 `OiiO.exe`）
+- `oiio-<version>-windows-x86_64-cn-setup.exe`：安装版（安装到 `%LOCALAPPDATA%\Programs\oiio`）
+- `SHA256SUMS-windows` / `latest.json`：校验与更新元数据
 
-- **Copilot keyboards:** hold the physical Copilot key in the focused Jcode
-  window, including standalone chat windows. On Linux, leave the key unbound in
-  the compositor so both press and release reach that window. Losing focus ends
-  local capture safely. A spawn-only global toggle binding cannot implement
-  push-to-talk and may target the wrong window.
-- **macOS:** hold **Command+Shift+M**. The native global shortcut forwards both
-  edges when available. If another app owns it, the focused-window handler remains.
-- **Click or composer fallback:** click the microphone or press **Ctrl+Shift+V**
-  to start/stop recording without holding a key.
+## 架构与更新策略
 
-Audio streams to Nari. After local transcription, Jev sends or queues agent work,
-performs a supported navigation action, or preserves uncertain input in the draft.
-A persistent decision card shows the questions, Yes probabilities, and result.
-Existing typed text and attachments are preserved. See
-[voice routing](docs/voice-session-navigation.md) for provider setup and limits.
-Explicit `--voice-press` and `--voice-release` commands are available for
-integrations that can deliver both edges to an existing main host.
+- **桌面端**：本仓库（OiiO 自定义分支 `cn-main`），按 OiiO 产品节奏维护并选择性吸收上游有用功能与汉化
+- **内核**：独立仓库 [`esseener/jcode`](https://github.com/esseener/jcode) 的 `cn-main`，持续合并上游 Jcode 更新与 OiiO 内核定制（可配置编排角色、bridge 修复等）
+- 运行时结构：`OiiO.exe` ↔ `jcode-harness-api-bridge.exe` ↔ `jcode.exe`，内核与桌面可独立升级
 
-## Development
+## 开发与打包
 
-With Rust and a sibling [Jcode checkout](https://github.com/1jehuang/jcode):
+维护说明见 [docs/oiio-maintenance.md](docs/oiio-maintenance.md)。
 
-```sh
-cargo run -p jcode-desktop
+```powershell
+# 校验翻译词典
+python scripts/cn-check-i18n.py
+
+# Windows 便携版 + 安装版
+pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.18
 ```
 
-Press **Ctrl+R** to rebuild and hot-reload UI changes.
+## 致谢
 
-Agent sessions opened in this checkout automatically use
-[Desktop self-development mode](docs/desktop-selfdev.md), with a Desktop-specific
-system prompt and `desktop_selfdev` tool, separate from CLI/TUI selfdev.
+基于 [1jehuang/jcode](https://github.com/1jehuang/jcode) 与 [1jehuang/jcode-desktop](https://github.com/1jehuang/jcode-desktop)（MIT License）修改，保留原始版权与许可证。
