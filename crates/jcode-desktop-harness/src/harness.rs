@@ -1621,6 +1621,62 @@ pub fn live_sessions() -> Vec<LiveSession> {
     live_sessions_from(&home, presence)
 }
 
+fn normalize_project_path(path: &str) -> String {
+    let mut normalized = path.trim().replace('\\', "/");
+    while normalized.len() > 1 && normalized.ends_with('/') {
+        normalized.pop();
+    }
+    #[cfg(windows)]
+    normalized.make_ascii_lowercase();
+    normalized
+}
+
+/// Persisted session ids whose working directory is exactly `project_key`.
+/// Used when permanently deleting a hidden project's OiiO history without
+/// touching the directory on disk.
+pub fn session_ids_for_project(project_key: &str) -> Vec<String> {
+    let key = normalize_project_path(project_key);
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let Some(home) = jcode_home() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(home.join("sessions")) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if id.ends_with("-plan") || id.ends_with("-goals") || id.ends_with("-review-state") {
+            continue;
+        }
+        let Some(len) = std::fs::metadata(&path).ok().map(|metadata| metadata.len()) else {
+            continue;
+        };
+        let Some(record) = read_persisted_session(&path, len) else {
+            continue;
+        };
+        if record
+            .working_dir
+            .as_deref()
+            .is_some_and(|dir| normalize_project_path(dir) == key)
+        {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
 /// Best-effort title for a persisted session id, used by Settings to label
 /// hidden sessions without loading the full transcript.
 pub fn persisted_session_title(session_id: &str) -> Option<String> {

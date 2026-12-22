@@ -9400,20 +9400,70 @@ impl Workspace {
                                         .hover(|el| el.bg(Theme::global().PANEL_BG))
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
+                                            cx.listener({
+                                                let key = key.clone();
+                                                move |_, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Err(error) =
+                                                        crate::config::unhide_project(&key)
+                                                    {
+                                                        eprintln!(
+                                                            "failed to restore hidden project: {error}"
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                        .child(if zh { "恢复" } else { "Restore" }),
+                                )
+                                .child({
+                                    let delete_key = key.clone();
+                                    div()
+                                        .id(("settings-delete-project", index))
+                                        .debug_selector(move || {
+                                            format!("settings-delete-project-{index}")
+                                        })
+                                        .flex_none()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .bg(Theme::global().TOOL_BG)
+                                        .text_color(Theme::global().ERROR)
+                                        .hover(|el| el.bg(Theme::global().PANEL_BG))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
                                             cx.listener(move |_, _, _, cx| {
                                                 cx.stop_propagation();
+                                                let session_ids = crate::harness::session_ids_for_project(
+                                                    &delete_key,
+                                                );
+                                                for session_id in session_ids {
+                                                    if let Err(error) = crate::config::delete_hidden_session(
+                                                        &session_id,
+                                                    ) {
+                                                        eprintln!(
+                                                            "failed to delete project session {session_id}: {error}"
+                                                        );
+                                                    }
+                                                }
+                                                let _ = crate::config::set_project_alias(
+                                                    &delete_key,
+                                                    None,
+                                                );
                                                 if let Err(error) =
-                                                    crate::config::unhide_project(&key)
+                                                    crate::config::unhide_project(&delete_key)
                                                 {
                                                     eprintln!(
-                                                        "failed to restore hidden project: {error}"
+                                                        "failed to remove hidden project: {error}"
                                                     );
                                                 }
                                                 cx.notify();
                                             }),
                                         )
-                                        .child(if zh { "恢复" } else { "Restore" }),
-                                )
+                                        .child(if zh { "删除" } else { "Delete" })
+                                })
                         },
                     )),
             );
