@@ -8,12 +8,31 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static AUTH_REFRESH: (Mutex<u64>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 static FORCE_REFRESH: AtomicBool = AtomicBool::new(false);
 static LAST_UPDATED_UNIX_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Sets `REFRESHING` on creation and clears it on drop, including panic
+/// unwind, so a failed or panicking fetch can never leave the UI stuck in
+/// the refreshing state. The flag is passed in so tests can exercise the
+/// guard against a local flag instead of the process-wide one.
+struct RefreshingGuard<'a>(&'a AtomicBool);
+
+impl<'a> RefreshingGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for RefreshingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -826,13 +845,14 @@ fn shared_poller() -> &'static Poller {
                 loop {
                     let generation = *AUTH_REFRESH.0.lock().unwrap();
                     let force_refresh = FORCE_REFRESH.swap(false, Ordering::SeqCst);
-                    REFRESHING.store(true, Ordering::SeqCst);
-                    let fetched = fetch_with_options(force_refresh);
+                    let fetched = {
+                        let _refreshing = RefreshingGuard::new(&REFRESHING);
+                        fetch_with_options(force_refresh)
+                    };
                     if let Some(accounts) = fetched {
                         LAST_UPDATED_UNIX_MS.store(now_unix_ms(), Ordering::SeqCst);
                         shared_poller().publish(accounts);
                     }
-                    REFRESHING.store(false, Ordering::SeqCst);
                     let _ = AUTH_REFRESH.1.wait_timeout_while(
                         AUTH_REFRESH.0.lock().unwrap(),
                         Duration::from_secs(60),
@@ -852,13 +872,82 @@ pub fn fetch() -> Option<Vec<Account>> {
     fetch_with_options(false)
 }
 
+/// Bound on each `jcode` subprocess below. These commands can reach provider
+/// quota endpoints, so the bound must tolerate a slow network, but a hung
+/// child must not hold the refresh state (or this poller thread) forever.
+const ACCOUNT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// Grace for the pipe-reader threads to deliver buffered output after the
+/// child has exited or been reaped.
+const COMMAND_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Run `command` to completion, killing and reaping it once `timeout`
+/// elapses. A timeout is an ordinary `io::Error` of kind `TimedOut`, so
+/// callers keep their existing error handling. Stdout/stderr are drained on
+/// reader threads so a chatty child cannot deadlock against a full pipe
+/// while this thread polls `try_wait`.
+fn output_with_timeout(
+    command: &mut std::process::Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read as _;
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let spawn_reader = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, rx) = channel();
+        if let Some(mut pipe) = pipe {
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = pipe.read_to_end(&mut buffer);
+                let _ = tx.send(buffer);
+            });
+        }
+        rx
+    };
+    let stdout_rx = spawn_reader(
+        child
+            .stdout
+            .take()
+            .map(|stdout| Box::new(stdout) as Box<dyn std::io::Read + Send>),
+    );
+    let stderr_rx = spawn_reader(
+        child
+            .stderr
+            .take()
+            .map(|stderr| Box::new(stderr) as Box<dyn std::io::Read + Send>),
+    );
+    let drain = |rx: Receiver<Vec<u8>>| rx.recv_timeout(COMMAND_DRAIN_TIMEOUT).unwrap_or_default();
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(std::process::Output {
+                status,
+                stdout: drain(stdout_rx),
+                stderr: drain(stderr_rx),
+            });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("command timed out after {timeout:?}; child killed and reaped"),
+            ));
+        }
+        std::thread::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(COMMAND_POLL_INTERVAL),
+        );
+    }
+}
+
 fn fetch_with_options(force_refresh: bool) -> Option<Vec<Account>> {
-    let output = crate::platform::no_console_window(&mut std::process::Command::new(
-        crate::platform::companion_executable("jcode"),
-    ))
-    .args(["auth", "status", "--json"])
-    .output()
-    .ok()?;
+    let mut auth_cmd = std::process::Command::new(crate::platform::companion_executable("jcode"));
+    crate::platform::no_console_window(&mut auth_cmd).args(["auth", "status", "--json"]);
+    let output = output_with_timeout(&mut auth_cmd, ACCOUNT_COMMAND_TIMEOUT).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -870,7 +959,7 @@ fn fetch_with_options(force_refresh: bool) -> Option<Vec<Account>> {
     if force_refresh {
         usage_cmd.env("JCODE_USAGE_FORCE_REFRESH", "1");
     }
-    if let Ok(output) = usage_cmd.output()
+    if let Ok(output) = output_with_timeout(&mut usage_cmd, ACCOUNT_COMMAND_TIMEOUT)
         && output.status.success()
     {
         merge_usage(&mut accounts, &String::from_utf8_lossy(&output.stdout));
@@ -2353,6 +2442,72 @@ mod tests {
         assert!(is_refreshing());
         REFRESHING.store(was_refreshing, Ordering::SeqCst);
         LAST_UPDATED_UNIX_MS.store(was_updated, Ordering::SeqCst);
+    }
+
+    /// 又当子进程替身又当普通（空转）测试：父测试以当前 exe 拉起本测试，
+    /// 靠环境变量区分挂住模式与快速模式，避免依赖平台外部命令。
+    #[test]
+    fn command_timeout_helper_child() {
+        match std::env::var("JCODE_ACCOUNT_CMD_TEST_MODE").as_deref() {
+            Ok("hang") => std::thread::sleep(Duration::from_secs(10)),
+            Ok("quick") => println!("account-command-ok"),
+            _ => {}
+        }
+    }
+
+    fn test_child_command(mode: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .env("JCODE_ACCOUNT_CMD_TEST_MODE", mode)
+            .args([
+                "--exact",
+                "accounts::tests::command_timeout_helper_child",
+                "--nocapture",
+                "--test-threads=1",
+            ]);
+        command
+    }
+
+    #[test]
+    fn command_output_times_out_kills_and_reaps_hung_child() {
+        let started = std::time::Instant::now();
+        let error =
+            output_with_timeout(&mut test_child_command("hang"), Duration::from_millis(150))
+                .expect_err("挂住的子进程必须在超时后返回错误，而不是无限等待");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "超时路径应杀掉并回收子进程，实际耗时 {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn command_output_returns_fast_child_output() {
+        let output = output_with_timeout(&mut test_child_command("quick"), Duration::from_secs(10))
+            .unwrap();
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("account-command-ok"),
+            "stdout 应透传子进程输出"
+        );
+    }
+
+    #[test]
+    fn refreshing_guard_resets_flag_on_drop_and_on_panic_unwind() {
+        let flag = AtomicBool::new(false);
+        {
+            let _guard = RefreshingGuard::new(&flag);
+            assert!(flag.load(Ordering::SeqCst));
+        }
+        assert!(!flag.load(Ordering::SeqCst), "正常返回后标志必须复位");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = RefreshingGuard::new(&flag);
+            assert!(flag.load(Ordering::SeqCst));
+            panic!("模拟 fetch 中 panic");
+        }));
+        assert!(unwound.is_err());
+        assert!(!flag.load(Ordering::SeqCst), "panic unwind 后标志必须复位");
     }
 
     #[test]
