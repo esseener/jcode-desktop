@@ -1251,7 +1251,7 @@ impl Workspace {
                         div()
                             .text_size(crate::ui_scale::px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child("Jcode Desktop"),
+                            .child("oiio"),
                     ),
             )
             .child(

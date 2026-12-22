@@ -79,7 +79,7 @@ impl Panel {
         }
         match command {
             "/version" if args.is_empty() => self.items.push(Item::Assistant(format!(
-                "Jcode Desktop {}\n\nRevision: `{}`\n\n{}\n\nPlatform: `{}/{}`",
+                "oiio {}\n\nRevision: `{}`\n\n{}\n\nPlatform: `{}/{}`",
                 crate::build_info::version(), crate::build_info::revision(), crate::build_info::age(),
                 std::env::consts::OS, std::env::consts::ARCH
             ))),

@@ -9592,9 +9592,9 @@ impl Workspace {
                             .items_center()
                             .gap_2()
                             .child(if jcode_desktop_i18n::is_zh() {
-                                "关于 Jcode"
+                                "关于 oiio"
                             } else {
-                                "About Jcode"
+                                "About oiio"
                             })
                             .child(
                                 div()

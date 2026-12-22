@@ -19,12 +19,12 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "Jcode"
-            VALUE "FileDescription", "Jcode Desktop"
+            VALUE "CompanyName", "oiio"
+            VALUE "FileDescription", "oiio"
             VALUE "FileVersion", "0.8.2"
             VALUE "InternalName", "jcode-desktop"
             VALUE "OriginalFilename", "jcode-desktop.exe"
-            VALUE "ProductName", "Jcode Desktop"
+            VALUE "ProductName", "oiio"
             VALUE "ProductVersion", "0.8.2"
         END
     END

@@ -7,7 +7,7 @@
 
 pub(crate) const ENTRIES: &[(&str, &str)] = &[
     ("A quick look at what’s changed in Jcode Desktop.", "快速了解 Jcode Desktop 的最新变化。"),
-    ("About Jcode", "关于 Jcode"),
+    ("About oiio", "关于 oiio"),
     ("Alias for /account", "/account 的别名"),
     ("Alias for /cls", "/cls 的别名"),
     ("Alias for /collapse-process", "/collapse-process 的别名"),
@@ -70,9 +70,9 @@ pub(crate) const ENTRIES: &[(&str, &str)] = &[
     ("Full width / restore", "全宽 / 还原"),
     ("GETTING STARTED", "入门指南"),
     ("Generate a shareable usage report + dashboard image", "生成可分享的用量报告与仪表盘图片"),
-    ("Hide Jcode", "隐藏 Jcode"),
     ("Hide Others", "隐藏其他"),
     ("Hide identifying interface metadata", "隐藏可识别身份的界面元数据"),
+    ("Hide oiio", "隐藏 oiio"),
     ("Highlights", "亮点"),
     ("Improvements", "改进"),
     ("Included in this build since your last visit.", "自你上次访问以来，此版本包含的变更。"),
@@ -118,7 +118,7 @@ pub(crate) const ENTRIES: &[(&str, &str)] = &[
     ("Paste", "粘贴"),
     ("Poke model to resume with incomplete todos", "提醒模型继续处理未完成的待办"),
     ("Quit", "退出"),
-    ("Quit Jcode", "退出 Jcode"),
+    ("Quit oiio", "退出 oiio"),
     ("Reach this session from another machine", "从另一台机器访问此会话"),
     ("Rebuild and hot-reload the Desktop UI", "重建并热重载桌面端界面"),
     ("Record a bounded debug snapshot timeline (JSONL)", "记录有界调试快照时间线（JSONL）"),

@@ -319,7 +319,7 @@ impl Render for HostFallback {
 /// Windows behavior while the tab row shares the caption row (#5).
 fn titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
-        title: Some("Jcode".into()),
+        title: Some("oiio".into()),
         appears_transparent: true,
         traffic_light_position: Some(Point {
             x: px(16.0),
