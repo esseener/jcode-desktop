@@ -23,7 +23,7 @@ use super::*;
 /// Duration of the ease-out that brings each growth step into view. Shorter
 /// than the reveal's release interval, so the view comes to rest between
 /// streamed blocks instead of drifting continuously.
-const GLIDE: f32 = 0.18;
+const GLIDE: f32 = 0.15;
 /// The least the live tail may trail the true end while streaming. The bound
 /// scales up with the viewport so one tall card glides instead of jumping.
 const MAX_LAG_PX: f32 = 240.0;

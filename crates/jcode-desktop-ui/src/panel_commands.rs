@@ -148,20 +148,23 @@ impl Panel {
             }
             "/colors" | "/color" => {
                 use crate::theme::{Theme, ThemePreset};
+                let only = ThemePreset::Glass;
                 if args.is_empty() || args == "list" {
-                    let choices = ThemePreset::ALL.iter().map(|preset| format!("- `{}`: {}", preset.id(), preset.label())).collect::<Vec<_>>().join("\n");
-                    self.items.push(Item::Assistant(format!("Current Desktop theme: `{}`.\n\nUse `/colors <theme-id>` to apply and save a theme.\n\n{choices}", Theme::active_preset().id())));
-                } else if let Some(preset) = ThemePreset::ALL.iter().copied().find(|preset| preset.id() == args) {
-                    match crate::config::persist_theme(preset.id()) {
+                    self.items.push(Item::Assistant(format!(
+                        "Current Desktop theme: `{}`.\n\noiio uses the single Glass palette; other built-in presets are retired. Use `/colors glass` to reset.",
+                        Theme::active_preset().id()
+                    )));
+                } else if args == only.id() {
+                    match crate::config::persist_theme(only.id()) {
                         Ok(()) => {
-                            Theme::select(preset);
-                            self.items.push(Item::Assistant(format!("Desktop theme set to **{}**.", preset.label())));
+                            Theme::select(only);
+                            self.items.push(Item::Assistant(format!("Desktop theme set to **{}**.", only.label())));
                             cx.refresh_windows();
                         }
                         Err(error) => self.items.push(Item::Error(format!("Could not save theme: {error}"))),
                     }
                 } else {
-                    self.items.push(Item::Error("Unknown Desktop theme. Use `/colors list` to see exact theme IDs.".into()));
+                    self.items.push(Item::Error("oiio uses only the Glass theme. Use `/colors glass`.".into()));
                 }
             }
             "/terminal-setup" if args.is_empty() => self.items.push(Item::Assistant(

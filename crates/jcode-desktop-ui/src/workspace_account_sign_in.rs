@@ -1682,7 +1682,8 @@ impl Workspace {
             } else {
                 gpui::transparent_black().into()
             });
-        for (index, preset) in ThemePreset::ALL.into_iter().enumerate() {
+        // oiio ships a single Glass palette; keep the picker as a single swatch.
+        for (index, preset) in [ThemePreset::Glass].into_iter().enumerate() {
             grid = grid.child(
                 div()
                     .id(("account-theme", index))

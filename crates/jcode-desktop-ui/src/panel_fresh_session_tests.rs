@@ -31,9 +31,9 @@ fn fresh_session_composer_is_centered_compact_and_stable_while_typing(
         let input = vcx.debug_bounds("prompt-input").expect("input paints");
         // Same compact docked shape as a started conversation.
         assert!(input.size.height < px(crate::input::SPACIOUS_MIN_HEIGHT));
-        assert!(input.size.width <= px(1120.));
+        assert!(input.size.width <= px(860.));
         assert!(
-            input.size.width >= (fresh.size.width - px(40.)).min(px(1100.)),
+            input.size.width >= (fresh.size.width - px(40.)).min(px(860.)),
             "the composer should use the available width up to its readable limit"
         );
         assert!(input.left() >= fresh.left() && input.right() <= fresh.right());

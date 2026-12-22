@@ -374,24 +374,21 @@ fn theme_swatches_apply_and_onboarding_has_no_telemetry_or_subscribe(
         "themes start folded"
     );
     click(vcx, "account-theme-toggle");
-    let original = Theme::active_preset();
-    let target = crate::theme::ThemePreset::ALL
-        .into_iter()
-        .position(|preset| preset != Theme::active_preset())
-        .unwrap();
-    click(
-        vcx,
-        Box::leak(format!("account-theme-{target}").into_boxed_str()),
+    assert!(vcx.debug_bounds("account-theme-grid").is_some());
+    assert!(
+        vcx.debug_bounds("account-theme-0").is_some(),
+        "the Glass swatch is present"
     );
-    assert_eq!(
-        Theme::active_preset(),
-        crate::theme::ThemePreset::ALL[target]
+    assert!(
+        vcx.debug_bounds("account-theme-1").is_none(),
+        "oiio exposes only the Glass palette"
     );
+    click(vcx, "account-theme-0");
+    assert_eq!(Theme::active_preset(), crate::theme::ThemePreset::Glass);
     // Telemetry keeps its default, and there is no Subscribe upsell here.
     assert!(vcx.debug_bounds("account-telemetry-menu").is_none());
     assert!(vcx.debug_bounds("account-sign-in-subscribe").is_none());
     workspace.read_with(vcx, |w, _| assert!(w.account_sign_in.visible));
-    Theme::select(original);
 }
 
 #[gpui::test]
@@ -400,41 +397,23 @@ fn theme_hover_previews_before_and_after_a_click(cx: &mut gpui::TestAppContext) 
     let (workspace, vcx) = setup(cx);
     click(vcx, "account-theme-toggle");
     let original = Theme::active_preset();
-    let all = crate::theme::ThemePreset::ALL;
-    let others: Vec<usize> = (0..all.len()).filter(|&i| all[i] != original).collect();
-    let hover = |vcx: &mut gpui::VisualTestContext, index: usize| {
-        let selector: &'static str = Box::leak(format!("account-theme-{index}").into_boxed_str());
-        let bounds = vcx.debug_bounds(selector).expect(selector);
-        vcx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
-        vcx.run_until_parked();
-    };
-    hover(vcx, others[0]);
-    assert_eq!(
-        Theme::active_preset(),
-        all[others[0]],
-        "hover previews before any click"
-    );
-    let picked: &'static str = Box::leak(format!("account-theme-{}", others[1]).into_boxed_str());
-    click(vcx, picked);
-    assert_eq!(Theme::active_preset(), all[others[1]]);
-    hover(vcx, others[0]);
-    assert_eq!(
-        Theme::active_preset(),
-        all[others[0]],
-        "hover still previews after a click"
-    );
+    assert_eq!(original, crate::theme::ThemePreset::Glass);
+    let bounds = vcx.debug_bounds("account-theme-0").expect("glass swatch");
+    vcx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert_eq!(Theme::active_preset(), original, "hover keeps Glass active");
+    click(vcx, "account-theme-0");
+    assert_eq!(Theme::active_preset(), original);
     let heading = vcx.debug_bounds("account-sign-in-brand").unwrap();
     vcx.simulate_mouse_move(heading.center(), None, gpui::Modifiers::default());
     vcx.run_until_parked();
-    assert_eq!(
-        Theme::active_preset(),
-        all[others[1]],
-        "leaving the swatches returns to the clicked theme"
-    );
+    assert_eq!(Theme::active_preset(), original);
     workspace.read_with(vcx, |w, _| {
-        assert_eq!(w.account_sign_in.theme_picked, Some(all[others[1]]))
+        assert_eq!(
+            w.account_sign_in.theme_picked,
+            Some(crate::theme::ThemePreset::Glass)
+        )
     });
-    Theme::select(original);
 }
 
 fn field_text(workspace: &Entity<Workspace>, vcx: &mut gpui::VisualTestContext) -> String {

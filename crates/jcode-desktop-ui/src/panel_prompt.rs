@@ -468,7 +468,7 @@ impl Panel {
                     div()
                         .relative()
                         .w_full()
-                        .max_w(px(1120.))
+                        .max_w(crate::panel::column_max_width())
                         .mx_auto()
                         .child(prompt)
                         // Outside the prompt's scroll clip so the soft edge

@@ -1020,7 +1020,7 @@ impl Panel {
                         div()
                             .relative()
                             .w_full()
-                            .max_w(px(1120.))
+                            .max_w(crate::panel::column_max_width())
                             .mx_auto()
                             .flex()
                             .flex_col()

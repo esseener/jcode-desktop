@@ -122,7 +122,7 @@ fn super_shift_s_toggles_showcase_cue_from_root_and_composer(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn super_shift_t_cycles_all_theme_presets_from_root_and_composer(cx: &mut gpui::TestAppContext) {
+fn super_shift_t_keeps_glass_theme_from_root_and_composer(cx: &mut gpui::TestAppContext) {
     // Theme selection is process-global. Restore it even if an assertion fails.
     // config::persist_theme is a no-op in unit tests, so no user config is written.
     struct RestoreTheme(ThemePreset);
@@ -136,15 +136,15 @@ fn super_shift_t_cycles_all_theme_presets_from_root_and_composer(cx: &mut gpui::
     let (workspace, vcx, commands) = setup(cx);
     for composer in [false, true] {
         focus(&workspace, vcx, composer);
-        let initial = Theme::active_preset();
-        let mut expected = initial;
-        for _ in ThemePreset::ALL {
-            expected = expected.next();
+        for _ in 0..3 {
             dispatch_keystrokes(vcx, "super-shift-t");
-            assert_eq!(Theme::active_preset(), expected, "composer={composer}");
+            assert_eq!(
+                Theme::active_preset(),
+                ThemePreset::Glass,
+                "composer={composer}"
+            );
             assert_painted(vcx, "workspace-canvas");
         }
-        assert_eq!(Theme::active_preset(), initial, "theme cycle wraps");
     }
     assert!(commands.try_recv().is_err());
 }

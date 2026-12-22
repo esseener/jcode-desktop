@@ -17828,7 +17828,6 @@ mod tests {
         let _theme = crate::theme::test_theme_lock();
         cx.update(|cx| crate::bind_workspace_keys(cx));
         let original = Theme::active_preset();
-        Theme::select(ThemePreset::WarmNeutral);
         let (workspace, vcx) =
             cx.add_window_view(|_, cx| Workspace::for_test(learning::Coach::new(), cx));
         workspace.update(vcx, |workspace, cx| {
@@ -17841,41 +17840,17 @@ mod tests {
         click_sidebar_navigation(&workspace, vcx, "sidebar-theme-tab");
         assert!(vcx.debug_bounds("theme-settings").is_some());
         assert!(vcx.debug_bounds("sidebar-session-list").is_none());
-        let selectors = [
-            "theme-preset-0",
-            "theme-preset-1",
-            "theme-preset-2",
-            "theme-preset-3",
-            "theme-preset-4",
-            "theme-preset-5",
-            "theme-preset-6",
-            "theme-preset-7",
-            "theme-preset-8",
-            "theme-preset-9",
-            "theme-preset-10",
-            "theme-preset-11",
-            "theme-preset-12",
-            "theme-preset-13",
-            "theme-preset-14",
-            "theme-preset-15",
-            "theme-preset-16",
-            "theme-preset-17",
-        ];
-        assert_eq!(selectors.len(), ThemePreset::ALL.len());
-        for (selector, preset) in selectors.into_iter().zip(ThemePreset::ALL) {
-            let bounds = vcx
-                .debug_bounds(selector)
-                .expect("every preset has a picker row");
-            vcx.simulate_click(bounds.center(), gpui::Modifiers::default());
-            vcx.run_until_parked();
-            assert_eq!(Theme::active_preset(), preset);
-        }
-        let light = vcx
-            .debug_bounds("theme-preset-3")
-            .expect("all presets paint");
-        vcx.simulate_click(light.center(), gpui::Modifiers::default());
+        // oiio ships only the Glass palette.
+        let glass = vcx
+            .debug_bounds("theme-preset-0")
+            .expect("Glass paints in the theme tab");
+        assert!(
+            vcx.debug_bounds("theme-preset-1").is_none(),
+            "retired presets are hidden"
+        );
+        vcx.simulate_click(glass.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
-        assert_eq!(Theme::active_preset(), ThemePreset::NeutralLight);
+        assert_eq!(Theme::active_preset(), ThemePreset::Glass);
         assert!(vcx.debug_bounds("theme-settings").is_some());
         assert!(vcx.debug_bounds("theme-picker-button").is_none());
 
@@ -17883,7 +17858,8 @@ mod tests {
         // action must bubble out of that focused composer rather than typing.
         vcx.simulate_keystrokes("super-shift-t");
         vcx.run_until_parked();
-        assert_eq!(Theme::active_preset(), ThemePreset::NeutralLight.next());
+        assert_eq!(Theme::active_preset(), ThemePreset::Glass);
+        assert!(vcx.debug_bounds("theme-settings").is_some());
         Theme::select(original);
     }
 

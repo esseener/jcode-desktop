@@ -1,8 +1,8 @@
 //! Panel: one Jcode session as a spatial card with a live transcript.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -383,14 +383,18 @@ const PROCESS_GROUP_TOOL: &str = "__process_group";
 
 /// oiio: when only one session is open, keep the reading column narrower and
 /// centered (OpenCode-like). Multi-session layouts keep the native width.
-static SOLO_COLUMN: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn set_solo_column(solo: bool) {
-    SOLO_COLUMN.store(solo, Ordering::Relaxed);
+/// Thread-local so parallel windows/tests never leak layout state into each
+/// other; `Workspace::render` sets it before rendering its panels.
+thread_local! {
+    static SOLO_COLUMN: Cell<bool> = const { Cell::new(false) };
 }
 
-fn column_max_width() -> gpui::Pixels {
-    if SOLO_COLUMN.load(Ordering::Relaxed) {
+pub(crate) fn set_solo_column(solo: bool) {
+    SOLO_COLUMN.with(|cell| cell.set(solo));
+}
+
+pub(crate) fn column_max_width() -> gpui::Pixels {
+    if SOLO_COLUMN.with(Cell::get) {
         px(860.0)
     } else {
         px(1120.0)
@@ -10241,7 +10245,10 @@ mod tests {
                         input: 100_000,
                         output: 8_000,
                         cache_read_input: Some(28_000),
+                        prompt_tokens: None,
                         cache_creation_input: None,
+                        cache_write_ttls: None,
+                        pricing: None,
                         effective_budget: None,
                     },
                     cx,

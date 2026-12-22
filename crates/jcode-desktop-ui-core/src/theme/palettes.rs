@@ -501,7 +501,7 @@ pub(super) fn glass() -> Theme {
     theme.CODE_BORDER = rgba_c(0xffffff1a);
     theme.INPUT_BORDER = rgba_c(0xffffff29);
     theme.ACCENT_DIM = rgba_c(0xffffff1c);
-    theme.USER_BG = rgba_c(0x23262d80);
+    theme.USER_BG = rgb_c(0x1e2127);
     theme.PROMPT_TINT_STRENGTH = 0.0;
     theme.TEXT_USER = rgb_c(0xffffff);
     theme.HEADING = rgb_c(0xffffff);

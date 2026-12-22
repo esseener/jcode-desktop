@@ -99,7 +99,7 @@ impl Panel {
                     .debug_selector(|| "pinned-todo-details-paper".into())
                     .w_full()
                     .min_w_0()
-                    .max_w(px(1120.))
+                    .max_w(crate::panel::column_max_width())
                     .mx_auto()
                     .rounded_xl()
                     .border_1()
