@@ -66,7 +66,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 LZMANumBlockThreads=4
 SetupIconFile=jcode.ico
-UninstallDisplayIcon={app}\jcode-desktop.exe
+UninstallDisplayIcon={app}\OiiO.exe
 CloseApplications=no
 RestartApplications=no
 ; *.exe 覆盖 jcode-desktop.exe、jcode.exe、jcode-harness-api-bridge.exe
@@ -75,7 +75,7 @@ CloseApplicationsFilter=*.exe
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
 WizardStyle=modern
-UsePreviousAppDir=yes
+UsePreviousAppDir=no
 UsePreviousTasks=yes
 ; 让 Inno Setup 在安装/覆盖升级结束时调用 SHChangeNotify(SHCNE_ASSOCCHANGED)，
 ; 通知 Windows Explorer 立即刷新桌面与开始菜单快捷方式图标缓存。
@@ -93,29 +93,35 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 CreateDesktopIcon=创建桌面快捷方式(&D)
 AdditionalIcons=附加快捷方式：
 LaunchProgram=立即启动 oiio
-UninstallDisplayName=oiio
+UninstallDisplayName=OiiO
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-Source: "{#SourceDir}\jcode-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\OiiO.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\jcode.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\jcode-harness-api-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\jcode-desktop.exe.manifest"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\Jcode.png"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\OiiO.exe.manifest"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\OiiO.png"; DestDir: "{app}"; Flags: ignoreversion
 ; 可选的微信 iLink 桥接程序：按需在设置中启用，未启用时零运行时开销。
 ; 未传入 /DWeixinBridgeExe 时自动跳过，.iss 仍可独立编译。
 #ifdef WeixinBridgeExe
 Source: "{#WeixinBridgeExe}"; DestDir: "{app}"; DestName: "jcode-weixin-bridge.exe"; Flags: ignoreversion
 #endif
 
+[InstallDelete]
+Type: files; Name: "{autoprograms}\Jcode*.lnk"
+Type: files; Name: "{autoprograms}\oiio*.lnk"
+Type: files; Name: "{autodesktop}\Jcode*.lnk"
+Type: files; Name: "{autodesktop}\oiio*.lnk"
+
 [Icons]
-Name: "{autoprograms}\oiio"; Filename: "{app}\jcode-desktop.exe"; IconFilename: "{app}\jcode-desktop.exe"; IconIndex: 0
-Name: "{autodesktop}\oiio"; Filename: "{app}\jcode-desktop.exe"; IconFilename: "{app}\jcode-desktop.exe"; IconIndex: 0; Tasks: desktopicon
+Name: "{autoprograms}\OiiO"; Filename: "{app}\OiiO.exe"; IconFilename: "{app}\OiiO.exe"; IconIndex: 0
+Name: "{autodesktop}\OiiO"; Filename: "{app}\OiiO.exe"; IconFilename: "{app}\OiiO.exe"; IconIndex: 0; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\jcode-desktop.exe"; Description: "{cm:LaunchProgram}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\OiiO.exe"; Description: "{cm:LaunchProgram}"; Flags: nowait postinstall skipifsilent
 
 [Messages]
 ; 这些中文文案在两种语言路径下都生效：
@@ -193,6 +199,7 @@ ConfirmDeleteSharedFileTitle=删除共享文件？
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode-desktop.exe"; Flags: runhidden; RunOnceId: "kill-desktop"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM oiio-desktop.exe"; Flags: runhidden; RunOnceId: "kill-oiio-desktop"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM OiiO.exe"; Flags: runhidden; RunOnceId: "kill-oiio-exe"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode-weixin-bridge.exe"; Flags: runhidden; RunOnceId: "kill-weixin"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode-harness-api-bridge.exe"; Flags: runhidden; RunOnceId: "kill-bridge"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode.exe"; Flags: runhidden; RunOnceId: "kill-engine"
@@ -209,10 +216,24 @@ begin
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM oiio-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM OiiO.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode-weixin-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode-harness-api-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Sleep(400);
   end;
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  LegacyDir: String;
+  Ignored: Boolean;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    LegacyDir := ExpandConstant('{localappdata}\Programs\Jcode');
+    if CompareText(LegacyDir, ExpandConstant('{app}')) <> 0 then
+      Ignored := DelTree(LegacyDir, True, True, True);
+  end;
 end;

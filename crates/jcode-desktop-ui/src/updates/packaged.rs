@@ -25,7 +25,8 @@ static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static RELAUNCH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 pub(crate) fn supported() -> bool {
-    jcode_desktop_updater::Target::current().is_ok()
+    !super::custom_build()
+        && jcode_desktop_updater::Target::current().is_ok()
         && crate::update_entry::release_version().is_some()
 }
 

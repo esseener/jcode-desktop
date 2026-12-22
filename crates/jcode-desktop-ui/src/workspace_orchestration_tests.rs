@@ -79,6 +79,15 @@ fn shortcut_opens_one_orchestration_panel_and_reuses_it(cx: &mut gpui::TestAppCo
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("orchestration-list").is_some());
     assert!(vcx.debug_bounds("orchestration-status-0-running").is_some());
+    assert!(
+        vcx.debug_bounds("orchestration-status-1-idle").is_none(),
+        "finished idle sessions without todos stay collapsed"
+    );
+    let toggle = vcx
+        .debug_bounds("orchestration-toggle-idle-sessions")
+        .expect("idle-session toggle paints");
+    vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
     assert!(vcx.debug_bounds("orchestration-status-1-idle").is_some());
     // The panel is a normal slot and restores from the workspace snapshot.
     let snapshot = panel.read_with(vcx, |panel, cx| panel.snapshot(cx));

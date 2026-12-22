@@ -8,9 +8,10 @@ import subprocess
 import tarfile
 import zipfile
 
-BINARIES = {"jcode-desktop", "jcode", "jcode-harness-api-bridge"}
-EXPECTED_UNIX = BINARIES | {"jcode.desktop", "jcode.png"}
-EXPECTED_WINDOWS = {name + ".exe" for name in BINARIES} | {"Jcode.png", "jcode-desktop.exe.manifest"}
+UNIX_BINARIES = {"jcode-desktop", "jcode", "jcode-harness-api-bridge"}
+WINDOWS_BINARIES = {"OiiO", "jcode", "jcode-harness-api-bridge"}
+EXPECTED_UNIX = UNIX_BINARIES | {"jcode.desktop", "jcode.png"}
+EXPECTED_WINDOWS = {name + ".exe" for name in WINDOWS_BINARIES} | {"OiiO.png", "OiiO.exe.manifest"}
 TARGETS = {
     "x86_64-unknown-freebsd": ("ELF", 62, None),
     "x86_64-unknown-linux-gnu": ("ELF", 62, "amd64"),
@@ -58,7 +59,7 @@ def verify_binary(stream, target):
 
 def verify_members(members, open_member, target, windows=False):
     expected = EXPECTED_WINDOWS if windows else EXPECTED_UNIX
-    binaries = {name + ".exe" for name in BINARIES} if windows else BINARIES
+    binaries = {name + ".exe" for name in WINDOWS_BINARIES} if windows else UNIX_BINARIES
     found = set()
     for name, member in members:
         basename = pathlib.PurePosixPath(name).name

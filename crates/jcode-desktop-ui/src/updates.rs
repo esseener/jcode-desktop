@@ -122,6 +122,13 @@ pub fn user_check_visible() -> bool {
     settled.elapsed() < CHECK_FEEDBACK
 }
 
+/// oiio Chinese packages use their own version suffix. Upstream's packaged
+/// updater expects official Jcode asset names and would replace the renamed
+/// app, so those builds stay on the explicit merge + repackage lane.
+pub(crate) fn custom_build() -> bool {
+    crate::update_entry::RELEASE_VERSION.contains("-cn.")
+}
+
 /// Whether this process runs from a Cargo checkout rather than an install.
 pub fn is_source_build() -> bool {
     static SOURCE: OnceLock<bool> = OnceLock::new();
@@ -224,6 +231,12 @@ pub fn ensure_release_check() {
         }
         return;
     }
+    if custom_build() {
+        *state = ReleaseStatus::Current {
+            latest: env!("JCODE_DESKTOP_VERSION").to_string(),
+        };
+        return;
+    }
     // Render tests run from Cargo test executables, not a packaged release.
     // Never let a unit test start external network work.
     if cfg!(test) || source_build() {
@@ -266,6 +279,14 @@ pub fn check_release_now() {
                 &std::env::var("JCODE_DESKTOP_SCREENSHOT_RELEASE_STATUS")
                     .unwrap_or_else(|_| "current".into()),
             );
+            drop(state);
+            note_change();
+            return;
+        }
+        if custom_build() {
+            *state = ReleaseStatus::Current {
+                latest: env!("JCODE_DESKTOP_VERSION").to_string(),
+            };
             drop(state);
             note_change();
             return;

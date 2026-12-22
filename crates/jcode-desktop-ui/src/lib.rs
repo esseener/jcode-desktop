@@ -82,7 +82,7 @@ pub(crate) fn init_harness() {
     jcode_desktop_harness::set_client_version(build_info::VERSION);
 }
 
-pub const APP_ID: &str = "jcode-desktop";
+pub const APP_ID: &str = "oiio.desktop";
 
 /// `jcode-desktop --restart-all-worker`: the detached process behind
 /// `/restart-all`. Returns `None` for every other launch.

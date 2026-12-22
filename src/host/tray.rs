@@ -116,9 +116,9 @@ mod windows {
         // match the language chosen in Settings.
         let _ = jcode_desktop_ui_core::config::get();
         let tooltip: &'static str = if jcode_desktop_i18n::is_zh() {
-            "Jcode 桌面端"
+            "OiiO"
         } else {
-            "Jcode Desktop"
+            "OiiO"
         };
         let thread = thread::Builder::new()
             .name("jcode-tray".into())
@@ -196,8 +196,8 @@ mod windows {
         events: async_channel::Sender<TrayEvent>,
         tooltip: &str,
     ) -> std::result::Result<HWND, String> {
-        let class_name = wide("JcodeDesktopTrayWindow");
-        let window_title = wide("Jcode Desktop Tray");
+        let class_name = wide("OiiOTrayWindow");
+        let window_title = wide("OiiO Tray");
         let taskbar_created = wide("TaskbarCreated");
 
         // SAFETY: GetModuleHandleW(NULL) queries this process's module handle
@@ -467,9 +467,9 @@ mod windows {
             return;
         }
         let (show_text, hide_text, quit_text) = if jcode_desktop_i18n::is_zh() {
-            ("显示主窗口", "隐藏到托盘", "退出 Jcode")
+            ("显示主窗口", "隐藏到托盘", "退出 OiiO")
         } else {
-            ("Show Jcode", "Hide to Tray", "Quit Jcode")
+            ("Show OiiO", "Hide to Tray", "Quit OiiO")
         };
         let show_label = wide(show_text);
         let hide_label = wide(hide_text);

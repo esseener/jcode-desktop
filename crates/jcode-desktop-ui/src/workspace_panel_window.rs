@@ -63,7 +63,7 @@ pub(crate) fn open_panel_window_at(
             ..Default::default()
         },
         move |window, cx| {
-            window.set_window_title(&format!("{} · Jcode", panel.read(cx).title));
+            window.set_window_title(&format!("{} · OiiO", panel.read(cx).title));
             if activate {
                 window.activate_window();
             }

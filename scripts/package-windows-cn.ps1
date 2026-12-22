@@ -1,4 +1,4 @@
-﻿# ============================================================================
+﻿﻿# ============================================================================
 # Jcode 桌面端（中文版）Windows 一键构建与双产物封装脚本
 #
 # 产物（全部输出到 -OutDir，默认 dist/windows-cn）：
@@ -119,9 +119,9 @@ $stageName = "oiio-$Version-windows-$Arch"
 $stage = Join-Path $OutDir $stageName
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item -LiteralPath $desktopExe -Destination (Join-Path $stage 'jcode-desktop.exe')
-Copy-Item -LiteralPath (Join-Path $Root 'packaging/windows/jcode-desktop.exe.manifest') -Destination (Join-Path $stage 'jcode-desktop.exe.manifest')
-Copy-Item -LiteralPath (Join-Path $Root 'assets/app-icon/icon-1024.png') -Destination (Join-Path $stage 'Jcode.png')
+Copy-Item -LiteralPath $desktopExe -Destination (Join-Path $stage 'OiiO.exe')
+Copy-Item -LiteralPath (Join-Path $Root 'packaging/windows/jcode-desktop.exe.manifest') -Destination (Join-Path $stage 'OiiO.exe.manifest')
+Copy-Item -LiteralPath (Join-Path $Root 'assets/app-icon/icon-1024.png') -Destination (Join-Path $stage 'OiiO.png')
 
 # ---- 4. 准备引擎三件套（复用官方 zip 或从 jcode 仓编译） ------------------
 if ($ReuseEngineZip) {
@@ -163,7 +163,7 @@ if ($ReuseEngineZip) {
     }
 }
 
-$expectedFiles = @('Jcode.png', 'jcode-desktop.exe', 'jcode-desktop.exe.manifest', 'jcode-harness-api-bridge.exe', 'jcode.exe')
+$expectedFiles = @('OiiO.png', 'OiiO.exe', 'OiiO.exe.manifest', 'jcode-harness-api-bridge.exe', 'jcode.exe')
 $actualFiles = @(Get-ChildItem -LiteralPath $stage -File | ForEach-Object { $_.Name } | Sort-Object)
 if ($actualFiles.Count -ne $expectedFiles.Count -or (Compare-Object $actualFiles $expectedFiles)) {
     throw "staging 文件集不符合官方 5 文件结构：$($actualFiles -join ', ')"

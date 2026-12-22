@@ -319,7 +319,7 @@ impl Workspace {
             let panel = if let Some((handle, panel)) = existing {
                 panel.update(cx, |panel, cx| panel.update_side_document(page, cx));
                 let _ = handle.update(cx, |root, window, cx| {
-                    window.set_window_title(&format!("{} · Jcode", root.panel.read(cx).title));
+                    window.set_window_title(&format!("{} · OiiO", root.panel.read(cx).title));
                 });
                 if !activate {
                     continue;

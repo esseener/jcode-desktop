@@ -79,3 +79,12 @@ pwsh scripts/package-windows-cn.ps1 -Version 0.8.3-cn.3
 - 编排中心按卡片分层：当前会话 → 工作角色 → 全局设置 → 运行中的会话。工作角色默认单行摘要（中文职责名、权限、模型、思考强度），点击展开说明、模型选择与思考强度；回退模型与手动 `/review`、`/judge` 命令收在“高级”折叠区。
 - 常见角色名在中文界面映射为侦察 / 执行 / 审查 / 验收 / 顾问，自定义角色名原样显示；description 来自用户配置。
 - 运行态：任意面板 `is_busy()` 或 daemon 存在运行中会话时，通过 `ITaskbarList3::SetProgressState(TBPF_INDETERMINATE)` 在 Windows 任务栏按钮下方显示运行进度动效，全部结束后清除。实现：`crates/jcode-desktop-ui/src/taskbar.rs`、`crates/jcode-desktop-sys/src/taskbar.rs`。
+
+## 用户可见命名（OiiO）与上游同步
+
+- 用户侧安装身份统一为 **OiiO**：安装目录 `%LOCALAPPDATA%\Programs\oiio`、主程序 `OiiO.exe`（外部清单 `OiiO.exe.manifest`）、开始菜单/桌面快捷方式 `OiiO`、版本信息与窗口/托盘标题 `OiiO`、`APP_ID = oiio.desktop`。
+- 安装包会清理旧的 `Jcode*.lnk` / `oiio*.lnk` 快捷方式，并在安装完成后删除旧默认安装目录 `%LOCALAPPDATA%\Programs\Jcode`（`{app}` 不同时）。
+- 为最小化上游合并冲突，内部名称保持不变：Cargo 产物仍是 `jcode-desktop.exe`（打包脚本复制为 `OiiO.exe`），内核仍是 `jcode.exe` / `jcode-harness-api-bridge.exe`，数据目录仍是 `~/.jcode`。这些内部名称不出现在开始菜单/任务栏。
+- `-cn.` 版本（oiio 发行包）关闭内置上游自动更新：上游更新包期望官方 `jcode-desktop.exe` 名称且会覆盖 oiio 定制。更新流程 = 合并 `1jehuang/jcode` 与 `1jehuang/jcode-desktop` 上游 → 重新构建 → 用 `scripts/package-windows-cn.ps1` 打包新 `cn.N` 安装包。
+- 打包相关改动集中在 `packaging/windows/`、`scripts/package-windows-cn.ps1`、`scripts/verify-release-package.py`、`crates/jcode-desktop-ui/src/updates*.rs`、`src/host/tray.rs` 与窗口标题处。
+

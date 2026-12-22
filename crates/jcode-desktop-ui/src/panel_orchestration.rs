@@ -265,6 +265,7 @@ struct Runtime {
     picking_workflow_role: Option<String>,
     expanded_workflow_role: Option<String>,
     advanced_models_open: bool,
+    show_idle_sessions: bool,
     picking_main_model: bool,
     picker_provider: Option<String>,
     picker_show_all_providers: bool,
@@ -285,6 +286,7 @@ impl Default for Runtime {
             picking_workflow_role: None,
             expanded_workflow_role: None,
             advanced_models_open: false,
+            show_idle_sessions: false,
             picking_main_model: false,
             picker_provider: None,
             picker_show_all_providers: false,
@@ -406,6 +408,7 @@ impl Panel {
                 picking_workflow_role: None,
                 expanded_workflow_role: None,
                 advanced_models_open: false,
+                show_idle_sessions: false,
                 picking_main_model: false,
                 picker_provider: None,
                 picker_show_all_providers: false,
@@ -788,6 +791,15 @@ impl Panel {
         cx.notify();
     }
 
+    fn toggle_idle_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.can_store_runtime() {
+            update_runtime(cx.entity_id(), |runtime| {
+                runtime.show_idle_sessions = !runtime.show_idle_sessions;
+            });
+        }
+        cx.notify();
+    }
+
     fn toggle_advanced_models(&mut self, cx: &mut Context<Self>) {
         if self.can_store_runtime() {
             update_runtime(cx.entity_id(), |runtime| {
@@ -851,6 +863,7 @@ impl Panel {
         let picking_workflow_role = runtime.picking_workflow_role.clone();
         let expanded_workflow_role = runtime.expanded_workflow_role.clone();
         let advanced_models_open = runtime.advanced_models_open;
+        let show_idle_sessions = runtime.show_idle_sessions;
         let picking_main_model = runtime.picking_main_model;
         let picker_provider = runtime.picker_provider.clone();
         let picker_show_all_providers = runtime.picker_show_all_providers;
@@ -862,9 +875,15 @@ impl Panel {
         let weak_panel = cx.weak_entity();
 
         let summary = if jcode_desktop_i18n::is_zh() {
-            format!("{} 个活跃 · {running} 个运行中", state.sessions.len())
+            if running == 0 {
+                "空闲".to_string()
+            } else {
+                format!("{running} 个运行中")
+            }
+        } else if running == 0 {
+            "Idle".to_string()
         } else {
-            format!("{} live · {running} running", state.sessions.len())
+            format!("{running} running")
         };
 
         let graph_action = host.as_ref().map(|host| host.open_graphvis.clone());
@@ -1183,7 +1202,6 @@ impl Panel {
             .gap_2()
             .p_3()
             .rounded_xl()
-            .bg(theme.HEADER_BG)
             .child(
                 div()
                     .text_size(crate::ui_scale::px(12.))
@@ -1272,7 +1290,6 @@ impl Panel {
             .gap_2()
             .p_3()
             .rounded_xl()
-            .bg(theme.HEADER_BG)
             .child(
                 div()
                     .flex()
@@ -1496,7 +1513,6 @@ impl Panel {
             .gap_2p5()
             .p_3()
             .rounded_xl()
-            .bg(theme.HEADER_BG)
             .child(
                 div()
                     .flex()
@@ -1527,7 +1543,25 @@ impl Panel {
                 concurrent_group,
             ));
 
-        // Block 3: live session monitor.
+        // Block 3: sessions that are actually running or still carry
+        // unfinished todos. Finished sessions without todos are history noise
+        // for this monitor, so they stay behind a collapsed toggle.
+        let idle_without_todos: Vec<usize> = state
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| !session.running && session.todos.is_empty())
+            .map(|(index, _)| index)
+            .collect();
+        let visible_indices: Vec<usize> = state
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| {
+                session.running || !session.todos.is_empty() || show_idle_sessions
+            })
+            .map(|(index, _)| index)
+            .collect();
         let mut monitor = div()
             .debug_selector(|| "orchestration-session-monitor".into())
             .flex()
@@ -1543,14 +1577,14 @@ impl Panel {
                             .text_size(crate::ui_scale::px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.TEXT)
-                            .child(crate::tr("Live session monitor")),
+                            .child(crate::tr("Running sessions")),
                     )
                     .child(
                         div()
                             .text_size(crate::ui_scale::px(10.5))
                             .text_color(theme.TEXT_DIM)
                             .child(crate::tr(
-                                "Live and idle sessions with todo progress. Subagents dispatched by swarm orchestration appear here in real time; click any card to jump to its conversation.",
+                                "Sessions that are running or still have unfinished todos appear here. Click a card to jump to its conversation.",
                             )),
                     ),
             );
@@ -1566,9 +1600,53 @@ impl Panel {
                         crate::tr("Looking for live sessions…")
                     }),
             );
+        } else if visible_indices.is_empty() {
+            monitor = monitor.child(
+                div()
+                    .mt_1()
+                    .text_size(crate::ui_scale::px(11.))
+                    .text_color(theme.TEXT_DIM)
+                    .child(crate::tr("No sessions are running right now.")),
+            );
         }
-        for (index, session) in state.sessions.iter().enumerate() {
-            monitor = monitor.child(render_session(index, session, state.opener.clone()));
+        for index in &visible_indices {
+            let session = &state.sessions[*index];
+            monitor = monitor.child(render_session(*index, session, state.opener.clone()));
+        }
+        if !idle_without_todos.is_empty() {
+            let idle_label = if jcode_desktop_i18n::is_zh() {
+                format!("已结束的空闲会话 {} 个", idle_without_todos.len())
+            } else {
+                format!("{} finished idle sessions", idle_without_todos.len())
+            };
+            monitor = monitor.child(
+                div()
+                    .id("orchestration-toggle-idle-sessions")
+                    .debug_selector(|| "orchestration-toggle-idle-sessions".into())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(4.))
+                    .py(px(5.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .text_size(crate::ui_scale::px(10.5))
+                    .text_color(theme.TEXT_DIM)
+                    .hover(|el| {
+                        el.bg(Theme::global().ACCENT_DIM)
+                            .text_color(Theme::global().ACCENT)
+                    })
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.toggle_idle_sessions(cx);
+                    }))
+                    .child(idle_label)
+                    .child(if show_idle_sessions {
+                        crate::tr("Collapse")
+                    } else {
+                        crate::tr("Expand")
+                    }),
+            );
         }
 
         let list = div()
@@ -2683,9 +2761,8 @@ fn render_workflow_role_setting_row(
         .flex()
         .flex_col()
         .gap(px(6.))
-        .p_2()
-        .rounded_lg()
-        .bg(theme.PANEL_BG)
+        .px(px(4.))
+        .py(px(2.))
         .child(summary);
     if expanded {
         let description = role
@@ -3603,7 +3680,6 @@ fn render_session(
         .px_3()
         .py_2()
         .rounded_xl()
-        .bg(theme.HEADER_BG)
         .cursor_pointer()
         .hover(|el| el.bg(Theme::global().ACCENT_DIM))
         .on_mouse_down(gpui::MouseButton::Left, move |_event, window, cx| {
