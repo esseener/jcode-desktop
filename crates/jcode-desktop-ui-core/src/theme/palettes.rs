@@ -501,18 +501,18 @@ pub(super) fn glass() -> Theme {
     theme.CODE_BORDER = rgba_c(0xffffff1a);
     theme.INPUT_BORDER = rgba_c(0xffffff29);
     theme.ACCENT_DIM = rgba_c(0xffffff1c);
-    theme.USER_BG = rgb_c(0x23262d);
+    theme.USER_BG = rgba_c(0x23262d80);
     theme.PROMPT_TINT_STRENGTH = 0.0;
     theme.TEXT_USER = rgb_c(0xffffff);
     theme.HEADING = rgb_c(0xffffff);
     theme.INPUT_BG = rgba_c(0x0b0c0fa6);
-    theme.TOOL_BG = rgba_c(0xffffff0d);
-    theme.CODE_BG = rgba_c(0x0b0c0f99);
-    theme.CODE_HEADER_BG = rgba_c(0xffffff0d);
-    theme.INLINE_CODE_BG = rgba_c(0xffffff1a);
+    theme.TOOL_BG = rgba_c(0xffffff07);
+    theme.CODE_BG = rgba_c(0x0b0c0f66);
+    theme.CODE_HEADER_BG = rgba_c(0xffffff07);
+    theme.INLINE_CODE_BG = rgba_c(0xffffff0e);
     theme.MINIMAP_BG = rgba_c(0x14161bd9);
-    theme.LINK = rgb_c(0x8ec2ff);
-    theme.SELECTION = rgba_c(0x3a83f773);
+    theme.LINK = rgb_c(0xe6eaf0);
+    theme.SELECTION = rgba_c(0xe6eaf026);
     theme.CURSOR = theme.HEADING;
     theme
 }

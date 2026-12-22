@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -376,6 +377,22 @@ struct TranscriptRenderRow {
 /// `thinking:tools:completed:errors`, `done` is false while work is live,
 /// and `error` carries the first failure when one is present.
 const PROCESS_GROUP_TOOL: &str = "__process_group";
+
+/// oiio: when only one session is open, keep the reading column narrower and
+/// centered (OpenCode-like). Multi-session layouts keep the native width.
+static SOLO_COLUMN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_solo_column(solo: bool) {
+    SOLO_COLUMN.store(solo, Ordering::Relaxed);
+}
+
+fn column_max_width() -> gpui::Pixels {
+    if SOLO_COLUMN.load(Ordering::Relaxed) {
+        px(860.0)
+    } else {
+        px(1120.0)
+    }
+}
 
 fn process_group_key(first_index: usize) -> String {
     format!("process:{first_index}")
@@ -4574,18 +4591,16 @@ impl Panel {
             .rounded_lg()
             .border_1()
             .border_color(if active {
-                theme.ACCENT.opacity(0.35)
+                theme.ACCENT.opacity(0.22)
             } else if stats.errors > 0 {
-                theme.ERROR.opacity(0.35)
+                theme.ERROR.opacity(0.28)
             } else {
-                theme.PANEL_BORDER.opacity(0.6)
+                theme.PANEL_BORDER.opacity(0.35)
             })
             .bg(if active {
-                theme.ACCENT.opacity(0.06)
-            } else if expanded {
-                theme.INLINE_CODE_BG.opacity(0.85)
+                theme.ACCENT.opacity(0.04)
             } else {
-                theme.TOOL_BG.opacity(0.55)
+                theme.TOOL_BG.opacity(0.22)
             })
             .cursor_pointer()
             .hover(|style| style.bg(Theme::global().INLINE_CODE_BG))
@@ -6175,7 +6190,7 @@ impl Render for Panel {
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(1120.0))
+                        .max_w(column_max_width())
                         .flex()
                         .flex_col()
                         .gap_4()
@@ -6277,9 +6292,7 @@ impl Render for Panel {
                                     div()
                                         .debug_selector(|| "process-group-child".into())
                                         .ml_2()
-                                        .pl_3()
-                                        .border_l_2()
-                                        .border_color(Theme::global().PANEL_BORDER.opacity(0.65))
+                                        .pl_2()
                                         .child(element)
                                         .into_any_element()
                                 } else {
@@ -6303,7 +6316,9 @@ impl Render for Panel {
                                     })
                                     .child(element)
                                     .when(
-                                        display.tool_call_details && !display.screenshot_mode,
+                                        display.tool_call_details
+                                            && display.debug_visual
+                                            && !display.screenshot_mode,
                                         |el| {
                                             if let Item::Tool {
                                                 call_id,
@@ -6355,7 +6370,7 @@ impl Render for Panel {
                         },
                     )
                     .size_full()
-                    .max_w(px(1120.))
+                    .max_w(column_max_width())
                     .mx_auto(),
                 )
                 .into_any_element()
@@ -6390,7 +6405,7 @@ impl Render for Panel {
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(1120.))
+                                    .max_w(column_max_width())
                                     .relative()
                                     .flex()
                                     .flex_col()

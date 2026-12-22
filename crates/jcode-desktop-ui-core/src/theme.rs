@@ -769,10 +769,7 @@ fn themes() -> &'static [Theme; ThemePreset::ALL.len()] {
     static THEMES: OnceLock<[Theme; ThemePreset::ALL.len()]> = OnceLock::new();
     THEMES.get_or_init(|| {
         let result = raw_themes().map(Theme::configured);
-        ACTIVE_THEME.store(
-            ThemePreset::from_id(&crate::config::get().appearance.theme).index(),
-            Ordering::Relaxed,
-        );
+        ACTIVE_THEME.store(ThemePreset::Glass.index(), Ordering::Relaxed);
         result
     })
 }

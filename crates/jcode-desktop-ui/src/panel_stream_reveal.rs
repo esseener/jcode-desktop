@@ -24,9 +24,9 @@ const HOLD: Duration = Duration::from_millis(260);
 /// The stream has paused when nothing arrived for this long. Release it all.
 const IDLE: Duration = Duration::from_millis(160);
 /// How long a released block takes to fade in.
-const FADE: Duration = Duration::from_millis(220);
+const FADE: Duration = Duration::from_millis(300);
 /// Opacity deficit a block starts its fade at.
-const FADE_FROM: f32 = 0.85;
+const FADE_FROM: f32 = 0.72;
 /// Larger backlogs (history restores, reconnect recovery) appear immediately.
 const SNAP_BACKLOG: usize = 6_000;
 

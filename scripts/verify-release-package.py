@@ -21,7 +21,7 @@ TARGETS = {
 
 
 def filename_target(artifact):
-    match = re.fullmatch(r"Jcode-[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?-(linux|windows|freebsd)-(x86_64|aarch64|amd64|arm64)(\.tar\.gz|\.deb|\.zip)", artifact.name)
+    match = re.fullmatch(r"(?:Jcode|oiio)-[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?-(linux|windows|freebsd)-(x86_64|aarch64|amd64|arm64)(\.tar\.gz|\.deb|\.zip)", artifact.name)
     if not match:
         return None
     platform, arch, suffix = match.groups()

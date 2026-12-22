@@ -5141,13 +5141,12 @@ impl Workspace {
         }));
     }
 
-    fn select_theme(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
-        if preset == Theme::active_preset() {
-            cx.notify();
-            return;
+    fn select_theme(&mut self, _preset: ThemePreset, cx: &mut Context<Self>) {
+        // oiio uses one neutral Glass palette; other built-in presets are retired.
+        if Theme::active_preset() != ThemePreset::Glass {
+            Theme::select(ThemePreset::Glass);
         }
-        Theme::select(preset);
-        if let Err(error) = crate::config::persist_theme(preset.id()) {
+        if let Err(error) = crate::config::persist_theme("glass") {
             eprintln!("failed to persist desktop theme: {error}");
         }
         cx.notify();
@@ -5179,7 +5178,7 @@ impl Workspace {
     }
 
     fn cycle_theme(&mut self, _: &CycleTheme, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_theme(Theme::active_preset().next(), cx);
+        self.select_theme(ThemePreset::Glass, cx);
     }
 
     fn new_help_session(&mut self, _: &NewHelpSession, _: &mut Window, cx: &mut Context<Self>) {
@@ -8859,7 +8858,7 @@ impl Workspace {
                     .h(px(1.0))
                     .bg(Theme::global().PANEL_BORDER),
             );
-        for (index, preset) in ThemePreset::ALL.into_iter().enumerate() {
+        for (index, preset) in [ThemePreset::Glass].into_iter().enumerate() {
             picker = picker.child(
                 div()
                     .id(("theme-preset", index))
@@ -9166,6 +9165,12 @@ impl Workspace {
                     ),
             );
         }
+        settings = settings.child(
+            div()
+                .mt_1()
+                .text_color(Theme::global().TEXT_DIM)
+                .child(if jcode_desktop_i18n::is_zh() { "窗口与工作区" } else { "Workspace" }),
+        );
         if !self.single_panel {
             let folder_tabs = self.layout_mode == crate::config::LayoutMode::FolderTabs;
             settings = settings.child(
@@ -9417,6 +9422,12 @@ impl Workspace {
                     ),
             );
         }
+        settings = settings.child(
+            div()
+                .mt_2()
+                .text_color(Theme::global().TEXT_DIM)
+                .child(if jcode_desktop_i18n::is_zh() { "账号、微信与通知" } else { "Accounts, WeChat & notifications" }),
+        );
         let applet_settings = self.render_applet_settings(cx);
         settings
             .child(self.render_weixin_settings(cx))
@@ -9514,8 +9525,9 @@ impl Workspace {
                     div()
                         .mt_2()
                         .text_color(Theme::global().TEXT_DIM)
-                        .child(crate::tr("Color palettes are in the Theme tab.")),
+                        .child(if jcode_desktop_i18n::is_zh() { "外观（Glass）" } else { "Appearance (Glass)" }),
                 )
+                .child(self.render_wallpaper_section(cx))
             })
             .child(
                 div()
@@ -10475,6 +10487,9 @@ impl Render for Workspace {
         // footer. They still need the launch check and periodic updater.
         updates::ensure_release_check();
         let _render_scope = crate::render_stats::scope("Workspace");
+        crate::panel::set_solo_column(
+            self.slots.iter().filter(|slot| !slot.closing).count() == 1,
+        );
         Theme::sync_window_background(window, &mut self.window_background);
         if self.show_sidebar || self.sidebar_hover_open {
             self.refresh_sidebar_panel_metadata(cx);

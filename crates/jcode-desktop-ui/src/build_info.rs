@@ -127,7 +127,7 @@ impl Render for BuildTooltip {
             .text_size(crate::ui_scale::px(11.))
             .text_color(theme.TEXT_DIM)
             .child(format!(
-                "Jcode Desktop · {}",
+                "oiio · {}",
                 if development() {
                     crate::tr("Development build")
                 } else {

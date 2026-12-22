@@ -1,5 +1,5 @@
 ﻿; ============================================================================
-; Jcode 桌面端（中文版）Windows 轻量安装向导（Inno Setup 6）
+; oiioWindows 轻量安装向导（Inno Setup 6）
 ;
 ; 设计约束：
 ;   - 每用户免管理员安装到 {localappdata}\Programs\Jcode，目录用户可写，
@@ -13,7 +13,7 @@
 ;       /DNumericVersion=0.8.2.0
 ;       /DSourceDir=<staging 目录>
 ;       /DOutputDir=<产物输出目录>
-;       /DOutputBaseFilename=Jcode-0.8.2-windows-x86_64-cn-setup
+;       /DOutputBaseFilename=oiio-0.8.2-windows-x86_64-cn-setup
 ;       /DWeixinBridgeExe=<jcode-weixin-bridge.exe 完整路径，可选>
 ; ============================================================================
 
@@ -24,13 +24,13 @@
   #define NumericVersion "0.8.2.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\..\dist\windows-cn\Jcode-" + AppVersion + "-windows-x86_64"
+  #define SourceDir "..\..\dist\windows-cn\oiio-" + AppVersion + "-windows-x86_64"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\..\dist\windows-cn"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "Jcode-" + AppVersion + "-windows-x86_64-cn-setup"
+  #define OutputBaseFilename "oiio-" + AppVersion + "-windows-x86_64-cn-setup"
 #endif
 
 ; 本机或 CI 的 Inno Setup 语言目录存在简体中文语言包时直接引用；
@@ -45,18 +45,18 @@
 ; 固定稳定 GUID。Inno Setup 中 "{{" 转义为字面量 "{"，因此实际 AppId 为
 ; {8F6D5A7E-4B1C-4E93-9B2D-7C8A4E6F1D09}；末尾不能再写第二个 "}"。
 AppId={{8F6D5A7E-4B1C-4E93-9B2D-7C8A4E6F1D09}
-AppName=Jcode 桌面端（中文版）
+AppName=oiio
 AppVersion={#AppVersion}
-AppVerName=Jcode 桌面端（中文版）{#AppVersion}
-AppPublisher=Jcode CN
+AppVerName=oiio{#AppVersion}
+AppPublisher=oiio
 AppPublisherURL=https://github.com/esseener/jcode-desktop
 AppSupportURL=https://github.com/esseener/jcode-desktop/issues
 AppUpdatesURL=https://github.com/esseener/jcode-desktop/releases
 VersionInfoVersion={#NumericVersion}
-VersionInfoDescription=Jcode 桌面端（中文版）安装程序
-VersionInfoProductName=Jcode 桌面端（中文版）
-DefaultDirName={localappdata}\Programs\Jcode
-DefaultGroupName=Jcode 桌面端（中文版）
+VersionInfoDescription=oiio安装程序
+VersionInfoProductName=oiio
+DefaultDirName={localappdata}\Programs\oiio
+DefaultGroupName=oiio
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -67,7 +67,7 @@ SolidCompression=yes
 LZMANumBlockThreads=4
 SetupIconFile=jcode.ico
 UninstallDisplayIcon={app}\jcode-desktop.exe
-CloseApplications=yes
+CloseApplications=no
 RestartApplications=no
 ; *.exe 覆盖 jcode-desktop.exe、jcode.exe、jcode-harness-api-bridge.exe
 ; 以及可选的 jcode-weixin-bridge.exe，升级/卸载时自动关闭占用进程。
@@ -92,8 +92,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 CreateDesktopIcon=创建桌面快捷方式(&D)
 AdditionalIcons=附加快捷方式：
-LaunchProgram=立即启动 Jcode 桌面端
-UninstallDisplayName=Jcode 桌面端（中文版）
+LaunchProgram=立即启动 oiio
+UninstallDisplayName=oiio
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
@@ -111,8 +111,8 @@ Source: "{#WeixinBridgeExe}"; DestDir: "{app}"; DestName: "jcode-weixin-bridge.e
 #endif
 
 [Icons]
-Name: "{autoprograms}\Jcode 桌面端（中文版）"; Filename: "{app}\jcode-desktop.exe"; IconFilename: "{app}\jcode-desktop.exe"; IconIndex: 0
-Name: "{autodesktop}\Jcode 桌面端（中文版）"; Filename: "{app}\jcode-desktop.exe"; IconFilename: "{app}\jcode-desktop.exe"; IconIndex: 0; Tasks: desktopicon
+Name: "{autoprograms}\oiio"; Filename: "{app}\jcode-desktop.exe"; IconFilename: "{app}\jcode-desktop.exe"; IconIndex: 0
+Name: "{autodesktop}\oiio"; Filename: "{app}\jcode-desktop.exe"; IconFilename: "{app}\jcode-desktop.exe"; IconIndex: 0; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\jcode-desktop.exe"; Description: "{cm:LaunchProgram}"; Flags: nowait postinstall skipifsilent
@@ -188,3 +188,31 @@ StatusSavingUninstall=正在保存卸载信息...
 StatusRunProgram=正在完成安装...
 StatusRollback=正在回滚更改...
 ConfirmDeleteSharedFileTitle=删除共享文件？
+
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode-desktop.exe"; Flags: runhidden; RunOnceId: "kill-desktop"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM oiio-desktop.exe"; Flags: runhidden; RunOnceId: "kill-oiio-desktop"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode-weixin-bridge.exe"; Flags: runhidden; RunOnceId: "kill-weixin"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode-harness-api-bridge.exe"; Flags: runhidden; RunOnceId: "kill-bridge"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM jcode.exe"; Flags: runhidden; RunOnceId: "kill-engine"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  I: Integer;
+begin
+  NeedsRestart := False;
+  WizardForm.StatusLabel.Caption := '正在关闭旧的 oiio / JCode 进程...';
+  for I := 1 to 3 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM oiio-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode-weixin-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode-harness-api-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM jcode.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(400);
+  end;
+  Result := '';
+end;

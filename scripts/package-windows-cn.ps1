@@ -115,7 +115,7 @@ if (-not $weixinBridgePresent) {
 
 # ---- 3. 准备 staging（严格保持官方 5 文件目录结构；不含微信桥） ------------
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$stageName = "Jcode-$Version-windows-$Arch"
+$stageName = "oiio-$Version-windows-$Arch"
 $stage = Join-Path $OutDir $stageName
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -171,7 +171,7 @@ if ($actualFiles.Count -ne $expectedFiles.Count -or (Compare-Object $actualFiles
 
 # ---- 5. 绿色包 zip + 校验 + 自动更新元数据 ---------------------------------
 Write-Host '[3/5] 生成绿色包并校验...'
-$zipName = "Jcode-$Version-windows-$Arch.zip"
+$zipName = "oiio-$Version-windows-$Arch.zip"
 $zipPath = Join-Path $OutDir $zipName
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 Compress-Archive -LiteralPath $stage -DestinationPath $zipPath -CompressionLevel Optimal
@@ -188,7 +188,7 @@ $latestJson = '{"tag_name":"desktop-v' + $Version + '"}' + "`n"
 [System.IO.File]::WriteAllText($latestPath, $latestJson, $Utf8NoBom)
 
 # ---- 6. Inno Setup 中文安装包 ---------------------------------------------
-$setupName = "Jcode-$Version-windows-$Arch-cn-setup.exe"
+$setupName = "oiio-$Version-windows-$Arch-cn-setup.exe"
 $setupPath = Join-Path $OutDir $setupName
 if (-not $SkipInstaller) {
     Write-Host '[4/5] 编译 Inno Setup 中文安装包（lzma2/ultra64，耗时约 1-2 分钟）...'

@@ -32,7 +32,7 @@ fn show_about(cx: &mut App) {
         return;
     };
     let detail = format!(
-        "Jcode Desktop {}\nRevision {}\n{}",
+        "oiio Desktop {}\nRevision {}\n{}",
         crate::build_info::version(),
         crate::build_info::revision(),
         crate::build_info::age(),
@@ -40,7 +40,7 @@ fn show_about(cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| {
         let _response = window.prompt(
             gpui::PromptLevel::Info,
-            crate::tr("About Jcode"),
+            crate::tr("About oiio"),
             Some(&detail),
             &[crate::tr("OK")],
             cx,
@@ -94,7 +94,7 @@ pub fn init(cx: &mut App) {
                 KeyBinding::new("cmd-alt-h", HideOthers, None),
             ]);
         }
-        // Keep Jcode's existing navigation and closing conventions. Cmd-H
+        // Keep oiio's existing navigation and closing conventions. Cmd-H
         // focuses left, Cmd-Q closes a panel, and Cmd-Shift-Q quits. Hide is
         // still available from the menu without stealing a workspace shortcut.
         cx.set_menus(menus());
@@ -106,8 +106,8 @@ pub fn init(cx: &mut App) {
 #[cfg(any(target_os = "macos", test))]
 fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("Jcode").items([
-            MenuItem::action(crate::tr("About Jcode"), About),
+        Menu::new("oiio").items([
+            MenuItem::action(crate::tr("About oiio"), About),
             MenuItem::separator(),
             MenuItem::action(crate::tr("New Session"), workspace::NewPanel),
             MenuItem::action(crate::tr("Settings…"), OpenSettings),
@@ -115,11 +115,11 @@ fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::os_submenu(crate::tr("Services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action(crate::tr("Hide Jcode"), Hide),
+            MenuItem::action(crate::tr("Hide oiio"), Hide),
             MenuItem::action(crate::tr("Hide Others"), HideOthers),
             MenuItem::action(crate::tr("Show All"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action(crate::tr("Quit Jcode"), workspace::Quit),
+            MenuItem::action(crate::tr("Quit oiio"), workspace::Quit),
         ]),
         Menu::new(crate::tr("Edit")).items([
             MenuItem::os_action(crate::tr("Undo"), input::Undo, OsAction::Undo),
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn application_menu_exposes_expected_commands_and_services() {
         let menus = menus();
-        assert_eq!(menus[0].name.as_ref(), "Jcode");
+        assert_eq!(menus[0].name.as_ref(), "oiio");
         let labels: Vec<_> = menus[0]
             .items
             .iter()
@@ -185,15 +185,15 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "About Jcode",
+                "About oiio",
                 "New Session",
                 "Settings…",
                 "Check for Updates…",
                 "Services",
-                "Hide Jcode",
+                "Hide oiio",
                 "Hide Others",
                 "Show All",
-                "Quit Jcode",
+                "Quit oiio",
             ]
         );
         assert!(menus[0].items.iter().any(|item| matches!(
