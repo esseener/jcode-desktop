@@ -289,7 +289,9 @@ impl Workspace {
             .as_deref()
             .is_some_and(|dir| Path::new(dir).join(".git").exists());
         let group: &'static str = "sidebar-project-header";
-        div()
+        let hovered = self.sidebar_hovered_project.as_deref() == Some(project.key.as_str());
+        let hover_key = project.key.clone();
+        let mut row = div()
             .id(("sidebar-project", index))
             .debug_selector(move || format!("sidebar-project-{index}"))
             .group(group)
@@ -318,6 +320,16 @@ impl Workspace {
                     cx.notify();
                 }),
             )
+            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                let current = this.sidebar_hovered_project.as_deref() == Some(hover_key.as_str());
+                if *hovering && !current {
+                    this.sidebar_hovered_project = Some(hover_key.clone());
+                    cx.notify();
+                } else if !*hovering && current {
+                    this.sidebar_hovered_project = None;
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .w(px(12.0))
@@ -327,35 +339,44 @@ impl Workspace {
                     .child(if collapsed { "›" } else { "⌄" }),
             )
             .child(
+                // While hovered, reserve room for the action cluster so the
+                // label truncates before it instead of running underneath.
                 div()
-                    .flex_shrink(1.0)
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .debug_selector(move || format!("sidebar-project-label-{index}"))
-                    .text_size(crate::ui_scale::px(11.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.TEXT_DIM)
-                    .child(project.label.clone()),
-            )
-            .children(branch.map(|branch| {
-                div()
-                    .debug_selector(move || format!("sidebar-project-branch-{index}"))
-                    .flex_shrink(1.0)
-                    .min_w(px(24.0))
-                    .h(crate::ui_scale::px(16.0))
-                    .px(px(6.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(3.0))
-                    .rounded_full()
-                    .bg(theme.TOOL_BG)
-                    .text_size(crate::ui_scale::px(9.0))
-                    .text_color(theme.TEXT_DIM)
-                    .child(sidebar_worktrees::icon(sidebar_worktrees::BRANCH_ICON, 9.0))
-                    .child(div().min_w_0().truncate().child(branch))
-            }))
-            .child(div().flex_1())
-            .child(
+                    .when(hovered, |el| el.pr(px(100.0)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(move || format!("sidebar-project-label-{index}"))
+                            .text_size(crate::ui_scale::px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT_DIM)
+                            .child(project.label.clone()),
+                    ),
+            );
+        if !hovered {
+            if let Some(branch) = branch {
+                row = row.child(
+                    div()
+                        .debug_selector(move || format!("sidebar-project-branch-{index}"))
+                        .flex_shrink(1.0)
+                        .min_w(px(24.0))
+                        .h(crate::ui_scale::px(16.0))
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .rounded_full()
+                        .bg(theme.TOOL_BG)
+                        .text_size(crate::ui_scale::px(9.0))
+                        .text_color(theme.TEXT_DIM)
+                        .child(sidebar_worktrees::icon(sidebar_worktrees::BRANCH_ICON, 9.0))
+                        .child(div().min_w_0().truncate().child(branch)),
+                );
+            }
+            row = row.child(
                 div()
                     .flex_none()
                     .w(px(16.0))
@@ -363,109 +384,123 @@ impl Workspace {
                     .text_size(crate::ui_scale::px(10.0))
                     .text_color(theme.TEXT_DIM)
                     .child(count.to_string()),
-            )
-            // Actions overlay the row end on hover instead of reserving width.
-            .when(git || local.is_some() || project.key != OTHER, |el| {
-                let mut actions = sidebar_worktrees::hover_actions(group, 24.0);
-                if git {
-                    let directory = local.clone().unwrap_or_default();
-                    actions = actions.child(
-                        sidebar_worktrees::header_action(
-                            format!("sidebar-project-worktree-{index}").into(),
-                            crate::tr("New worktree: start a branch in its own checkout"),
-                            sidebar_worktrees::icon(sidebar_worktrees::BRANCH_ICON, 11.0),
-                            true,
-                            group,
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                this.begin_worktree(directory.clone(), window, cx);
-                            }),
-                        ),
-                    );
-                }
-                if let Some(directory) = local.clone() {
-                    let key = project.key.clone();
-                    actions = actions.child(
-                        sidebar_worktrees::header_action(
-                            format!("sidebar-project-new-{index}").into(),
-                            crate::tr("New thread in this project"),
-                            div().child("+").into_any_element(),
-                            true,
-                            group,
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                unhide_directory_project(&directory);
-                                this.sidebar_projects.collapsed.insert(key.clone(), false);
-                                this.focus_pending = true;
-                                this.open_local_draft(Some(directory.clone()), cx);
-                            }),
-                        ),
-                    );
-                }
-                if project.key != OTHER {
-                    let rename_key = project.key.clone();
-                    let current_label = project.label.clone();
-                    let zh = jcode_desktop_i18n::is_zh();
-                    actions = actions.child(
-                        sidebar_worktrees::header_action(
-                            format!("sidebar-project-rename-{index}").into(),
-                            if zh {
-                                "重命名项目显示名"
-                            } else {
-                                "Rename project label"
-                            },
-                            div().child("✎").into_any_element(),
-                            true,
-                            group,
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                this.begin_rename_project(
-                                    rename_key.clone(),
-                                    current_label.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                    );
-                    let remove_key = project.key.clone();
-                    actions = actions.child(
-                        sidebar_worktrees::header_action(
-                            format!("sidebar-project-remove-{index}").into(),
-                            if zh {
-                                "从侧栏移除（不删硬盘文件）"
-                            } else {
-                                "Remove from sidebar (keeps files on disk)"
-                            },
-                            div().child("×").into_any_element(),
-                            true,
-                            group,
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                this.remove_sidebar_project(remove_key.clone(), window, cx);
-                            }),
-                        ),
-                    );
-                }
-                el.child(actions)
-            })
-            .into_any_element()
+            );
+        }
+        if git || local.is_some() || project.key != OTHER {
+            // Keep actions mounted so pointer capture and tests can find them;
+            // branch and count are not rendered while hovered, leaving the end
+            // of the row to the action cluster.
+            let mut actions = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(4.0))
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl_1()
+                .rounded_full()
+                .bg(theme.TOOL_BG)
+                .opacity(if hovered { 1.0 } else { 0.0 });
+            if git {
+                let directory = local.clone().unwrap_or_default();
+                actions = actions.child(
+                    sidebar_worktrees::header_action(
+                        format!("sidebar-project-worktree-{index}").into(),
+                        crate::tr("New worktree: start a branch in its own checkout"),
+                        sidebar_worktrees::icon(sidebar_worktrees::BRANCH_ICON, 11.0),
+                        true,
+                        group,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.begin_worktree(directory.clone(), window, cx);
+                        }),
+                    ),
+                );
+            }
+            if let Some(directory) = local.clone() {
+                let key = project.key.clone();
+                actions = actions.child(
+                    sidebar_worktrees::header_action(
+                        format!("sidebar-project-new-{index}").into(),
+                        crate::tr("New thread in this project"),
+                        div().child("+").into_any_element(),
+                        true,
+                        group,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            unhide_directory_project(&directory);
+                            this.sidebar_projects.collapsed.insert(key.clone(), false);
+                            this.focus_pending = true;
+                            this.open_local_draft(Some(directory.clone()), cx);
+                        }),
+                    ),
+                );
+            }
+            if project.key != OTHER {
+                let rename_key = project.key.clone();
+                let current_label = project.label.clone();
+                let zh = jcode_desktop_i18n::is_zh();
+                actions = actions.child(
+                    sidebar_worktrees::header_action(
+                        format!("sidebar-project-rename-{index}").into(),
+                        if zh {
+                            "重命名项目显示名"
+                        } else {
+                            "Rename project label"
+                        },
+                        div().child("✎").into_any_element(),
+                        true,
+                        group,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.begin_rename_project(
+                                rename_key.clone(),
+                                current_label.clone(),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                );
+                let remove_key = project.key.clone();
+                actions = actions.child(
+                    sidebar_worktrees::header_action(
+                        format!("sidebar-project-remove-{index}").into(),
+                        if zh {
+                            "从侧栏移除（不删硬盘文件）"
+                        } else {
+                            "Remove from sidebar (keeps files on disk)"
+                        },
+                        div().child("×").into_any_element(),
+                        true,
+                        group,
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.remove_sidebar_project(remove_key.clone(), window, cx);
+                        }),
+                    ),
+                );
+            }
+            row = row.child(actions);
+        }
+        row.into_any_element()
     }
 
     /// Branch row separating checkouts of one project.

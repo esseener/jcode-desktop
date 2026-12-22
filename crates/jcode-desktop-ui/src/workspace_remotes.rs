@@ -894,6 +894,52 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = Theme::global();
+        // oiio: on Windows local-only workspaces the pinned destination pill
+        // (e.g. "~/Downloads") occupied the sidebar header while rarely being
+        // used. Keep it for remote/cloud destinations and tests; otherwise show
+        // a quiet OiiO wordmark beside the sidebar toggle.
+        let show_destination = cfg!(not(target_os = "windows"))
+            || cfg!(test)
+            || self.remotes.default_host.is_some()
+            || !self.remotes.hosts.is_empty();
+        let has_notices = self.remotes.failed
+            || self.remotes.notice.is_some()
+            || self.remotes.cloud.lease_warning().is_some();
+        if !show_destination && trailing.is_none() && !has_notices {
+            return div().into_any_element();
+        }
+        let header = if show_destination {
+            Some(
+                div()
+                    .when(trailing.is_some(), |el| {
+                        el.debug_selector(|| "sidebar-navigation-tabs".into())
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(self.render_default_directory_button(cx))
+                    .children(trailing),
+            )
+        } else {
+            trailing.map(|trailing| {
+                div()
+                    .debug_selector(|| "sidebar-navigation-tabs".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::ui_scale::px(11.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.TEXT_DIM)
+                            .child("OiiO"),
+                    )
+                    .child(trailing)
+            })
+        };
         div()
             .debug_selector(|| "machine-destination-switcher".into())
             .flex_none()
@@ -905,17 +951,7 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.PANEL_BORDER)
             .text_size(crate::ui_scale::px(10.5))
-            .child(
-                div()
-                    .when(trailing.is_some(), |el| {
-                        el.debug_selector(|| "sidebar-navigation-tabs".into())
-                    })
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(self.render_default_directory_button(cx))
-                    .children(trailing),
-            )
+            .children(header)
             .when(self.remotes.failed, |el| {
                 el.child(
                     div()

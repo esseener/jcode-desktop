@@ -923,6 +923,8 @@ pub struct Workspace {
     sidebar_gesture: Option<sidebar_gesture::Pending>,
     /// Session row under the pointer. Hovering swaps its spinner for actions.
     sidebar_hovered_session: Option<String>,
+    /// Project header under the pointer. Hovering swaps branch/count for actions.
+    sidebar_hovered_project: Option<String>,
     /// Persisted todo progress (completed, total) per session, refreshed in
     /// the background with the session list. Open panels override it live.
     sidebar_todo_progress: HashMap<String, (usize, usize)>,
@@ -1329,6 +1331,7 @@ impl Workspace {
             sidebar_selection: Default::default(),
             sidebar_gesture: None,
             sidebar_hovered_session: None,
+            sidebar_hovered_project: None,
             sidebar_todo_progress: Default::default(),
             sidebar_title_pulses: Default::default(),
             version_pulse: Default::default(),
@@ -1761,6 +1764,7 @@ impl Workspace {
             sidebar_selection: Default::default(),
             sidebar_gesture: None,
             sidebar_hovered_session: None,
+            sidebar_hovered_project: None,
             sidebar_todo_progress: Default::default(),
             sidebar_title_pulses: Default::default(),
             version_pulse: Default::default(),
