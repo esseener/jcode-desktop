@@ -20,6 +20,34 @@ oiio 桌面端基于 JCode Desktop（MIT）。内核继续跟随 JCode 上游，
    cargo check --config "build.rustc-wrapper=''" --manifest-path Cargo.toml -p jcode-desktop-ui
    ```
 
+## 工作流角色与模型切换（全部配置化）
+
+模型不写在代码或提示词里。角色定义位于用户 `~/.jcode/config.toml`：
+
+```toml
+[agents.orchestration.roles.scout]
+model = "<provider>/<cheap-fast-model>"   # 省略/="inherit" 则继承 agents.swarm_model 或主管模型
+effort = "low"
+access = "read_only"                      # read_only | verify | edit
+description = "只读侦察"
+
+[agents.orchestration.roles.builder]
+model = "<provider>/<capable-worker-model>"
+effort = "high"
+access = "edit"
+description = "有界实现"
+
+[agents.orchestration.roles.reviewer]
+model = "<provider>/<review-model>"
+effort = "xhigh"
+access = "verify"                         # 只读 + bash 跑验证命令
+description = "只读评审与验证"
+```
+
+- 角色名、数量、模型、effort、access、description 全部可增删改；`swarm` 工具描述与桌面编排中心动态读取这些配置。
+- 主管派发时使用 `role="<name>"`，不要同时传 `model`/`effort`；角色 worker 始终 inline/headless，按 `access` 限制工具，并禁止再派生子代理。
+- 修改角色模型后，新会话（或刷新后新建的会话）即可生效；旧会话的工具描述缓存不会热更新。
+
 ## 打包（便携版 + 安装包）
 
 ```powershell
