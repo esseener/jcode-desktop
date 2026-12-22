@@ -8059,7 +8059,6 @@ impl Workspace {
                     ),
             )
             .child(self.render_sidebar_quick_dock(cx))
-            .child(self.render_sidebar_account(cx))
             .into_any_element()
     }
 
@@ -9422,67 +9421,156 @@ impl Workspace {
         let hidden_sessions = crate::config::hidden_sessions();
         if !hidden_sessions.is_empty() {
             let zh = jcode_desktop_i18n::is_zh();
-            settings = settings.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .mt_1()
-                    .px_2()
-                    .py_2()
-                    .rounded_sm()
-                    .bg(Theme::global().PANEL_BG)
-                    .child(
-                        div()
-                            .text_color(Theme::global().TEXT_DIM)
-                            .child(if zh {
-                                format!("已隐藏的历史会话 ({})", hidden_sessions.len())
-                            } else {
-                                format!("Hidden history sessions ({})", hidden_sessions.len())
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("settings-restore-all-sessions")
-                            .debug_selector(|| "settings-restore-all-sessions".into())
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(Theme::global().TOOL_BG)
-                            .text_color(Theme::global().ACCENT)
-                            .hover(|el| el.bg(Theme::global().PANEL_BG))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|_, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Err(error) =
-                                        crate::config::restore_all_hidden_sessions()
-                                    {
-                                        eprintln!(
-                                            "failed to restore hidden sessions: {error}"
-                                        );
-                                    }
-                                    cx.notify();
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .mt_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .child(
+                            div()
+                                .text_color(Theme::global().TEXT_DIM)
+                                .child(if zh {
+                                    format!("已隐藏的会话 ({})", hidden_sessions.len())
+                                } else {
+                                    format!("Hidden sessions ({})", hidden_sessions.len())
                                 }),
-                            )
-                            .child(if zh { "全部恢复" } else { "Restore all" }),
-                    ),
-            );
+                        )
+                        .child(
+                            div()
+                                .id("settings-restore-all-sessions")
+                                .debug_selector(|| "settings-restore-all-sessions".into())
+                                .flex_none()
+                                .px_2()
+                                .py_1()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(Theme::global().TOOL_BG)
+                                .text_color(Theme::global().ACCENT)
+                                .hover(|el| el.bg(Theme::global().PANEL_BG))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Err(error) =
+                                            crate::config::restore_all_hidden_sessions()
+                                        {
+                                            eprintln!("failed to restore hidden sessions: {error}");
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(if zh { "全部恢复" } else { "Restore all" }),
+                        ),
+                );
+            for (index, session_id) in hidden_sessions.into_iter().enumerate() {
+                let title = crate::harness::persisted_session_title(&session_id)
+                    .unwrap_or_else(|| session_id.clone());
+                let id_for_tip = session_id.clone();
+                let id_for_restore = session_id.clone();
+                let id_for_delete = session_id;
+                list = list.child(
+                    div()
+                        .id(("settings-hidden-session", index))
+                        .debug_selector(move || format!("settings-hidden-session-{index}"))
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .bg(Theme::global().PANEL_BG)
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| remotes::HeaderTooltip(id_for_tip.clone().into()))
+                                .into()
+                        })
+                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id(("settings-restore-session", index))
+                                        .debug_selector(move || {
+                                            format!("settings-restore-session-{index}")
+                                        })
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .bg(Theme::global().TOOL_BG)
+                                        .text_color(Theme::global().ACCENT)
+                                        .hover(|el| el.bg(Theme::global().PANEL_BG))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Err(error) =
+                                                    crate::config::unhide_session(&id_for_restore)
+                                                {
+                                                    eprintln!(
+                                                        "failed to restore hidden session: {error}"
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(if zh { "恢复" } else { "Restore" }),
+                                )
+                                .child(
+                                    div()
+                                        .id(("settings-delete-session", index))
+                                        .debug_selector(move || {
+                                            format!("settings-delete-session-{index}")
+                                        })
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .bg(Theme::global().TOOL_BG)
+                                        .text_color(Theme::global().ERROR)
+                                        .hover(|el| el.bg(Theme::global().PANEL_BG))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Err(error) =
+                                                    crate::config::delete_hidden_session(&id_for_delete)
+                                                {
+                                                    eprintln!(
+                                                        "failed to delete hidden session: {error}"
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(if zh { "删除" } else { "Delete" }),
+                                ),
+                        ),
+                );
+            }
+            settings = settings.child(list);
         }
         settings = settings.child(
             div()
                 .mt_2()
                 .text_color(Theme::global().TEXT_DIM)
-                .child(if jcode_desktop_i18n::is_zh() { "账号、微信与通知" } else { "Accounts, WeChat & notifications" }),
+                .child(if jcode_desktop_i18n::is_zh() { "微信、扩展与通知" } else { "WeChat, extensions & notifications" }),
         );
         let applet_settings = self.render_applet_settings(cx);
         settings
             .child(self.render_weixin_settings(cx))
-            .child(self.render_account_settings(cx))
-            .child(self.render_account_email_setting(cx))
             .child(self.render_sound_settings(cx))
             .children(applet_settings)
             .when(!self.single_panel, |el| {

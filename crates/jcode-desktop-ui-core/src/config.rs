@@ -670,6 +670,52 @@ pub fn restore_all_hidden_sessions() -> Result<(), String> {
     Ok(())
 }
 
+/// Permanently delete a hidden session from disk: its session transcript,
+/// backups, journals, todo/goal/plan files and side-panel state. Also removes
+/// the id from `hidden_sessions` so it cannot linger in Settings.
+pub fn delete_hidden_session(session_id: &str) -> Result<(), String> {
+    let id = session_id.trim();
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+    {
+        return Err("Invalid session id.".to_string());
+    }
+    let home = std::env::var_os("JCODE_HOME")
+        .map(PathBuf::from)
+        .or_else(jcode_desktop_model::platform_dirs::jcode_home)
+        .ok_or_else(|| "Could not locate Jcode home directory.".to_string())?;
+    let exact_names = [format!("{id}.json"), format!("{id}.bak"), format!("{id}.jsonl")];
+    let prefix_dot = format!("{id}.");
+    let prefix_dash = format!("{id}-");
+    for subdir in ["sessions", "todos", "side_panel"] {
+        let dir = home.join(subdir);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let belongs = exact_names.iter().any(|exact| exact == &name)
+                || name.starts_with(&prefix_dot)
+                || name.starts_with(&prefix_dash);
+            if !belongs {
+                continue;
+            }
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    unhide_session(id)?;
+    Ok(())
+}
+
 pub fn hidden_quota_entries() -> Vec<String> {
     snapshot_workspace_prefs().hidden_quota_entries
 }

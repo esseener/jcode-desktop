@@ -1621,6 +1621,24 @@ pub fn live_sessions() -> Vec<LiveSession> {
     live_sessions_from(&home, presence)
 }
 
+/// Best-effort title for a persisted session id, used by Settings to label
+/// hidden sessions without loading the full transcript.
+pub fn persisted_session_title(session_id: &str) -> Option<String> {
+    let id = session_id.trim();
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return None;
+    }
+    let home = jcode_home()?;
+    let path = home.join("sessions").join(format!("{id}.json"));
+    let metadata = std::fs::metadata(&path).ok()?;
+    let record = read_persisted_session(&path, metadata.len())?;
+    [record.custom_title, record.title]
+        .into_iter()
+        .flatten()
+        .map(|title| title.trim().to_string())
+        .find(|title| !title.is_empty())
+}
+
 pub fn live_sessions_from(
     home: &Path,
     presence: impl IntoIterator<Item = (String, bool)>,
