@@ -17,16 +17,13 @@ impl Panel {
     }
 
     /// The checkout this panel can publish, only in Desktop self-development.
+    ///
+    /// oiio: the upstream publish tracker pushes to origin/main and drives the
+    /// upstream Jcode Desktop release/newsletter pipeline, which does not
+    /// match OiiO's fork/packaging flow. Keep the action disabled so the
+    /// composer button and `/publish` cannot start an accidental release.
     pub(crate) fn publish_checkout(&self) -> Option<std::path::PathBuf> {
-        if self.transcript_only
-            || self.preview_state.is_some()
-            || self.is_side_document()
-            || self.terminal.is_some()
-            || crate::harness::remote_host(&self.session_id).is_some()
-        {
-            return None;
-        }
-        publish::checkout_root(self.working_dir.as_deref()?)
+        None
     }
 
     /// Offline screenshot transcript for a tracker partway through a run.
