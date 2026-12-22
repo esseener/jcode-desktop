@@ -39,7 +39,7 @@ description = "有界实现"
 
 [agents.orchestration.roles.reviewer]
 model = "<provider>/<review-model>"
-effort = "xhigh"
+effort = "high"
 access = "verify"                         # 只读 + bash 跑验证命令
 description = "只读评审与验证"
 ```
@@ -47,6 +47,14 @@ description = "只读评审与验证"
 - 角色名、数量、模型、effort、access、description 全部可增删改；`swarm` 工具描述与桌面编排中心动态读取这些配置。
 - 主管派发时使用 `role="<name>"`，不要同时传 `model`/`effort`；角色 worker 始终 inline/headless，按 `access` 限制工具，并禁止再派生子代理。
 - 修改角色模型后，新会话（或刷新后新建的会话）即可生效；旧会话的工具描述缓存不会热更新。
+
+### 降本增效调优（2026-12-22）
+
+- 提示词模板 `docs/oiio-swarm-prompt.md` / `~/.jcode/swarm-prompt.md` 明确分级路由：L0 直接回答；L1 小改动仅 1 个 `builder`，不派 `scout`/`reviewer`/`judge`；L2 才按需 `scout` + 1-2 `builder` + `reviewer`；L3 高风险才允许 `oracle`/`judge`，且 review 最多 2 轮。
+- 高成本角色改为按条件升级：`oracle` 仅用于架构决策、连续 2 次修复失败或高风险仲裁；`judge` 仅用于 L3 冲突/高风险验收或用户明确要求严格验收；修复优先复用原 `builder` 会话以保留上下文/缓存，验收后立即 `stop`。
+- 默认配置收紧：`agents.swarm_root_effort = "high"`（原 xhigh）、`agents.swarm_max_concurrent_agents = 3`（原 8）、`reviewer.effort = "high"`（原 xhigh）；角色模型保持不变。`judge` 仍保留 `xhigh` 但只在高风险验收时使用。
+- 角色 `description` 写明触发条件、禁止事项和返回格式；由于内核当前只把 description 展示给主管、不自动注入 worker prompt，提示词要求主管在每个 worker brief 开头写入简短“角色契约”（角色名、权限边界、文件范围、报告格式）。
+- 实测基线（Magpie `usage.jsonl` 近 24h）：`jcode` 请求 2131 次 `gemini-4-neon xhigh`（约 1003 万输入、132 万输出、7843 万缓存读），而 `muse-ember-1.1 high` 仅 122 次、`deepseek-v4.1-flash` 25 次；说明主管模型占用绝对主导，后续应继续用数据验证调优效果。
 
 ## Glass 外观（中性透明磨砂）
 
